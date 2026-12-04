@@ -1,0 +1,19 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lanvoice-server"
+path = "src/main.rs"
+
+[dependencies]
+protocol = { path = "../protocol" }
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+uuid.workspace = true

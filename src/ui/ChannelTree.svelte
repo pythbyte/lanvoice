@@ -1,0 +1,248 @@
+<script lang="ts">
+  import { createChannel, joinChannel, setVolume, watch } from '../core/controller';
+  import { channels, local, peers, session } from '../core/state';
+  import Icon from './Icon.svelte';
+
+  let creating = $state(false);
+  let newName = $state('');
+  let expanded = $state<string | null>(null);
+  let copied = $state(false);
+
+  const me = $derived({
+    id: $session.meId,
+    name: $session.meName,
+    channel: $session.channel,
+    muted: $local.muted || $local.deafened,
+    deafened: $local.deafened,
+    camera: $local.cam !== null,
+    screen: $local.screen !== null,
+    speaking: $local.speaking
+  });
+
+  const groups = $derived(
+    $channels.map((c) => ({
+      ...c,
+      members: [
+        ...(me.channel === c.id ? [{ ...me, isMe: true, volume: 1, watching: false }] : []),
+        ...Object.values($peers)
+          .filter((p) => p.channel === c.id)
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            channel: p.channel,
+            muted: p.state.muted,
+            deafened: p.state.deafened,
+            camera: p.state.camera,
+            screen: p.state.screen,
+            speaking: p.speaking,
+            isMe: false,
+            volume: p.volume,
+            watching: p.watching
+          }))
+      ]
+    }))
+  );
+
+  function submit() {
+    createChannel(newName);
+    newName = '';
+    creating = false;
+  }
+
+  async function copyAddr() {
+    try {
+      await navigator.clipboard.writeText($session.shareAddr);
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    } catch {
+      return;
+    }
+  }
+</script>
+
+<div class="tree">
+  {#if $session.shareAddr}
+    <button class="addr" onclick={copyAddr} title="Скопировать адрес">
+      <span class="dim">Адрес комнаты</span>
+      <span class="value">{copied ? 'Скопировано' : $session.shareAddr}<Icon name="copy" size={14} /></span>
+    </button>
+  {/if}
+
+  <div class="list">
+    {#each groups as ch (ch.id)}
+      <div class="channel" class:current={ch.id === $session.channel}>
+        <button class="ch-head" ondblclick={() => joinChannel(ch.id)} onclick={() => joinChannel(ch.id)}>
+          <Icon name="hash" size={15} />
+          <span>{ch.name}</span>
+          <span class="dim count">{ch.members.length || ''}</span>
+        </button>
+        {#each ch.members as m (m.id)}
+          <div class="member" class:speaking={m.speaking}>
+            <button
+              class="m-row"
+              onclick={() => !m.isMe && (expanded = expanded === m.id ? null : m.id)}
+            >
+              <span class="dot"></span>
+              <span class="name">{m.name}{m.isMe ? ' (вы)' : ''}</span>
+              <span class="badges">
+                {#if m.screen}<Icon name="monitor" size={14} />{/if}
+                {#if m.camera}<Icon name="camera" size={14} />{/if}
+                {#if m.deafened}<Icon name="headphones-off" size={14} />{:else if m.muted}<Icon name="mic-off" size={14} />{/if}
+              </span>
+            </button>
+            {#if expanded === m.id && !m.isMe}
+              <div class="controls">
+                <label>
+                  <span class="dim">Громкость {Math.round(m.volume * 100)}%</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.05"
+                    value={m.volume}
+                    oninput={(e) => setVolume(m.id, Number(e.currentTarget.value))}
+                  />
+                </label>
+                {#if m.screen && m.channel === $session.channel}
+                  <button class="btn small" onclick={() => watch(m.id, !m.watching)}>
+                    <Icon name="eye" size={14} />
+                    {m.watching ? 'Не смотреть экран' : 'Смотреть экран'}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/each}
+  </div>
+
+  <div class="footer">
+    {#if creating}
+      <input
+        class="input"
+        placeholder="Название канала"
+        bind:value={newName}
+        maxlength="32"
+        onkeydown={(e) => {
+          if (e.key === 'Enter') submit();
+          if (e.key === 'Escape') creating = false;
+        }}
+      />
+    {:else}
+      <button class="btn small" onclick={() => (creating = true)}><Icon name="plus" size={14} />Канал</button>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .tree {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+  }
+  .addr {
+    margin: 12px;
+    padding: 10px 12px;
+    text-align: left;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .addr .value {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+  }
+  .list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 8px;
+  }
+  .channel {
+    margin-bottom: 6px;
+  }
+  .ch-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .ch-head:hover {
+    background: var(--bg-hover);
+  }
+  .channel.current .ch-head {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .count {
+    margin-left: auto;
+  }
+  .m-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 6px 26px;
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .m-row:hover {
+    background: var(--bg-hover);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--border);
+    flex: none;
+  }
+  .member.speaking .dot {
+    background: var(--speaking);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--speaking) 30%, transparent);
+  }
+  .name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .badges {
+    display: flex;
+    gap: 6px;
+    color: var(--text-dim);
+  }
+  .controls {
+    margin: 0 8px 6px 26px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--bg-input);
+    border-radius: 8px;
+  }
+  .controls label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .footer {
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+  }
+</style>

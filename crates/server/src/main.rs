@@ -1,0 +1,31 @@
+use std::net::SocketAddr;
+
+#[tokio::main]
+async fn main() {
+    let mut port: u16 = 7777;
+    let mut password: Option<String> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => {
+                port = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(7777)
+            }
+            "--password" => password = args.next(),
+            _ => {}
+        }
+    }
+    let listener = server::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+        .await
+        .expect("cannot bind port");
+    println!("lanvoice-server listening on 0.0.0.0:{port}");
+    let result = server::serve(listener, password, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await;
+    if let Err(e) = result {
+        eprintln!("server error: {e}");
+    }
+}
