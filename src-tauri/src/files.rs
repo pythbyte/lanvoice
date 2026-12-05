@@ -78,7 +78,7 @@ async fn sha256_file(path: &Path) -> Result<String, String> {
         .await
         .map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
         if n == 0 {

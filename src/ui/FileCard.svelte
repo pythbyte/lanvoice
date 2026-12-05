@@ -38,7 +38,7 @@
       <div class="title" title={transfer.name}>{transfer.name}</div>
       <div class="dim sub">
         {#if transfer.direction === 'out'}{transfer.to ? `Вы → ${transfer.toName}` : 'Вы раздаёте'}{:else}{transfer.fromName}{transfer.to ? ' · лично вам' : ''}{/if}
-        · {formatSize(transfer.size)} · {formatTime(transfer.ts)}
+        {#if transfer.size}· {formatSize(transfer.size)} {/if}· {formatTime(transfer.ts)}
       </div>
     </div>
   </div>
@@ -57,6 +57,11 @@
         onerror={() => (previewBroken = true)}
       />
     </button>
+  {/if}
+
+  {#if transfer.status === 'preparing'}
+    <progress max="1"></progress>
+    <div class="dim sub">Подготовка файла… (расчёт хэша, для больших файлов может занять время)</div>
   {/if}
 
   {#if transfer.status === 'downloading' || transfer.status === 'paused' || transfer.status === 'queued'}

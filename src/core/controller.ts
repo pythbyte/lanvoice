@@ -1454,39 +1454,59 @@ export async function sendPastedImage(blob: Blob, to: string | null): Promise<vo
   }
 }
 
-async function sharePath(path: string, to: string | null): Promise<void> {
-  const offer = await ipc.shareFile(path);
+/** A just-picked file, shown in chat immediately while the Rust side is
+ * still hashing it (for a 2 GB file that can take a while — before, the
+ * card only appeared once the offer existed, looking like nothing was
+ * happening at all). */
+function pendingTransfer(path: string, to: string | null): Transfer {
   const ses = session.get();
-  const transfer: Transfer = {
-    id: offer.id,
-    name: offer.name,
-    size: offer.size,
+  return {
+    id: `preparing-${uid()}`,
+    name: path.split(/[\\/]/).pop() || path,
+    size: 0,
     from: ses.meId,
     fromName: ses.meName,
     to: to ?? '',
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
     direction: 'out',
-    url: offer.url,
-    fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
-    hash: normalizeFingerprint(offer.hash ?? ''),
-    status: 'offered',
+    url: '',
+    fingerprint: '',
+    hash: '',
+    status: 'preparing',
     received: 0,
     path,
     error: '',
     ts: Date.now()
   };
-  transfers.update((all) => [transfer, ...all]);
-  await post({ type: 'file_offer', payload: { offer, to } });
+}
+
+async function sharePending(pending: Transfer, to: string | null): Promise<void> {
+  try {
+    const offer = await ipc.shareFile(pending.path);
+    const transfer: Transfer = {
+      ...pending,
+      id: offer.id,
+      name: offer.name,
+      size: offer.size,
+      url: offer.url,
+      fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
+      hash: normalizeFingerprint(offer.hash ?? ''),
+      status: 'offered'
+    };
+    transfers.update((all) => all.map((x) => (x.id === pending.id ? transfer : x)));
+    await post({ type: 'file_offer', payload: { offer, to } });
+  } catch (e) {
+    patchTransfer(pending.id, { status: 'error', error: String(e) });
+  }
 }
 
 export async function sendFiles(paths: string[], to: string | null = null): Promise<void> {
-  for (const path of paths) {
-    try {
-      await sharePath(path, to);
-    } catch (e) {
-      const name = path.split(/[\\/]/).pop() || path;
-      notice(`Не удалось отправить «${name}»: ${errorText(e)}`);
-    }
+  if (!paths.length) return;
+  // Show every picked file up front, then prepare them one by one.
+  const pendings = paths.map((path) => pendingTransfer(path, to));
+  transfers.update((all) => [...pendings, ...all]);
+  for (const pending of pendings) {
+    await sharePending(pending, to);
   }
 }
 

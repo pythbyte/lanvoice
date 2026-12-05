@@ -80,6 +80,7 @@ export interface Transfer {
   /** SHA-256 hex of the contents ('' for offers from older builds). */
   hash: string;
   status:
+    | 'preparing'
     | 'offered'
     | 'queued'
     | 'downloading'
