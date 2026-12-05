@@ -3,7 +3,15 @@
   import { isTauri } from '@tauri-apps/api/core';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
-  import { pickFiles, sendChat, sendDirect, sendFiles } from '../core/controller';
+  import {
+    editChatMessage,
+    editDirectMessage,
+    pickFiles,
+    sendChat,
+    sendDirect,
+    sendFiles,
+    sendPastedImage
+  } from '../core/controller';
   import { settings } from '../core/settings';
   import {
     chat,
@@ -19,7 +27,7 @@
   import Avatar from './Avatar.svelte';
   import FileCard from './FileCard.svelte';
   import Icon from './Icon.svelte';
-  import { formatTime } from './format';
+  import { formatDay, formatTime } from './format';
 
   type FeedEntry =
     | { kind: 'chat'; key: string; ts: number; item: ChatItem }
@@ -30,11 +38,38 @@
   let root = $state<HTMLDivElement>();
   let dragging = $state(false);
   let input = $state<HTMLTextAreaElement>();
+  let replyTo = $state<ChatItem | null>(null);
+  let editingId = $state<string | null>(null);
+  let editText = $state('');
+  let editInput = $state<HTMLTextAreaElement>();
+  let showSearch = $state(false);
+  let query = $state('');
+  let searchInput = $state<HTMLInputElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
   $effect(() => {
     if ($dmTarget) input?.focus();
+  });
+
+  $effect(() => {
+    if (showSearch) searchInput?.focus();
+  });
+
+  $effect(() => {
+    if (editingId && editInput) {
+      editInput.focus();
+      editInput.setSelectionRange(editInput.value.length, editInput.value.length);
+    }
+  });
+
+  // Grow the composer with its content (up to the CSS max-height).
+  $effect(() => {
+    void text;
+    if (input) {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+    }
   });
 
   function who(id: string): { avatar: string | null; color: string } {
@@ -58,6 +93,122 @@
     ];
     return entries.sort((a, b) => a.ts - b.ts);
   });
+
+  const queryLower = $derived(query.trim().toLowerCase());
+
+  const visibleFeed = $derived.by(() => {
+    if (!queryLower) return feed;
+    return feed.filter((e) =>
+      e.kind === 'chat'
+        ? `${e.item.name} ${e.item.text} ${e.item.reply?.text ?? ''}`
+            .toLowerCase()
+            .includes(queryLower)
+        : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
+    );
+  });
+
+  const rows = $derived.by(() =>
+    visibleFeed.map((entry, i) => ({
+      ...entry,
+      dayLabel:
+        i === 0 || new Date(visibleFeed[i - 1].ts).toDateString() !== new Date(entry.ts).toDateString()
+          ? formatDay(entry.ts)
+          : null
+    }))
+  );
+
+  const userResults = $derived.by(() => {
+    if (!queryLower) return [];
+    return Object.values($peers)
+      .filter((p) => p.id !== $session.meId && p.name.toLowerCase().includes(queryLower))
+      .slice(0, 8);
+  });
+
+  function pickUser(id: string) {
+    dmTarget.set(id);
+    query = '';
+    showSearch = false;
+    input?.focus();
+  }
+
+  // Split text into plain / highlighted / link segments for rendering:
+  // search hits become <mark>, URLs become links (trailing punctuation
+  // like "." or ")" stays outside the href).
+  type Seg = { t: string; href?: string; mark?: boolean };
+  function textParts(value: string): Seg[] {
+    const chunks: Seg[] = [];
+    if (queryLower) {
+      let rest = value;
+      for (;;) {
+        const at = rest.toLowerCase().indexOf(queryLower);
+        if (at < 0) break;
+        if (at > 0) chunks.push({ t: rest.slice(0, at) });
+        chunks.push({ t: rest.slice(at, at + queryLower.length), mark: true });
+        rest = rest.slice(at + queryLower.length);
+        if (!rest) break;
+      }
+      if (rest) chunks.push({ t: rest });
+    } else {
+      chunks.push({ t: value });
+    }
+    const out: Seg[] = [];
+    for (const chunk of chunks) {
+      if (chunk.mark) {
+        out.push(chunk);
+        continue;
+      }
+      let idx = 0;
+      for (const m of chunk.t.matchAll(/https?:\/\/[^\s]+/g)) {
+        let url = m[0];
+        let trailing = '';
+        while (url && /[.,;:!?)\]}>"']/.test(url.slice(-1))) {
+          trailing = url.slice(-1) + trailing;
+          url = url.slice(0, -1);
+        }
+        if (m.index > idx) out.push({ t: chunk.t.slice(idx, m.index) });
+        if (url) out.push({ t: url, href: url });
+        if (trailing) out.push({ t: trailing });
+        idx = (m.index ?? 0) + m[0].length;
+      }
+      if (idx < chunk.t.length) out.push({ t: chunk.t.slice(idx) });
+    }
+    return out;
+  }
+
+  function startReply(item: ChatItem) {
+    replyTo = item;
+    input?.focus();
+  }
+
+  function jumpToMessage(id: string) {
+    document
+      .getElementById(`msg-${id}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function startEdit(item: ChatItem) {
+    editingId = item.id;
+    editText = item.text;
+  }
+
+  async function saveEdit(item: ChatItem) {
+    const clean = editText.trim();
+    editingId = null;
+    if (!clean || clean === item.text) return;
+    if (item.direct) await editDirectMessage(item.id, item.to, clean);
+    else await editChatMessage(item.id, clean);
+  }
+
+  async function onPaste(e: ClipboardEvent) {
+    const files = Array.from(e.clipboardData?.files ?? []).filter((f) =>
+      f.type.startsWith('image/')
+    );
+    if (!files.length) return;
+    e.preventDefault();
+    for (const file of files) {
+      await sendPastedImage(file, $dmTarget);
+    }
+  }
 
   // Stick to the bottom only while the reader is already there; otherwise
   // count unseen messages and offer a jump button instead of yanking the
@@ -135,8 +286,16 @@
 
   async function submit(): Promise<void> {
     if (!text.trim()) return;
-    const ok = $dmTarget ? await sendDirect($dmTarget, text) : await sendChat(text);
-    if (ok) text = '';
+    const reply = replyTo
+      ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: replyTo.text }
+      : null;
+    const ok = $dmTarget
+      ? await sendDirect($dmTarget, text, reply)
+      : await sendChat(text, reply);
+    if (ok) {
+      text = '';
+      replyTo = null;
+    }
   }
 </script>
 
@@ -146,22 +305,79 @@
     {#if $unread > 0}
       <span class="badge" title="Непрочитанные сообщения">{$unread > 99 ? '99+' : $unread}</span>
     {/if}
+    <button
+      class="icon-btn small head-btn"
+      class:active={showSearch}
+      title="Поиск по чату и пользователям"
+      onclick={() => (showSearch = !showSearch)}
+    >
+      <Icon name="search" size={15} />
+    </button>
   </div>
+
+  {#if showSearch}
+    <div class="search-row">
+      <input
+        class="input"
+        bind:this={searchInput}
+        bind:value={query}
+        placeholder="Поиск по сообщениям и пользователям"
+        onkeydown={(e) => {
+          if (e.key === 'Escape') {
+            query = '';
+            showSearch = false;
+          }
+        }}
+      />
+      {#if query}
+        <button class="icon-btn small" title="Очистить" onclick={() => (query = '')}>
+          <Icon name="close" size={14} />
+        </button>
+      {/if}
+    </div>
+    {#if userResults.length > 0}
+      <div class="search-users">
+        {#each userResults as u (u.id)}
+          <button class="user-hit" onclick={() => pickUser(u.id)}>
+            <Avatar name={u.name} src={u.avatar} color={u.color} size={24} />
+            <span class="user-name">{u.name}</span>
+            <span class="dim small-text">личное сообщение</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+
+  {#snippet richText(value: string)}
+    {#each textParts(value) as part, i (i)}
+      {#if part.href}
+        <a href={part.href} target="_blank" rel="noreferrer">{part.t}</a>
+      {:else if part.mark}
+        <mark>{part.t}</mark>
+      {:else}
+        {part.t}
+      {/if}
+    {/each}
+  {/snippet}
+
   <div class="messages" bind:this={box} onscroll={onScroll}>
-    {#each feed as entry (entry.key)}
+    {#each rows as entry (entry.key)}
+      {#if entry.dayLabel}
+        <div class="day-sep"><span>{entry.dayLabel}</span></div>
+      {/if}
       {#if entry.kind === 'chat'}
         {#if entry.item.system}
-          <div class="system dim">{entry.item.text}</div>
+          <div class="system dim">{@render richText(entry.item.text)}</div>
         {:else}
           {@const w = who(entry.item.from)}
-          <div class="msg" class:direct={entry.item.direct}>
+          <div class="msg" id={`msg-${entry.item.id}`} class:direct={entry.item.direct}>
             <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={30} />
             <div class="body">
               <div class="meta">
                 <b
                   class="author"
                   role="presentation"
-                  oncontextmenu={(e) => openMenu(e, entry.item.from)}>{entry.item.name}</b
+                  oncontextmenu={(e) => openMenu(e, entry.item.from)}>{@render richText(entry.item.name)}</b
                 >
                 {#if entry.item.direct}
                   <span class="tag">
@@ -171,15 +387,69 @@
                   </span>
                 {/if}
                 <span class="dim">{formatTime(entry.item.ts)}</span>
+                {#if entry.item.edited}<span class="dim edited">(ред.)</span>{/if}
               </div>
-              <div class="text">{entry.item.text}</div>
+              {#if entry.item.reply}
+                <button
+                  class="quote"
+                  title="Перейти к цитируемому сообщению"
+                  onclick={() => jumpToMessage(entry.item.reply!.id)}
+                >
+                  <b>{entry.item.reply.name}</b>
+                  <span>{entry.item.reply.text}</span>
+                </button>
+              {/if}
+              {#if editingId === entry.item.id}
+                <textarea
+                  class="input edit-box"
+                  bind:this={editInput}
+                  bind:value={editText}
+                  rows="2"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void saveEdit(entry.item);
+                    }
+                    if (e.key === 'Escape') editingId = null;
+                  }}
+                ></textarea>
+                <div class="edit-actions">
+                  <button class="btn small primary" onclick={() => void saveEdit(entry.item)}>
+                    Сохранить
+                  </button>
+                  <button class="btn small" onclick={() => (editingId = null)}>Отмена</button>
+                </div>
+              {:else}
+                <div class="text">{@render richText(entry.item.text)}</div>
+              {/if}
             </div>
+            <span class="msg-actions">
+              {#if entry.item.from === $session.meId}
+                <button
+                  class="icon-btn small"
+                  title="Редактировать"
+                  onclick={() => startEdit(entry.item)}
+                >
+                  <Icon name="pencil" size={14} />
+                </button>
+              {/if}
+              <button
+                class="icon-btn small"
+                title="Ответить"
+                onclick={() => startReply(entry.item)}
+              >
+                <Icon name="reply" size={14} />
+              </button>
+            </span>
           </div>
         {/if}
       {:else}
         <FileCard transfer={entry.item} />
       {/if}
     {/each}
+    {#if queryLower && visibleFeed.length === 0}
+      <div class="dim system">Ничего не найдено</div>
+    {/if}
   </div>
 
   {#if !stick && belowUnread > 0}
@@ -196,6 +466,16 @@
     </div>
   {/if}
 
+  {#if replyTo}
+    <div class="reply-chip">
+      <Icon name="reply" size={14} />
+      <span class="reply-chip-text"><b>{replyTo.name}:</b> {replyTo.text}</span>
+      <button class="x" title="Отменить ответ" onclick={() => (replyTo = null)}>
+        <Icon name="close" size={13} />
+      </button>
+    </div>
+  {/if}
+
   <div class="composer" class:dm={!!target}>
     <button class="icon-btn attach" title="Отправить файлы в канал" onclick={pickFiles}>
       <Icon name="clip" />
@@ -206,6 +486,7 @@
       placeholder={target ? `Сообщение для ${target.name}` : 'Сообщение в канал'}
       bind:this={input}
       bind:value={text}
+      onpaste={onPaste}
       onkeydown={(e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
@@ -243,6 +524,77 @@
     font-size: 13px;
     font-weight: 600;
   }
+  .head-btn {
+    margin-left: auto;
+  }
+  .head-btn.active {
+    background: var(--bg-hover);
+    color: var(--accent);
+  }
+  .search-row {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .search-row .input {
+    flex: 1;
+    min-width: 0;
+  }
+  .search-users {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    border-bottom: 1px solid var(--border);
+    max-height: 180px;
+    overflow-y: auto;
+  }
+  .user-hit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    color: var(--text);
+    text-align: left;
+  }
+  .user-hit:hover {
+    background: var(--bg-hover);
+  }
+  .user-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .small-text {
+    font-size: 12px;
+  }
+  .day-sep {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+  .day-sep::before,
+  .day-sep::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .day-sep span {
+    padding: 2px 8px;
+    border-radius: 8px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+  }
   .badge {
     min-width: 20px;
     height: 20px;
@@ -269,9 +621,67 @@
     text-align: center;
   }
   .msg {
+    position: relative;
     display: flex;
     gap: 10px;
     align-items: flex-start;
+  }
+  .msg-actions {
+    position: absolute;
+    right: 2px;
+    top: -6px;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 0.12s;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+  }
+  .msg:hover .msg-actions {
+    opacity: 1;
+  }
+  .quote {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+    margin: 4px 0 2px;
+    padding: 5px 8px;
+    border: 0;
+    border-left: 3px solid var(--accent);
+    border-radius: 0 6px 6px 0;
+    background: var(--bg-input);
+    color: var(--text-dim);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .quote b {
+    color: var(--accent);
+  }
+  .quote span {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .edit-box {
+    width: 100%;
+    margin-top: 4px;
+    resize: none;
+    line-height: 1.35;
+  }
+  .edit-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .edited {
+    font-size: 11px;
   }
   .msg.direct {
     padding: 6px 8px;
@@ -330,6 +740,51 @@
     word-break: break-word;
     user-select: text;
   }
+  .text :global(a) {
+    color: var(--accent);
+  }
+  .text :global(mark),
+  .meta :global(mark) {
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 1px;
+  }
+  .reply-chip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    background: var(--bg-input);
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .reply-chip-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .reply-chip .x {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    border-radius: 6px;
+    cursor: pointer;
+    color: inherit;
+    flex: none;
+  }
+  .reply-chip .x:hover {
+    background: var(--bg-hover);
+  }
   .composer {
     display: flex;
     gap: 8px;
@@ -346,6 +801,8 @@
     resize: none;
     field-sizing: content;
     max-height: 120px;
+    overflow-y: auto;
+    line-height: 1.35;
   }
   .composer .icon-btn:disabled {
     opacity: 0.4;

@@ -8,10 +8,10 @@ use axum::{
     Router,
 };
 use futures_util::{stream::SplitStream, SinkExt, StreamExt};
-use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, LOBBY, VERSION};
+use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, ReplyInfo, LOBBY, VERSION};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -39,6 +39,8 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_SIGNAL_DATA_BYTES: usize = 16 * 1024;
 /// Channels a non-admin peer may own at once (admins are exempt).
 pub const MAX_OWNED_CHANNELS: usize = 8;
+/// Chat/direct messages kept (oldest evicted) so authors can edit them.
+pub const MAX_STORED_MESSAGES: usize = 1000;
 /// UDP port scanners query to learn where signaling actually lives. The
 /// signaling TCP port itself is arbitrary (announced in the reply), so
 /// this fixed rendezvous port is the only constant discovery needs.
@@ -61,12 +63,23 @@ struct Peer {
     seq: u64,
 }
 
+struct StoredMessage {
+    from: String,
+    /// Channel the message was sent in (`None` for direct messages).
+    channel: Option<String>,
+    /// Recipient peer id for direct messages.
+    to: Option<String>,
+    text: String,
+}
+
 struct Hub {
     peers: HashMap<String, Peer>,
     channels: Vec<ChannelInfo>,
     password: Option<String>,
     name: String,
     next_seq: u64,
+    messages: HashMap<String, StoredMessage>,
+    message_order: VecDeque<String>,
 }
 
 #[derive(Clone)]
@@ -99,6 +112,21 @@ impl Hub {
                 }
             },
             next_seq: 0,
+            messages: HashMap::new(),
+            message_order: VecDeque::new(),
+        }
+    }
+
+    fn store_message(&mut self, id: String, msg: StoredMessage) {
+        self.message_order.push_back(id.clone());
+        self.messages.insert(id, msg);
+        while self.messages.len() > MAX_STORED_MESSAGES {
+            match self.message_order.pop_front() {
+                Some(old) => {
+                    self.messages.remove(&old);
+                }
+                None => break,
+            }
         }
     }
 
@@ -153,6 +181,23 @@ fn clean_color(text: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// Sanitize a client-supplied quote; a quote without a usable id or text
+/// is dropped rather than relayed as an empty husk.
+fn clean_reply(reply: Option<ReplyInfo>) -> Option<ReplyInfo> {
+    let reply = reply?;
+    let id = clean(&reply.id, 64);
+    let text = clean(&reply.text, 200);
+    if id.is_empty() || text.is_empty() {
+        return None;
+    }
+    Some(ReplyInfo {
+        id,
+        from: clean(&reply.from, 64),
+        name: clean(&reply.name, 32),
+        text,
+    })
 }
 
 fn clean_avatar(avatar: Option<String>) -> Option<String> {
@@ -715,20 +760,85 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
             }
         }
-        Message::SendDirect { to, text } => {
+        Message::SendDirect { to, text, reply } => {
             let text = clean(&text, 2000);
             if text.is_empty() || to == id || !hub.peers.contains_key(&to) {
                 return;
             }
+            let msg_id = uuid::Uuid::new_v4().simple().to_string();
             let direct = Message::Direct {
+                id: msg_id.clone(),
                 from: id.into(),
                 to: to.clone(),
                 name: me.name.clone(),
-                text,
+                text: text.clone(),
                 ts: now_ms(),
+                reply: clean_reply(reply),
             };
+            hub.store_message(
+                msg_id,
+                StoredMessage {
+                    from: id.into(),
+                    channel: None,
+                    to: Some(to.clone()),
+                    text,
+                },
+            );
             hub.send_to(&to, &direct);
             hub.send_to(id, &direct);
+        }
+        Message::SendEditChat { id: msg_id, text } => {
+            let text = clean(&text, 2000);
+            if text.is_empty() {
+                return;
+            }
+            // Only the author may edit, and the edit goes to the audience
+            // the message was originally sent to, not the author's
+            // current channel.
+            let (edited, channel) = {
+                let Some(stored) = hub.messages.get_mut(&msg_id) else {
+                    return;
+                };
+                if stored.from != id || stored.channel.is_none() {
+                    return;
+                }
+                let channel = stored.channel.clone().unwrap();
+                stored.text = text;
+                (
+                    Message::ChatEdited {
+                        id: msg_id,
+                        from: id.into(),
+                        text: stored.text.clone(),
+                        ts: now_ms(),
+                    },
+                    channel,
+                )
+            };
+            hub.broadcast(&edited, |p| p.info.channel == channel);
+        }
+        Message::SendEditDirect { id: msg_id, to, text } => {
+            let text = clean(&text, 2000);
+            if text.is_empty() {
+                return;
+            }
+            let edited = {
+                let Some(stored) = hub.messages.get_mut(&msg_id) else {
+                    return;
+                };
+                if stored.from != id || stored.to.as_deref() != Some(to.as_str()) {
+                    return;
+                }
+                stored.text = text;
+                Message::DirectEdited {
+                    id: msg_id,
+                    from: id.into(),
+                    to: to.clone(),
+                    text: stored.text.clone(),
+                    ts: now_ms(),
+                }
+            };
+            hub.send_to(&to, &edited);
+            hub.send_to(id, &edited);
         }
         Message::SetState { state } => {
             let info = hub.peers.get_mut(id).map(|p| {
@@ -769,15 +879,27 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 );
             }
         }
-        Message::SendChat { text } => {
+        Message::SendChat { text, reply } => {
             let text = clean(&text, 2000);
             if !text.is_empty() {
+                let msg_id = uuid::Uuid::new_v4().simple().to_string();
                 let chat = Message::Chat {
+                    id: msg_id.clone(),
                     from: id.into(),
                     name: me.name.clone(),
-                    text,
+                    text: text.clone(),
                     ts: now_ms(),
+                    reply: clean_reply(reply),
                 };
+                hub.store_message(
+                    msg_id,
+                    StoredMessage {
+                        from: id.into(),
+                        channel: Some(me.channel.clone()),
+                        to: None,
+                        text,
+                    },
+                );
                 hub.broadcast(&chat, |p| p.info.channel == me.channel);
             }
         }

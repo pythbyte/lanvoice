@@ -1,5 +1,5 @@
 import { writable } from './store';
-import type { ChannelInfo, MediaState } from './bindings';
+import type { ChannelInfo, MediaState, ReplyInfo } from './bindings';
 import type { Devices } from './media';
 import type { PeerStats, TrackStats } from './rtc';
 
@@ -62,6 +62,8 @@ export interface ChatItem {
   direct: boolean;
   to: string;
   toName: string;
+  reply?: ReplyInfo;
+  edited?: boolean;
 }
 
 export interface Transfer {

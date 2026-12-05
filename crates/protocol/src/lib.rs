@@ -69,6 +69,17 @@ pub struct FileOffer {
     pub hash: String,
 }
 
+/// A quoted message another message replies to. Carried by value (not a
+/// live reference) so it survives the original being edited afterwards.
+#[derive(Serialize, Deserialize, Clone, Debug, TS)]
+#[ts(export)]
+pub struct ReplyInfo {
+    pub id: String,
+    pub from: String,
+    pub name: String,
+    pub text: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
 #[ts(export)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
@@ -144,10 +155,29 @@ pub enum Message {
     },
     SendChat {
         text: String,
+        #[serde(default)]
+        reply: Option<ReplyInfo>,
     },
     Chat {
+        /// Server-assigned message id (stable across clients; enables
+        /// replies and edits).
+        #[serde(default)]
+        id: String,
         from: String,
         name: String,
+        text: String,
+        #[ts(type = "number")]
+        ts: u64,
+        #[serde(default)]
+        reply: Option<ReplyInfo>,
+    },
+    SendEditChat {
+        id: String,
+        text: String,
+    },
+    ChatEdited {
+        id: String,
+        from: String,
         text: String,
         #[ts(type = "number")]
         ts: u64,
@@ -155,11 +185,30 @@ pub enum Message {
     SendDirect {
         to: String,
         text: String,
+        #[serde(default)]
+        reply: Option<ReplyInfo>,
     },
     Direct {
+        #[serde(default)]
+        id: String,
         from: String,
         to: String,
         name: String,
+        text: String,
+        #[ts(type = "number")]
+        ts: u64,
+        #[serde(default)]
+        reply: Option<ReplyInfo>,
+    },
+    SendEditDirect {
+        id: String,
+        to: String,
+        text: String,
+    },
+    DirectEdited {
+        id: String,
+        from: String,
+        to: String,
         text: String,
         #[ts(type = "number")]
         ts: u64,
@@ -228,6 +277,19 @@ mod tests {
         let text = r#"{"v":1,"type":"hello","payload":{"name":"a","password":null}}"#;
         let env = Envelope::decode(text).unwrap();
         assert!(matches!(env.msg, Message::Hello { .. }));
+    }
+
+    #[test]
+    fn old_chat_without_id_or_reply_decodes() {
+        let text = r#"{"v":1,"type":"chat","payload":{"from":"a","name":"A","text":"hi","ts":42}}"#;
+        let env = Envelope::decode(text).unwrap();
+        match env.msg {
+            Message::Chat { id, reply, .. } => {
+                assert!(id.is_empty());
+                assert!(reply.is_none());
+            }
+            other => panic!("expected chat, got {other:?}"),
+        }
     }
 
     #[test]

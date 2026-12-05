@@ -781,6 +781,60 @@ pub async fn cancel_download(
     Ok(())
 }
 
+/// Persist a pasted screenshot (image bytes from the webview clipboard)
+/// under the temp dir so it can go through the normal file-offer path.
+#[tauri::command]
+pub async fn save_pasted_image(data: Vec<u8>, ext: String) -> Result<String, String> {
+    const MAX_PASTED_BYTES: usize = 25 * 1024 * 1024;
+    if data.is_empty() {
+        return Err("Пустой снимок".into());
+    }
+    if data.len() > MAX_PASTED_BYTES {
+        return Err("Снимок слишком большой".into());
+    }
+    let ext = ext.to_ascii_lowercase();
+    let ext = match ext.as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        "gif" => "gif",
+        "bmp" => "bmp",
+        "avif" => "avif",
+        _ => "png",
+    };
+    let dir = std::env::temp_dir().join("lanvoice-pastes");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Pasted screenshots share by temp path and their offers expire after
+    // 30 min; sweep day-old leftovers so the folder does not grow forever.
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        let cutoff = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let stale = entry
+                .metadata()
+                .await
+                .and_then(|m| m.modified())
+                .map(|t| t < cutoff)
+                .unwrap_or(false);
+            if stale {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!(
+        "screenshot-{stamp}-{}.{ext}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    tokio::fs::write(&path, &data)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn reveal_file(path: String) {
     #[cfg(windows)]

@@ -1,5 +1,5 @@
 import { open } from '@tauri-apps/plugin-dialog';
-import type { Envelope, MediaState, Message, PeerInfo } from './bindings';
+import type { Envelope, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
 import { ipc } from './ipc';
@@ -695,7 +695,7 @@ function onChat(p: Payload<'chat'>): void {
   chat.update((items) => [
     ...items,
     {
-      id: uid(),
+      id: p.id || uid(),
       from: p.from,
       name: p.name,
       text: p.text,
@@ -703,7 +703,8 @@ function onChat(p: Payload<'chat'>): void {
       system: false,
       direct: false,
       to: '',
-      toName: ''
+      toName: '',
+      reply: p.reply ?? undefined
     }
   ]);
 }
@@ -716,7 +717,7 @@ function onDirect(p: Payload<'direct'>): void {
   chat.update((items) => [
     ...items,
     {
-      id: uid(),
+      id: p.id || uid(),
       from: p.from,
       name: p.name,
       text: p.text,
@@ -724,9 +725,22 @@ function onDirect(p: Payload<'direct'>): void {
       system: false,
       direct: true,
       to: p.to,
-      toName: mine ? (other?.name ?? '?') : ses.meName
+      toName: mine ? (other?.name ?? '?') : ses.meName,
+      reply: p.reply ?? undefined
     }
   ]);
+}
+
+function onChatEdited(p: Payload<'chat_edited'>): void {
+  chat.update((items) =>
+    items.map((x) => (x.id === p.id ? { ...x, text: p.text, edited: true } : x))
+  );
+}
+
+function onDirectEdited(p: Payload<'direct_edited'>): void {
+  chat.update((items) =>
+    items.map((x) => (x.id === p.id ? { ...x, text: p.text, edited: true } : x))
+  );
 }
 
 function isLocalIpHost(host: string): boolean {
@@ -836,6 +850,10 @@ async function handle(env: Envelope): Promise<void> {
       return onChat(env.payload);
     case 'direct':
       return onDirect(env.payload);
+    case 'chat_edited':
+      return onChatEdited(env.payload);
+    case 'direct_edited':
+      return onDirectEdited(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1365,20 +1383,66 @@ export function serverMute(id: string, muted: boolean): void {
   void post({ type: 'server_mute', payload: { target: id, muted } });
 }
 
-export async function sendChat(text: string): Promise<boolean> {
+export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<boolean> {
   const clean = text.trim();
   if (!clean) return false;
-  const ok = await post({ type: 'send_chat', payload: { text: clean } });
+  const ok = await post({
+    type: 'send_chat',
+    payload: { text: clean, reply: reply ?? null }
+  });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
   return ok;
 }
 
-export async function sendDirect(to: string, text: string): Promise<boolean> {
+export async function sendDirect(
+  to: string,
+  text: string,
+  reply?: ReplyInfo | null
+): Promise<boolean> {
   const clean = text.trim();
   if (!clean) return false;
-  const ok = await post({ type: 'send_direct', payload: { to, text: clean } });
+  const ok = await post({
+    type: 'send_direct',
+    payload: { to, text: clean, reply: reply ?? null }
+  });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
   return ok;
+}
+
+export async function editChatMessage(id: string, text: string): Promise<boolean> {
+  const clean = text.trim();
+  if (!clean) return false;
+  const ok = await post({ type: 'send_edit_chat', payload: { id, text: clean } });
+  if (!ok) notice('Сообщение не удалось изменить: нет соединения');
+  return ok;
+}
+
+export async function editDirectMessage(
+  id: string,
+  to: string,
+  text: string
+): Promise<boolean> {
+  const clean = text.trim();
+  if (!clean) return false;
+  const ok = await post({
+    type: 'send_edit_direct',
+    payload: { id, to, text: clean }
+  });
+  if (!ok) notice('Сообщение не удалось изменить: нет соединения');
+  return ok;
+}
+
+/** Send a pasted image blob (e.g. a screenshot) through the normal file
+ * offer path so it lands in the current channel/DM like any other file. */
+export async function sendPastedImage(blob: Blob, to: string | null): Promise<void> {
+  try {
+    const ext = (blob.type.split('/')[1] ?? 'png').replace('+xml', '').toLowerCase();
+    const data = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const path = await ipc.savePastedImage(data, ext === 'jpeg' ? 'jpg' : ext);
+    await sendFiles([path], to);
+  } catch (e) {
+    notice(`Не удалось отправить снимок экрана: ${errorText(e)}`);
+  }
 }
 
 async function sharePath(path: string, to: string | null): Promise<void> {

@@ -60,6 +60,8 @@ export const ipc = {
   pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
+  savePastedImage: (data: number[], ext: string) =>
+    invoke<string>('save_pasted_image', { data, ext }),
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
 
