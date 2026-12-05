@@ -44,6 +44,8 @@ export const ipc = {
   downloadFile: (id: string, url: string, name: string, fingerprint: string) =>
     invoke<string>('download_file', { id, url, name, fingerprint }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
+  setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
+    invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
 
   // Messages and close events carry the session generation that produced
   // them, so events from a previous session can be ignored safely.
@@ -62,5 +64,11 @@ export const ipc = {
   onFileDone: (cb: (p: FileDone) => void): Promise<UnlistenFn> =>
     listen<FileDone>('file-done', (e) => cb(e.payload)),
   onFileError: (cb: (p: FileFailed) => void): Promise<UnlistenFn> =>
-    listen<FileFailed>('file-error', (e) => cb(e.payload))
+    listen<FileFailed>('file-error', (e) => cb(e.payload)),
+  // Tray menu toggles are emitted by Rust; the actual mute/deafen state
+  // lives here in the frontend, so the toggle is applied by the controller.
+  onTrayToggle: (cb: (kind: 'mute' | 'deafen') => void): Promise<UnlistenFn> =>
+    listen<string>('tray-toggle', (e) => {
+      if (e.payload === 'mute' || e.payload === 'deafen') cb(e.payload);
+    })
 };

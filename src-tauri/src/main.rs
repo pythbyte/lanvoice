@@ -7,12 +7,14 @@ mod state;
 mod tls;
 mod tray;
 
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(state::AppState::default())
         .setup(|app| {
             tray::init(app)?;
@@ -26,6 +28,15 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                // Closing the window only hides it to the tray; tell the
+                // user the app keeps running in the background.
+                let _ = window
+                    .app_handle()
+                    .notification()
+                    .builder()
+                    .title("LanVoice в трее")
+                    .body("Приложение продолжает работать в фоновом режиме")
+                    .show();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -38,7 +49,8 @@ fn main() {
             files::share_file,
             files::revoke_file,
             files::download_file,
-            files::reveal_file
+            files::reveal_file,
+            tray::set_tray_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

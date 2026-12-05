@@ -12,6 +12,7 @@
     peers,
     session,
     transfers,
+    unread,
     type ChatItem,
     type Transfer
   } from '../core/state';
@@ -62,17 +63,17 @@
   // count unseen messages and offer a jump button instead of yanking the
   // scroll position away from history being read.
   let stick = $state(true);
-  let unread = $state(0);
+  let belowUnread = $state(0);
 
   function onScroll(): void {
     if (!box) return;
     stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    if (stick) unread = 0;
+    if (stick) belowUnread = 0;
   }
 
   function jumpToBottom(): void {
     stick = true;
-    unread = 0;
+    belowUnread = 0;
     if (box) box.scrollTop = box.scrollHeight;
   }
 
@@ -86,9 +87,9 @@
       if (!box) return;
       if (stick) {
         box.scrollTop = box.scrollHeight;
-        unread = 0;
+        belowUnread = 0;
       } else if (added > 0) {
-        unread += added;
+        belowUnread += added;
       }
     });
   });
@@ -140,6 +141,12 @@
 </script>
 
 <div class="chat" bind:this={root}>
+  <div class="chat-head">
+    <span>Чат</span>
+    {#if $unread > 0}
+      <span class="badge" title="Непрочитанные сообщения">{$unread > 99 ? '99+' : $unread}</span>
+    {/if}
+  </div>
   <div class="messages" bind:this={box} onscroll={onScroll}>
     {#each feed as entry (entry.key)}
       {#if entry.kind === 'chat'}
@@ -175,8 +182,8 @@
     {/each}
   </div>
 
-  {#if !stick && unread > 0}
-    <button class="jump btn small" onclick={jumpToBottom}>Новые сообщения ({unread}) ↓</button>
+  {#if !stick && belowUnread > 0}
+    <button class="jump btn small" onclick={jumpToBottom}>Новые сообщения ({belowUnread}) ↓</button>
   {/if}
 
   {#if target}
@@ -224,6 +231,30 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+  .chat-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .badge {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 10px;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
   }
   .messages {
     flex: 1;

@@ -12,6 +12,7 @@ import {
   listDevices,
   stopStream
 } from './media';
+import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { RtcManager, type Role, type SignalData } from './rtc';
 import { resolveScreenQuality, settings, type Settings } from './settings';
 import {
@@ -29,6 +30,7 @@ import {
   peers,
   session,
   transfers,
+  unread,
   type PeerView,
   type Transfer
 } from './state';
@@ -143,6 +145,40 @@ function post(msg: Message): Promise<boolean> {
       console.error('send failed', e);
       return false;
     });
+}
+
+/** The window counts as "seen" only when focused and not hidden (tray,
+ * minimized). Everything arriving meanwhile bumps the unread badge and
+ * raises a desktop toast. */
+function windowIsActive(): boolean {
+  return !document.hidden && document.hasFocus();
+}
+
+function activityAlert(title: string, body: string): void {
+  if (windowIsActive()) return;
+  unread.update((n) => n + 1);
+  const text = body.replace(/\s+/g, ' ').trim();
+  const clipped = text.length > 140 ? `${text.slice(0, 139)}…` : text;
+  void showDesktopNotification(title, clipped);
+}
+
+let lastTraySyncKey = '';
+
+/** Push mute/deafen checks, enabled state and the unread count to the tray
+ * menu/tooltip. Diffed by key: `local`/`session` change far more often
+ * (speaking levels, reconnect countdown) than the tray-relevant fields. */
+function syncTrayState(): void {
+  const l = local.get();
+  const s = session.get();
+  const enabled = s.status === 'online' || s.status === 'reconnecting';
+  const count = unread.get();
+  // The mic check mirrors the ControlBar mic button: effectively off when
+  // locally muted, deafened, or muted by an admin.
+  const micOff = l.muted || l.deafened || s.serverMuted;
+  const key = `${micOff}|${l.deafened}|${enabled}|${count}`;
+  if (key === lastTraySyncKey) return;
+  lastTraySyncKey = key;
+  void ipc.setTrayState(micOff, l.deafened, enabled, count).catch(() => undefined);
 }
 
 function notice(text: string): void {
@@ -378,6 +414,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     chat.set([]);
     transfers.set([]);
     dmTarget.set(null);
+    unread.set(0);
   } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
     dmTarget.set(null);
   }
@@ -489,6 +526,9 @@ function onPeerLeft(id: string): void {
 }
 
 function onChat(p: Payload<'chat'>): void {
+  if (p.from !== session.get().meId) {
+    activityAlert(p.name || 'Сообщение', p.text);
+  }
   chat.update((items) => [
     ...items,
     {
@@ -508,6 +548,7 @@ function onChat(p: Payload<'chat'>): void {
 function onDirect(p: Payload<'direct'>): void {
   const ses = session.get();
   const mine = p.from === ses.meId;
+  if (!mine) activityAlert(`${p.name} · личное сообщение`, p.text);
   const other = peers.get()[mine ? p.to : p.from];
   chat.update((items) => [
     ...items,
@@ -571,6 +612,14 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
+  if (offer.from !== session.get().meId) {
+    activityAlert(
+      'Новый файл',
+      p.to
+        ? `${transfer.fromName} отправляет вам «${offer.name}»`
+        : `${transfer.fromName} предлагает файл «${offer.name}»`
+    );
+  }
   notice(
     p.to
       ? `${transfer.fromName} отправляет вам файл «${offer.name}»`
@@ -651,6 +700,7 @@ async function teardown(
   const before = session.get();
   if (before.status === 'idle') return;
   session.set({ ...initialSession, error });
+  unread.set(0);
   await stopRoomMedia();
   local.set({ ...initialLocal });
   peers.set({});
@@ -854,10 +904,29 @@ export async function init(): Promise<void> {
   window.addEventListener('focus', () => {
     resumeAudio();
     setPtt(false);
+    unread.set(0);
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) resumeAudio();
+    if (!document.hidden) {
+      resumeAudio();
+      unread.set(0);
+    }
   });
+  // Tray/menu and badge plumbing: the tray mirrors mute/deafen/unread,
+  // and its clicks come back here as toggles of the same local state.
+  local.subscribe(syncTrayState);
+  session.subscribe(syncTrayState);
+  unread.subscribe((n) => {
+    syncTrayState();
+    document.title = n > 0 ? `(${n > 99 ? '99+' : n}) LanVoice` : 'LanVoice';
+  });
+  await ipc.onTrayToggle((kind) => {
+    const status = session.get().status;
+    if (status !== 'online' && status !== 'reconnecting') return;
+    if (kind === 'mute') toggleMute();
+    else toggleDeafen();
+  });
+  void ensureNotificationPermission();
   await ipc.onFileProgress((p) => {
     transfers.update((all) =>
       all.map((t) =>

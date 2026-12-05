@@ -115,5 +115,9 @@ export const devices = writable<Devices>({ mics: [], speakers: [], cameras: [] }
 export const meter = writable<{ db: number; open: boolean }>({ db: -100, open: false });
 export const monitor = writable<boolean>(false);
 export const capturing = writable<boolean>(false);
+/** Messages/files that arrived while the window was inactive (unfocused,
+ * minimized or hidden in the tray). Drives the chat badge, the window
+ * title prefix and the tray tooltip; cleared when the window regains focus. */
+export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
 export const menu = writable<{ id: string; x: number; y: number } | null>(null);
