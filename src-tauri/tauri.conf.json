@@ -18,6 +18,7 @@
         "height": 740,
         "minWidth": 860,
         "minHeight": 560,
+        "decorations": false,
         "useHttpsScheme": true
       }
     ],
