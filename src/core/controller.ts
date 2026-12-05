@@ -38,6 +38,23 @@ type Payload<T extends Message['type']> = Extract<Message, { type: T }>['payload
 const SPEAK_THRESHOLD = 0.02;
 const SPEAK_OFF_THRESHOLD = 0.008;
 const DEFAULT_PORT = 7777;
+/** Backoff between reconnect attempts; the last value repeats indefinitely. */
+const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000];
+/** A reconnect attempt that produced no Welcome within this window failed. */
+const RECONNECT_WELCOME_TIMEOUT_MS = 10_000;
+
+interface ConnectParams {
+  addr: string;
+  name: string;
+  password: string;
+  host: boolean;
+  port: number;
+}
+
+interface PeerPrefs {
+  volume: number;
+  localMuted: boolean;
+}
 
 let engine: AudioEngine | null = null;
 let rtc: RtcManager | null = null;
@@ -57,6 +74,36 @@ let activeGeneration = 0;
 // Serializes camera/screen/mic operations so rapid toggles cannot acquire
 // overlapping streams.
 let mediaQueue: Promise<void> = Promise.resolve();
+// Reconnect state: parameters of the last manual connect, kept so an
+// established session can be re-opened verbatim after a network drop. The
+// token cancels the retry loop (manual leave, Denied, or a fresh connect);
+// the waiter lets an in-flight attempt learn about its Welcome/close.
+let lastConnectParams: ConnectParams | null = null;
+let reconnectToken = 0;
+let attemptWaiter: { generation: number; settle: (welcomed: boolean) => void } | null = null;
+// Snapshot taken when a session drops, consumed by the next Welcome to
+// restore channel, per-peer volume/mute, and chat history.
+let restoringSession = false;
+let restoreChannelId = '';
+let peerPrefsSnapshot = new Map<string, PeerPrefs>();
+
+function settleAttempt(welcomed: boolean): void {
+  const waiter = attemptWaiter;
+  if (!waiter) return;
+  attemptWaiter = null;
+  waiter.settle(welcomed);
+}
+
+function cancelReconnect(): void {
+  reconnectToken += 1;
+  settleAttempt(false);
+}
+
+function clearRestoreState(): void {
+  restoringSession = false;
+  restoreChannelId = '';
+  peerPrefsSnapshot = new Map();
+}
 
 function serializeMedia<T>(op: () => Promise<T>): Promise<T> {
   const run = mediaQueue.then(op);
@@ -294,6 +341,11 @@ async function startMic(): Promise<void> {
 }
 
 async function onWelcome(p: Payload<'welcome'>): Promise<void> {
+  // A Welcome after a drop restores the previous session instead of
+  // starting from scratch: chat/transfers kept, channel re-joined below.
+  const returning = restoringSession;
+  const channelToRestore = restoreChannelId;
+  const prefs = peerPrefsSnapshot;
   session.update((s) => ({
     ...s,
     status: 'online',
@@ -301,15 +353,34 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     meId: p.id,
     channel: p.channel,
     admin: p.admin,
-    serverMuted: false
+    serverMuted: false,
+    reconnectAttempt: 0,
+    reconnectDelayMs: 0
   }));
+  // Wake the reconnect loop: this attempt succeeded. The snapshot is
+  // consumed into the locals above, so clear it right away.
+  settleAttempt(true);
+  clearRestoreState();
   channels.set(p.channels);
   const eng = ensureEngine();
-  p.peers.forEach((info) => eng.setForcedMuted(info.id, info.server_muted));
+  p.peers.forEach((info) => {
+    eng.setForcedMuted(info.id, info.server_muted);
+    // Peer volumes/mutes are keyed by server peer id, which survives our
+    // own reconnect for everyone who stayed connected.
+    const pref = returning ? prefs.get(info.id) : undefined;
+    if (pref) {
+      eng.setVolume(info.id, pref.volume);
+      eng.setLocalMuted(info.id, pref.localMuted);
+    }
+  });
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
-  chat.set([]);
-  transfers.set([]);
-  dmTarget.set(null);
+  if (!returning) {
+    chat.set([]);
+    transfers.set([]);
+    dmTarget.set(null);
+  } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
+    dmTarget.set(null);
+  }
   menu.set(null);
 
   await startMic();
@@ -341,7 +412,20 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   sync();
   startTicker();
   await registerBindings();
-  notice(`Вы подключены как ${session.get().meName}`);
+  // The server always lands us in the lobby; go back to the pre-drop channel.
+  if (
+    returning &&
+    channelToRestore &&
+    channelToRestore !== p.channel &&
+    p.channels.some((c) => c.id === channelToRestore)
+  ) {
+    void post({ type: 'join_channel', payload: { channel: channelToRestore } });
+  }
+  notice(
+    returning
+      ? 'Соединение восстановлено'
+      : `Вы подключены как ${session.get().meName}`
+  );
 }
 
 function onPeerJoined(info: PeerInfo): void {
@@ -531,17 +615,10 @@ async function handle(env: Envelope): Promise<void> {
   }
 }
 
-async function teardown(
-  error: string | null,
-  generation: number = activeGeneration
-): Promise<void> {
-  if (generation !== activeGeneration) return;
-  // Invalidate this session before any await, so late events tagged with
-  // its generation are ignored instead of tearing down the next session.
-  activeGeneration = ++sessionGeneration;
-  const before = session.get();
-  if (before.status === 'idle') return;
-  session.set({ ...initialSession, error });
+/** Stop ticker, bindings, WebRTC links and local capture. Stores that
+ * describe the session (peers, chat, local flags) are reset by the caller,
+ * which differs between a terminal teardown and a reconnect drop. */
+async function stopRoomMedia(): Promise<void> {
   stopTicker();
   await clearBindings();
   rtc?.closeAll();
@@ -553,16 +630,184 @@ async function teardown(
   micStream = null;
   camStream = null;
   screenStream = null;
+  menu.set(null);
+  monitor.set(false);
+  meter.set({ db: -100, open: false });
+}
+
+async function teardown(
+  error: string | null,
+  generation: number = activeGeneration
+): Promise<void> {
+  if (generation !== activeGeneration) return;
+  // A terminal teardown (manual leave, Denied, initial-connect failure)
+  // stops any pending reconnect loop and forgets the session entirely.
+  cancelReconnect();
+  clearRestoreState();
+  lastConnectParams = null;
+  // Invalidate this session before any await, so late events tagged with
+  // its generation are ignored instead of tearing down the next session.
+  activeGeneration = ++sessionGeneration;
+  const before = session.get();
+  if (before.status === 'idle') return;
+  session.set({ ...initialSession, error });
+  await stopRoomMedia();
   local.set({ ...initialLocal });
   peers.set({});
   channels.set([]);
   dmTarget.set(null);
-  menu.set(null);
-  monitor.set(false);
-  meter.set({ db: -100, open: false });
   await ipc.disconnect().catch(() => undefined);
   if (before.hosting) await ipc.hostStop().catch(() => undefined);
   if (micTesting) await startMic();
+}
+
+function waitForWelcome(generation: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = window.setTimeout(() => {
+      if (attemptWaiter?.generation === generation) attemptWaiter = null;
+      resolve(false);
+    }, RECONNECT_WELCOME_TIMEOUT_MS);
+    attemptWaiter = {
+      generation,
+      settle: (welcomed) => {
+        window.clearTimeout(timer);
+        resolve(welcomed);
+      }
+    };
+  });
+}
+
+function sleepCountdown(ms: number, token: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const deadline = Date.now() + ms;
+    const id = window.setInterval(() => {
+      if (token !== reconnectToken) {
+        window.clearInterval(id);
+        resolve();
+        return;
+      }
+      const remaining = Math.max(0, deadline - Date.now());
+      session.update((s) =>
+        s.status === 'reconnecting' && s.reconnectDelayMs !== remaining
+          ? { ...s, reconnectDelayMs: remaining }
+          : s
+      );
+      if (remaining <= 0) {
+        window.clearInterval(id);
+        resolve();
+      }
+    }, 100);
+  });
+}
+
+/** One reconnect attempt: open the socket, then report whether a Welcome
+ * arrived before the socket closed or the welcome timeout elapsed. */
+async function attemptReconnectOnce(
+  o: ConnectParams,
+  generation: number
+): Promise<'welcome' | 'failed' | 'aborted'> {
+  await ensureEngine().resume();
+  if (generation !== activeGeneration) return 'aborted';
+  const opened = await openSocket(o, generation);
+  if (!opened) return 'aborted';
+  const welcomed = await waitForWelcome(generation);
+  if (!welcomed) {
+    // Close/timeout/denied: kill anything still open and make sure late
+    // frames from this attempt cannot be mistaken for the next one.
+    if (generation === activeGeneration) activeGeneration = ++sessionGeneration;
+    await ipc.disconnect().catch(() => undefined);
+    return 'failed';
+  }
+  return 'welcome';
+}
+
+async function reconnectLoop(token: number): Promise<void> {
+  const o = lastConnectParams;
+  if (!o) return;
+  let failures = 0;
+  while (token === reconnectToken) {
+    const delay = RECONNECT_DELAYS_MS[Math.min(failures, RECONNECT_DELAYS_MS.length - 1)];
+    const attempt = failures + 1;
+    session.update((s) =>
+      s.status === 'reconnecting'
+        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: delay, error: 'Соединение потеряно' }
+        : s
+    );
+    await sleepCountdown(delay, token);
+    if (token !== reconnectToken) return;
+    const generation = ++sessionGeneration;
+    activeGeneration = generation;
+    session.update((s) =>
+      s.status === 'reconnecting'
+        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: 0, error: `Попытка подключения ${attempt}…` }
+        : s
+    );
+    let outcome: 'welcome' | 'failed' | 'aborted';
+    try {
+      outcome = await attemptReconnectOnce(o, generation);
+    } catch (e) {
+      if (token !== reconnectToken || generation !== activeGeneration) return;
+      console.error('reconnect attempt failed', e);
+      outcome = 'failed';
+    }
+    if (token !== reconnectToken) return;
+    if (outcome === 'welcome' || outcome === 'aborted') return;
+    failures += 1;
+  }
+}
+
+/** The socket of an established session dropped: snapshot what the next
+ * Welcome should restore, clean up dead media/links, and start the retry
+ * loop in the background (it must not block the message queue — the
+ * Welcome it waits for is delivered through that very queue). */
+async function beginReconnect(generation: number): Promise<void> {
+  if (generation !== activeGeneration) return;
+  const before = session.get();
+  if (before.status !== 'online' || !lastConnectParams) {
+    await teardown('Соединение закрыто', generation);
+    return;
+  }
+  restoringSession = true;
+  restoreChannelId = before.channel;
+  peerPrefsSnapshot = new Map(
+    Object.values(peers.get()).map((p) => [p.id, { volume: p.volume, localMuted: p.localMuted }])
+  );
+  // Invalidate the dead generation before any await.
+  activeGeneration = ++sessionGeneration;
+  session.update((s) => ({
+    ...s,
+    status: 'reconnecting',
+    error: 'Соединение потеряно',
+    reconnectAttempt: 1,
+    reconnectDelayMs: RECONNECT_DELAYS_MS[0]
+  }));
+  // Outgoing shares die with the socket (Rust clears file tokens on the
+  // next connect); an interrupted download will not resume by itself.
+  transfers.update((all) =>
+    all.map((t) => {
+      if (t.status === 'downloading') return { ...t, status: 'error' as const, error: 'Соединение потеряно' };
+      if (t.direction === 'out' && t.status === 'offered') return { ...t, status: 'revoked' as const };
+      return t;
+    })
+  );
+  await stopRoomMedia();
+  // engine.reset() un-deafened the master gain; restore the user's flag.
+  // Muted/deafened themselves survive in `local`; camera/screen do not
+  // (restarting them needs fresh user consent / a picker, so they stay off).
+  engine?.setDeafened(local.get().deafened);
+  local.update((l) => ({ ...l, cam: null, screen: null, micAvailable: false, speaking: false, pttDown: false }));
+  peers.set({});
+  await ipc.disconnect().catch(() => undefined);
+  // NOTE: no hostStop here — when we host, the embedded server must stay
+  // up so we (and everyone else) can reconnect to it.
+  if (session.get().status !== 'reconnecting') return;
+  const token = ++reconnectToken;
+  void reconnectLoop(token).catch((e) => {
+    console.error('reconnect loop failed', e);
+    if (token === reconnectToken && session.get().status === 'reconnecting') {
+      void teardown('Не удалось восстановить соединение', activeGeneration);
+    }
+  });
 }
 
 export async function init(): Promise<void> {
@@ -580,6 +825,16 @@ export async function init(): Promise<void> {
     queue = queue
       .then(async () => {
         if (generation !== activeGeneration) return;
+        const status = session.get().status;
+        if (status === 'reconnecting') {
+          // An attempt's socket closed: fail that attempt, the loop backs off.
+          settleAttempt(false);
+          return;
+        }
+        if (status === 'online') {
+          await beginReconnect(generation);
+          return;
+        }
         await teardown('Соединение закрыто', generation);
       })
       .catch((e) => console.error(e));
@@ -624,6 +879,70 @@ export async function init(): Promise<void> {
   });
 }
 
+/** Resolve user input to a `ws` target (and, when hosting, make sure the
+ * embedded server is running). Returns null when this generation was
+ * superseded while awaiting. On reconnect attempts the server is usually
+ * still up, so "already running" reuses it instead of failing. */
+async function resolveConnectAddr(
+  o: ConnectParams,
+  generation: number
+): Promise<{ addr: string; shareAddr: string } | null> {
+  let addr = o.addr.trim();
+  let shareAddr = '';
+  // A pasted ws:// or wss:// prefix and a trailing /ws are tolerated, a
+  // `#fingerprint` suffix (older builds) is stripped and ignored: room
+  // signaling is plain ws://, only file transfers are pinned HTTPS.
+  addr = addr
+    .replace(/^wss?:\/\//i, '')
+    .replace(/\/ws\/?$/, '')
+    .trim();
+  const hashIdx = addr.indexOf('#');
+  if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
+  if (o.host) {
+    let startedHere = false;
+    let port = o.port;
+    try {
+      port = await ipc.hostStart(o.port, o.password || null);
+      startedHere = true;
+    } catch (e) {
+      if (!String(e).includes('Сервер уже запущен')) throw e;
+    }
+    if (generation !== activeGeneration) {
+      if (startedHere) await ipc.hostStop().catch(() => undefined);
+      return null;
+    }
+    addr = `127.0.0.1:${port}`;
+    shareAddr = `${(await ipc.localIp()) || '127.0.0.1'}:${port}`;
+    if (generation !== activeGeneration) {
+      if (startedHere) await ipc.hostStop().catch(() => undefined);
+      return null;
+    }
+  } else if (!/:\d+$/.test(addr) && !addr.endsWith(']')) {
+    addr = `${addr}:${DEFAULT_PORT}`;
+  }
+  return { addr, shareAddr };
+}
+
+/** Open the signaling socket (Hello is sent by the Rust side once the
+ * WebSocket handshake completes). Returns false when superseded mid-way;
+ * throws on connect errors. The Welcome itself arrives asynchronously. */
+async function openSocket(o: ConnectParams, generation: number): Promise<boolean> {
+  const target = await resolveConnectAddr(o, generation);
+  if (!target) return false;
+  session.update((s) => ({ ...s, addr: target.addr, shareAddr: target.shareAddr }));
+  const profile = settings.get();
+  await ipc.connect(
+    target.addr,
+    o.name,
+    o.password || null,
+    profile.avatar,
+    profile.about,
+    profile.color,
+    generation
+  );
+  return generation === activeGeneration;
+}
+
 export async function connect(o: {
   addr: string;
   name: string;
@@ -632,49 +951,21 @@ export async function connect(o: {
   port: number;
 }): Promise<void> {
   if (session.get().status !== 'idle') return;
+  cancelReconnect();
+  clearRestoreState();
   const generation = ++sessionGeneration;
   activeGeneration = generation;
   const name = o.name.trim() || 'User';
+  // Remembered verbatim so a later drop can re-open the same session.
+  lastConnectParams = { ...o, name };
   // Mark connecting synchronously so a second click cannot start a rival
   // connection attempt while we await below.
   session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
   const eng = ensureEngine();
-  await eng.resume();
-  if (generation !== activeGeneration) return;
   try {
-    let addr = o.addr.trim();
-    let shareAddr = '';
-    // A pasted ws:// or wss:// prefix and a trailing /ws are tolerated, a
-    // `#fingerprint` suffix (older builds) is stripped and ignored: room
-    // signaling is plain ws://, only file transfers are pinned HTTPS.
-    addr = addr
-      .replace(/^wss?:\/\//i, '')
-      .replace(/\/ws\/?$/, '')
-      .trim();
-    const hashIdx = addr.indexOf('#');
-    if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
-    if (o.host) {
-      const port = await ipc.hostStart(o.port, o.password || null);
-      if (generation !== activeGeneration) {
-        await ipc.hostStop().catch(() => undefined);
-        return;
-      }
-      addr = `127.0.0.1:${port}`;
-      shareAddr = `${(await ipc.localIp()) || '127.0.0.1'}:${port}`;
-    } else if (!/:\d+$/.test(addr) && !addr.endsWith(']')) {
-      addr = `${addr}:${DEFAULT_PORT}`;
-    }
-    session.update((s) => ({ ...s, addr, shareAddr }));
-    const profile = settings.get();
-    await ipc.connect(
-      addr,
-      name,
-      o.password || null,
-      profile.avatar,
-      profile.about,
-      profile.color,
-      generation
-    );
+    await eng.resume();
+    if (generation !== activeGeneration) return;
+    await openSocket(lastConnectParams, generation);
   } catch (e) {
     await teardown(String(e), generation);
   }

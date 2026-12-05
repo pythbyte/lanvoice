@@ -2,7 +2,7 @@ import { writable } from './store';
 import type { ChannelInfo, MediaState } from './bindings';
 import type { Devices } from './media';
 
-export type Status = 'idle' | 'connecting' | 'online';
+export type Status = 'idle' | 'connecting' | 'online' | 'reconnecting';
 
 export interface Session {
   status: Status;
@@ -15,6 +15,10 @@ export interface Session {
   channel: string;
   admin: boolean;
   serverMuted: boolean;
+  /** 1-based reconnect attempt number while `reconnecting`, else 0. */
+  reconnectAttempt: number;
+  /** Milliseconds until the next reconnect attempt, counted down live. */
+  reconnectDelayMs: number;
 }
 
 export interface PeerView {
@@ -86,7 +90,9 @@ export const initialSession: Session = {
   meName: '',
   channel: '',
   admin: false,
-  serverMuted: false
+  serverMuted: false,
+  reconnectAttempt: 0,
+  reconnectDelayMs: 0
 };
 
 export const initialLocal: LocalView = {

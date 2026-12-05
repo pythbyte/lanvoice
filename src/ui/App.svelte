@@ -23,12 +23,12 @@
   // src-tauri/capabilities/default.json (allow-set-size etc.).
   let appliedOnline: boolean | null = null;
 
-  async function applyWindowSize(online: boolean): Promise<void> {
+  async function applyWindowSize(inRoom: boolean): Promise<void> {
     if (!isTauri()) return;
     const appWindow = getCurrentWindow();
     try {
       if (await appWindow.isMaximized()) await appWindow.unmaximize();
-      if (online) {
+      if (inRoom) {
         await appWindow.setSize(new LogicalSize(1180, 740));
         await appWindow.setMinSize(new LogicalSize(860, 560));
       } else {
@@ -43,10 +43,12 @@
 
   onMount(() =>
     session.subscribe((s) => {
-      const online = s.status === 'online';
-      if (appliedOnline === online) return;
-      appliedOnline = online;
-      void applyWindowSize(online);
+      // 'reconnecting' stays in the room layout: the session is being
+      // restored, not left.
+      const inRoom = s.status === 'online' || s.status === 'reconnecting';
+      if (appliedOnline === inRoom) return;
+      appliedOnline = inRoom;
+      void applyWindowSize(inRoom);
     })
   );
 </script>
@@ -54,7 +56,7 @@
 <div class="app">
   <TitleBar />
   <div class="content">
-    {#if $session.status === 'online'}
+    {#if $session.status === 'online' || $session.status === 'reconnecting'}
       <Room onsettings={() => (showSettings = true)} />
     {:else}
       <ConnectScreen onsettings={() => (showSettings = true)} />

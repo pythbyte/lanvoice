@@ -12,7 +12,7 @@
   let port = $state($settings.hostPort);
   let password = $state('');
 
-  const busy = $derived($session.status === 'connecting');
+  const busy = $derived($session.status === 'connecting' || $session.status === 'reconnecting');
   const canGo = $derived(!busy && name.trim().length > 0 && (mode === 'host' || addr.trim().length > 0));
 
   async function go() {
