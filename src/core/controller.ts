@@ -241,9 +241,11 @@ function onPeerUpdated(info: PeerInfo): void {
   }
   const prev = peers.get()[info.id];
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
+  // Keep the received stream and the screen-audio attachment: tracks coming
+  // from WebRTC are reused across replaceTrack() and never emit ontrack()
+  // again, so clearing them here would break a repeated screen share.
   if (prev?.state.screen && !info.state.screen) {
-    engine?.detach(`${info.id}:screen`);
-    patchPeer(info.id, { watching: false, screen: null });
+    patchPeer(info.id, { watching: false });
   }
   sync();
 }
@@ -278,7 +280,8 @@ function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
     status: 'offered',
     received: 0,
     path: '',
-    error: ''
+    error: '',
+    ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
   notice(`${transfer.fromName} предлагает файл «${offer.name}»`);
@@ -299,9 +302,14 @@ async function handle(env: Envelope): Promise<void> {
     case 'channel_list':
       channels.set(env.payload.channels);
       return;
-    case 'signal':
-      await rtc?.signal(env.payload.from, env.payload.data as SignalData);
+    case 'signal': {
+      const data = env.payload.data as SignalData;
+      // The offer can arrive before the peer list has been processed. Create
+      // the link on demand so an early offer is not dropped.
+      if (data.description) rtc?.ensure(env.payload.from);
+      await rtc?.signal(env.payload.from, data);
       return;
+    }
     case 'watch':
       rtc?.setViewer(env.payload.from, env.payload.watch);
       return;
@@ -491,30 +499,41 @@ export function sendChat(text: string): void {
   if (clean) void post({ type: 'send_chat', payload: { text: clean } });
 }
 
-export async function sendFile(): Promise<void> {
-  const picked = await open({ multiple: false, directory: false });
-  if (!picked || typeof picked !== 'string') return;
-  try {
-    const offer = await ipc.shareFile(picked);
-    const ses = session.get();
-    const transfer: Transfer = {
-      id: offer.id,
-      name: offer.name,
-      size: offer.size,
-      from: ses.meId,
-      fromName: ses.meName,
-      direction: 'out',
-      url: offer.url,
-      status: 'offered',
-      received: 0,
-      path: picked,
-      error: ''
-    };
-    transfers.update((all) => [transfer, ...all]);
-    await post({ type: 'file_offer', payload: { offer } });
-  } catch (e) {
-    notice(`Не удалось отправить файл: ${errorText(e)}`);
+async function sharePath(path: string): Promise<void> {
+  const offer = await ipc.shareFile(path);
+  const ses = session.get();
+  const transfer: Transfer = {
+    id: offer.id,
+    name: offer.name,
+    size: offer.size,
+    from: ses.meId,
+    fromName: ses.meName,
+    direction: 'out',
+    url: offer.url,
+    status: 'offered',
+    received: 0,
+    path,
+    error: '',
+    ts: Date.now()
+  };
+  transfers.update((all) => [transfer, ...all]);
+  await post({ type: 'file_offer', payload: { offer } });
+}
+
+export async function sendFiles(paths: string[]): Promise<void> {
+  for (const path of paths) {
+    try {
+      await sharePath(path);
+    } catch (e) {
+      const name = path.split(/[\\/]/).pop() || path;
+      notice(`Не удалось отправить «${name}»: ${errorText(e)}`);
+    }
   }
+}
+
+export async function pickFiles(): Promise<void> {
+  const picked = await open({ multiple: true, directory: false });
+  if (picked && picked.length > 0) await sendFiles(picked);
 }
 
 export function download(id: string): void {

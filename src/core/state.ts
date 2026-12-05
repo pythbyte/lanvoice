@@ -59,6 +59,7 @@ export interface Transfer {
   received: number;
   path: string;
   error: string;
+  ts: number;
 }
 
 export const initialSession: Session = {

@@ -9,7 +9,10 @@
   let el = $state<HTMLVideoElement>();
 
   $effect(() => {
-    if (el) el.srcObject = stream;
+    // Reassigning the same stream resets the video element and makes the
+    // picture blink. The parent re-renders when speaking state changes, so
+    // only touch srcObject when the stream actually changed.
+    if (el && el.srcObject !== stream) el.srcObject = stream;
   });
 
   function fullscreen() {

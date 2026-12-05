@@ -1,12 +1,39 @@
 import './theme/theme.css';
 import { mount } from 'svelte';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import App from './ui/App.svelte';
 import { settings } from './core/settings';
 import { init } from './core/controller';
 
+const appWindow = isTauri() ? getCurrentWindow() : null;
+let appliedTheme: 'dark' | 'light' | null = null;
+
 settings.subscribe((s) => {
   document.documentElement.dataset.theme = s.theme;
+  if (s.theme === appliedTheme) return;
+  appliedTheme = s.theme;
+  // Keep the WebView2 color scheme in sync with the app theme so that
+  // native UI (like the screen-share picker) matches light/dark mode.
+  void appWindow?.setTheme(s.theme).catch(() => undefined);
 });
+
+// Suppress the WebView's built-in menu (video controls, reload, etc.),
+// but keep it in editable fields so copy/paste still works there.
+window.addEventListener(
+  'contextmenu',
+  (event) => {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')
+    ) {
+      return;
+    }
+    event.preventDefault();
+  },
+  { capture: true }
+);
 
 void init();
 
