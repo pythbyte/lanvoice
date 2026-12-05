@@ -23,6 +23,13 @@ export interface DownloadOutcome {
   path: string;
 }
 
+export interface DiscoveredServer {
+  addr: string;
+  password_protected: boolean;
+  peers: number;
+  version: number;
+}
+
 interface NetMsgPayload {
   generation: number;
   text: string;
@@ -30,6 +37,7 @@ interface NetMsgPayload {
 
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
+  scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
   hostStart: (port: number, password: string | null) =>
     invoke<number>('host_start', { port, password }),
   hostStop: () => invoke<void>('host_stop'),
@@ -74,6 +82,8 @@ export const ipc = {
     listen<FileFailed>('file-error', (e) => cb(e.payload)),
   // Tray menu toggles are emitted by Rust; the actual mute/deafen state
   // lives here in the frontend, so the toggle is applied by the controller.
+  onLanFound: (cb: (server: DiscoveredServer) => void): Promise<UnlistenFn> =>
+    listen<DiscoveredServer>('lan-found', (e) => cb(e.payload)),
   onTrayToggle: (cb: (kind: 'mute' | 'deafen') => void): Promise<UnlistenFn> =>
     listen<string>('tray-toggle', (e) => {
       if (e.payload === 'mute' || e.payload === 'deafen') cb(e.payload);

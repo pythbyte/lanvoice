@@ -316,7 +316,7 @@ pub async fn serve(
     };
     let app = Router::new()
         .route("/ws", get(ws_handler))
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health_handler))
         .with_state(shared);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -324,6 +324,27 @@ pub async fn serve(
             let _ = stop_tx.send(true);
         })
         .await
+}
+
+/// Liveness + discovery metadata for LAN scanners: enough to list the
+/// room (and flag that a password is required) without authenticating.
+/// The password itself and peer identities are never included.
+async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
+    let (password_protected, peers, channels) = {
+        let hub = shared.hub.lock().unwrap();
+        (
+            hub.password.is_some(),
+            hub.peers.len(),
+            hub.channels.len()
+        )
+    };
+    let body = format!(
+        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
+    );
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> impl IntoResponse {

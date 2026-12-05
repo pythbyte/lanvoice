@@ -41,6 +41,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             net::local_ip,
+            net::scan_lan,
             net::host_start,
             net::host_stop,
             net::connect,

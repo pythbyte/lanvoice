@@ -4,6 +4,7 @@
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{Envelope, Message};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     client_async_with_config,
@@ -55,6 +56,35 @@ async fn wrong_password_denied_right_one_welcomed() {
     // No throttling: the correct password still works right away.
     let welcome = hello(addr, Some("secret")).await;
     assert!(welcome.contains("\"type\":\"welcome\""), "got: {welcome}");
+}
+
+#[tokio::test]
+async fn health_reports_discovery_metadata() {
+    let listener = server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = server::serve(
+            listener,
+            Some("secret".into()),
+            std::future::pending::<()>(),
+        )
+        .await;
+    });
+
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut raw = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read_to_string(&mut raw))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(raw.contains("200"), "got: {raw}");
+    assert!(raw.contains("\"app\":\"lanvoice\""), "got: {raw}");
+    assert!(raw.contains("\"password_protected\":true"), "got: {raw}");
+    assert!(raw.contains("\"peers\":0"), "got: {raw}");
+    assert!(!raw.contains("secret"), "password must not leak: {raw}");
 }
 
 #[tokio::test]

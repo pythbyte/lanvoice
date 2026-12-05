@@ -4,6 +4,7 @@
     deleteChannel,
     joinChannel,
     setVolume,
+    updateSettings,
     watch
   } from '../core/controller';
   import { settings } from '../core/settings';
@@ -13,6 +14,13 @@
 
   let creating = $state(false);
   let newName = $state('');
+  let editingSelf = $state(false);
+  let selfDraft = $state('');
+  let renameInput = $state<HTMLInputElement>();
+
+  $effect(() => {
+    if (editingSelf) renameInput?.focus();
+  });
   let expanded = $state<string | null>(null);
   let copied = $state(false);
   let confirmId = $state<string | null>(null);
@@ -68,6 +76,20 @@
     createChannel(newName);
     newName = '';
     creating = false;
+  }
+
+  function startRename() {
+    selfDraft = $session.meName;
+    editingSelf = true;
+  }
+
+  async function commitRename() {
+    const clean = selfDraft.trim().slice(0, 32);
+    editingSelf = false;
+    if (clean && clean !== $session.meName) {
+      // updateSettings pushes the new profile to the server immediately.
+      await updateSettings({ name: clean });
+    }
   }
 
   function canDelete(id: string, owner: string): boolean {
@@ -131,21 +153,46 @@
         </div>
         {#each ch.members as m (m.id)}
           <div class="member" class:speaking={m.speaking}>
-            <button
-              class="m-row"
-              onclick={() => !m.isMe && (expanded = expanded === m.id ? null : m.id)}
-              oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
-            >
-              <Avatar name={m.name} src={m.avatar} color={m.color} size={24} speaking={m.speaking} />
-              <span class="name">{m.name}{m.isMe ? ' (вы)' : ''}</span>
-              <span class="badges">
-                {#if m.admin}<span class="crown" title="Администратор"><Icon name="crown" size={14} /></span>{/if}
-                {#if m.screen}<Icon name="monitor" size={14} />{/if}
-                {#if m.camera}<Icon name="camera" size={14} />{/if}
-                {#if m.localMuted}<Icon name="volume-off" size={14} />{/if}
-                {#if m.deafened}<Icon name="headphones-off" size={14} />{:else if m.serverMuted}<span class="forced" title="Замучен администратором"><Icon name="mic-off" size={14} /></span>{:else if m.muted}<Icon name="mic-off" size={14} />{/if}
-              </span>
-            </button>
+            <div class="m-row-wrap">
+              <button
+                class="m-row"
+                onclick={() => !m.isMe && (expanded = expanded === m.id ? null : m.id)}
+                oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
+              >
+                <Avatar name={m.name} src={m.avatar} color={m.color} size={24} speaking={m.speaking} />
+                <span class="name">{m.name}{m.isMe ? ' (вы)' : ''}</span>
+                <span class="badges">
+                  {#if m.admin}<span class="crown" title="Администратор"><Icon name="crown" size={14} /></span>{/if}
+                  {#if m.screen}<Icon name="monitor" size={14} />{/if}
+                  {#if m.camera}<Icon name="camera" size={14} />{/if}
+                  {#if m.localMuted}<Icon name="volume-off" size={14} />{/if}
+                  {#if m.deafened}<Icon name="headphones-off" size={14} />{:else if m.serverMuted}<span class="forced" title="Замучен администратором"><Icon name="mic-off" size={14} /></span>{:else if m.muted}<Icon name="mic-off" size={14} />{/if}
+                </span>
+              </button>
+              {#if m.isMe}
+                <button class="mini edit" title="Переименовать себя" onclick={startRename}>
+                  <Icon name="pencil" size={13} />
+                </button>
+              {/if}
+            </div>
+            {#if m.isMe && editingSelf}
+              <div class="rename">
+                <input
+                  class="input"
+                  bind:this={renameInput}
+                  bind:value={selfDraft}
+                  maxlength="32"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') void commitRename();
+                    if (e.key === 'Escape') editingSelf = false;
+                  }}
+                />
+                <button class="btn small primary" onclick={() => void commitRename()}>OK</button>
+                <button class="mini" title="Отмена" onclick={() => (editingSelf = false)}>
+                  <Icon name="close" size={13} />
+                </button>
+              </div>
+            {/if}
             {#if expanded === m.id && !m.isMe}
               <div class="controls">
                 {#if m.about}<div class="about dim">{m.about}</div>{/if}
@@ -293,8 +340,32 @@
   .count {
     margin-left: auto;
   }
+  .m-row-wrap {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-right: 6px;
+  }
+  .m-row-wrap .mini {
+    opacity: 0;
+  }
+  .member:hover .m-row-wrap .mini,
+  .m-row-wrap .mini:focus-visible {
+    opacity: 1;
+  }
+  .rename {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 8px 6px 18px;
+  }
+  .rename .input {
+    flex: 1;
+    min-width: 0;
+  }
   .m-row {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;

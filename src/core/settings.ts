@@ -5,6 +5,12 @@ export type MicMode = 'ptt' | 'open' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type StreamHint = 'motion' | 'detail';
 
+export interface RecentServer {
+  addr: string;
+  passwordProtected: boolean;
+  lastSeen: number;
+}
+
 export interface Settings {
   name: string;
   avatar: string | null;
@@ -34,6 +40,7 @@ export interface Settings {
   /** Capture system audio with the screen share (falls back to video-only
    * when the source/OS offers no audio). */
   screenAudio: boolean;
+  recentServers: RecentServer[];
 }
 
 export interface ScreenQuality {
@@ -79,10 +86,39 @@ const defaults: Settings = {
   screenFps: 30,
   screenBitrate: 6000,
   screenHint: 'motion',
-  screenAudio: true
+  screenAudio: true,
+  recentServers: []
 };
 
 const KEY = 'lanvoice.settings';
+
+function parseRecentServers(raw: unknown): RecentServer[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecentServer[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const addr = typeof r.addr === 'string' ? r.addr.trim() : '';
+    if (!addr || addr.length > 64 || /[\s/\\]/.test(addr)) continue;
+    if (out.some((s) => s.addr === addr)) continue;
+    out.push({
+      addr,
+      passwordProtected: r.passwordProtected === true,
+      lastSeen:
+        typeof r.lastSeen === 'number' && Number.isFinite(r.lastSeen) ? r.lastSeen : 0
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+export function rememberServer(list: RecentServer[], server: RecentServer): RecentServer[] {
+  return [server, ...list.filter((s) => s.addr !== server.addr)].slice(0, 8);
+}
+
+export function forgetServer(list: RecentServer[], addr: string): RecentServer[] {
+  return list.filter((s) => s.addr !== addr);
+}
 
 function load(): Settings {
   try {
@@ -130,7 +166,8 @@ function load(): Settings {
       screenFps: Math.round(num('screenFps', 1, 240)),
       screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
       screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint,
-      screenAudio: bool('screenAudio')
+      screenAudio: bool('screenAudio'),
+      recentServers: parseRecentServers(raw.recentServers)
     };
     return merged;
   } catch {

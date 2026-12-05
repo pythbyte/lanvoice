@@ -38,6 +38,77 @@ pub fn local_ip() -> String {
         .unwrap_or_default()
 }
 
+/// One discovered LanVoice room from a LAN scan.
+#[derive(Serialize, Clone)]
+pub struct DiscoveredServer {
+    pub addr: String,
+    pub password_protected: bool,
+    pub peers: usize,
+    pub version: u64,
+}
+
+/// Probe every host of the local /24 on the default signaling port for a
+/// LanVoice `/health` response. Found rooms are emitted live as
+/// `lan-found` events and also returned in full at the end. Probes are
+/// shallow HTTP GETs with a short timeout and bounded concurrency, so a
+/// full sweep of a quiet subnet takes a few seconds at most.
+#[tauri::command]
+pub async fn scan_lan(app: AppHandle) -> Result<Vec<DiscoveredServer>, String> {
+    use futures_util::{stream, StreamExt};
+
+    const SCAN_PORT: u16 = 7777;
+    const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
+    const CONCURRENCY: usize = 32;
+
+    let IpAddr::V4(local) = local_ip_address::local_ip().map_err(|e| e.to_string())? else {
+        return Ok(Vec::new());
+    };
+    let octets = local.octets();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(PROBE_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let found: Vec<DiscoveredServer> = stream::iter(1u8..=254)
+        .map(|last| {
+            let app = app.clone();
+            let client = client.clone();
+            async move {
+                let ip = IpAddr::V4(std::net::Ipv4Addr::new(octets[0], octets[1], octets[2], last));
+                let url = format!("http://{ip}:{SCAN_PORT}/health");
+                let resp = match timeout(PROBE_TIMEOUT, client.get(&url).send()).await {
+                    Ok(Ok(resp)) if resp.status().is_success() => resp,
+                    _ => return None,
+                };
+                let text = match timeout(PROBE_TIMEOUT, resp.text()).await {
+                    Ok(Ok(text)) => text,
+                    _ => return None,
+                };
+                let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+                if value.get("app").and_then(|v| v.as_str()) != Some("lanvoice") {
+                    return None;
+                }
+                let server = DiscoveredServer {
+                    addr: format!("{ip}:{SCAN_PORT}"),
+                    password_protected: value
+                        .get("password_protected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    peers: value.get("peers").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                    version: value.get("version").and_then(|v| v.as_u64()).unwrap_or(0),
+                };
+                let _ = app.emit("lan-found", server.clone());
+                Some(server)
+            }
+        })
+        .buffer_unordered(CONCURRENCY)
+        .filter_map(|r| async move { r })
+        .collect()
+        .await;
+    Ok(found)
+}
+
 #[tauri::command]
 pub async fn host_start(
     state: State<'_, AppState>,

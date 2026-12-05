@@ -24,6 +24,7 @@ import {
 import {
   adaptCameraBitrate,
   adaptScreenQuality,
+  rememberServer,
   resolveScreenQuality,
   settings,
   type ScreenQuality,
@@ -552,6 +553,18 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   // consumed into the locals above, so clear it right away.
   settleAttempt(true);
   clearRestoreState();
+  // Remember joined rooms (not our own hosted one) for the connect screen.
+  const sesNow = session.get();
+  if (!sesNow.hosting && sesNow.addr) {
+    const prior = settings.get().recentServers.find((s) => s.addr === sesNow.addr);
+    void updateSettings({
+      recentServers: rememberServer(settings.get().recentServers, {
+        addr: sesNow.addr,
+        passwordProtected: !!lastConnectParams?.password || prior?.passwordProtected === true,
+        lastSeen: Date.now()
+      })
+    });
+  }
   channels.set(p.channels);
   const eng = ensureEngine();
   p.peers.forEach((info) => {
