@@ -71,27 +71,32 @@
     height: 100%;
     display: grid;
     place-items: center;
+    padding: 16px;
   }
   .card {
-    width: 400px;
-    padding: 28px;
+    width: min(360px, 100%);
+    padding: 20px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
   }
   .head {
     display: flex;
     align-items: center;
     justify-content: space-between;
   }
+  .head .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
   h1 {
     margin: 0;
-    font-size: 24px;
+    font-size: 20px;
   }
   label {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
   }
   .tabs {
     display: grid;
@@ -102,7 +107,7 @@
     border-radius: var(--radius);
   }
   .tabs button {
-    padding: 8px;
+    padding: 7px 8px;
     border: 0;
     background: transparent;
     border-radius: 8px;

@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { LogicalSize } from '@tauri-apps/api/dpi';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { session } from '../core/state';
   import ConnectScreen from './ConnectScreen.svelte';
   import Room from './Room.svelte';
@@ -6,6 +10,44 @@
   import TitleBar from './TitleBar.svelte';
 
   let showSettings = $state(false);
+
+  // The connect screen is just a small form, so the app starts in a compact
+  // window. Entering a room needs the full layout, and leaving the room
+  // returns to the compact connect window. This only runs on the
+  // offline <-> online transition, so manual resizes are left alone.
+  //
+  // Subscribed explicitly instead of an $effect over $session: our stores are
+  // a tiny custom writable, and subscribe() is the reliable contract.
+  // Window commands need matching ACL permissions in
+  // src-tauri/capabilities/default.json (allow-set-size etc.).
+  let appliedOnline: boolean | null = null;
+
+  async function applyWindowSize(online: boolean): Promise<void> {
+    if (!isTauri()) return;
+    const appWindow = getCurrentWindow();
+    try {
+      if (await appWindow.isMaximized()) await appWindow.unmaximize();
+      if (online) {
+        await appWindow.setSize(new LogicalSize(1180, 740));
+        await appWindow.setMinSize(new LogicalSize(860, 560));
+      } else {
+        await appWindow.setMinSize(new LogicalSize(420, 480));
+        await appWindow.setSize(new LogicalSize(480, 560));
+      }
+      await appWindow.center();
+    } catch (e) {
+      console.error('window resize failed', e);
+    }
+  }
+
+  onMount(() =>
+    session.subscribe((s) => {
+      const online = s.status === 'online';
+      if (appliedOnline === online) return;
+      appliedOnline = online;
+      void applyWindowSize(online);
+    })
+  );
 </script>
 
 <div class="app">
