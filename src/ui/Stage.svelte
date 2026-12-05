@@ -131,6 +131,8 @@
   }
 
   function enterFullscreen(key: string): void {
+    // Own tiles (local screen/camera) never go fullscreen.
+    if (key.startsWith('local-')) return;
     activeKey = key;
     if (document.fullscreenElement !== root) void root?.requestFullscreen?.();
   }
@@ -148,9 +150,12 @@
     if (!stageFull) return;
     if (tiles.length === 0) {
       exitFullscreen();
-    } else if (!activeTile) {
-      const first = tiles.find((t) => t.wide) ?? tiles[0];
+    } else if (!activeTile || activeTile.key.startsWith('local-')) {
+      // Never promote an own tile into the fullscreen main slot; if only
+      // own tiles remain, leave fullscreen instead.
+      const first = tiles.find((t) => t.peerId && t.wide) ?? tiles.find((t) => t.peerId);
       if (first) activeKey = first.key;
+      else exitFullscreen();
     }
   });
 </script>
@@ -180,6 +185,7 @@
               class="thumb"
               title={t.label}
               onclick={() => {
+                if (t.key.startsWith('local-')) return;
                 activeKey = t.key;
                 wake();
               }}
@@ -209,7 +215,7 @@
           peerId={t.peerId ?? ''}
           stats={t.stats ?? null}
           preset={t.preset ?? ''}
-          onFullscreen={() => enterFullscreen(t.key)}
+          onFullscreen={t.peerId ? () => enterFullscreen(t.key) : undefined}
         />
       {/each}
     </div>
