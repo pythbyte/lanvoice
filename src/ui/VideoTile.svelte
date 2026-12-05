@@ -3,25 +3,34 @@
   import { peers } from '../core/state';
   import Icon from './Icon.svelte';
 
+  // Fullscreen itself is managed by Stage (one fullscreen container with a
+  // main window and a strip). This component only reports intent:
+  // - onFullscreen + no bar: normal grid tile, button/dblclick enter stage fullscreen
+  // - bar: main window inside stage fullscreen, bottom bar with volume + exit
+  // - frameless: strip thumbnail (parent button handles clicks)
   let {
     stream,
     label,
     mirror = false,
     wide = false,
-    peerId = ''
+    peerId = '',
+    bar = false,
+    idle = false,
+    frameless = false,
+    onFullscreen
   }: {
     stream: MediaStream;
     label: string;
     mirror?: boolean;
     wide?: boolean;
     peerId?: string;
+    bar?: boolean;
+    idle?: boolean;
+    frameless?: boolean;
+    onFullscreen?: () => void;
   } = $props();
 
   let el = $state<HTMLVideoElement>();
-  let tile = $state<HTMLDivElement>();
-  let full = $state(false);
-  let idle = $state(false);
-  let timer: number | undefined;
 
   const volume = $derived(peerId ? ($peers[peerId]?.volume ?? 1) : 1);
 
@@ -29,43 +38,24 @@
     if (el && el.srcObject !== stream) el.srcObject = stream;
   });
 
-  function toggleFullscreen() {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void tile?.requestFullscreen?.();
-  }
-
-  function wake() {
-    idle = false;
-    window.clearTimeout(timer);
-    if (full) timer = window.setTimeout(() => (idle = true), 2500);
-  }
-
-  function onFullscreenChange() {
-    full = document.fullscreenElement === tile && !!tile;
-    wake();
+  function onDblClick(): void {
+    onFullscreen?.();
   }
 </script>
-
-<svelte:document onfullscreenchange={onFullscreenChange} />
 
 <div
   class="tile"
   class:wide
-  class:full
-  class:idle={full && idle}
-  bind:this={tile}
+  class:bar
+  class:frameless
+  class:idle={bar && idle}
   role="presentation"
-  ondblclick={toggleFullscreen}
-  onmousemove={wake}
+  ondblclick={onDblClick}
 >
   <video bind:this={el} autoplay playsinline muted class:mirror></video>
   <span class="label">{label}</span>
 
-  {#if !full}
-    <button class="fs-btn" title="Во весь экран" onclick={toggleFullscreen} ondblclick={(e) => e.stopPropagation()}>
-      <Icon name="fullscreen" size={16} />
-    </button>
-  {:else}
+  {#if bar}
     <div class="fsbar" role="presentation" ondblclick={(e) => e.stopPropagation()}>
       <span class="fs-label">{label}</span>
       {#if peerId}
@@ -82,10 +72,22 @@
           <span>{Math.round(volume * 100)}%</span>
         </label>
       {/if}
-      <button class="exit" title="Выйти из полноэкранного режима" onclick={toggleFullscreen}>
+      <button class="exit" title="Выйти из полноэкранного режима" onclick={() => onFullscreen?.()}>
         <Icon name="fullscreen-exit" size={16} />Выйти
       </button>
     </div>
+  {:else if onFullscreen && !frameless}
+    <button
+      class="fs-btn"
+      title="Во весь экран"
+      onclick={(e) => {
+        e.stopPropagation();
+        onFullscreen();
+      }}
+      ondblclick={(e) => e.stopPropagation()}
+    >
+      <Icon name="fullscreen" size={16} />
+    </button>
   {/if}
 </div>
 
@@ -101,8 +103,13 @@
   .tile.wide {
     grid-column: span 2;
   }
-  .tile:fullscreen {
+  .tile.bar {
     aspect-ratio: auto;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+  .tile.frameless {
     border: 0;
     border-radius: 0;
   }
@@ -127,8 +134,9 @@
     background: rgba(0, 0, 0, 0.6);
     color: #fff;
     font-size: 12px;
+    pointer-events: none;
   }
-  .tile.full .label {
+  .tile.bar .label {
     display: none;
   }
   .fs-btn {
