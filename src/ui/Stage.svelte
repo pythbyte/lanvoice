@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { watch } from '../core/controller';
   import { adaptScreenQuality, resolveScreenQuality, settings } from '../core/settings';
   import { local, localStats, peers, peerStats, session } from '../core/state';
   import Icon from './Icon.svelte';
@@ -17,7 +16,6 @@
   }
 
   const here = $derived(Object.values($peers).filter((p) => p.channel === $session.channel));
-  const available = $derived(here.filter((p) => p.state.screen && !p.watching));
 
   // The preset our own share is effectively sending at right now.
   const localPreset = $derived.by(() => {
@@ -200,35 +198,21 @@
         </div>
       {/if}
     </div>
-  {:else}
-    {#if available.length > 0}
-      <div class="offers">
-        {#each available as p (p.id)}
-          <button class="btn" onclick={() => watch(p.id, true)}>
-            <Icon name="eye" size={16} />{p.name} показывает экран{#if p.state.screen_height} · {p.state.screen_height}p{/if}
-          </button>
-        {/each}
-      </div>
-    {/if}
-
-    {#if hasTiles}
-      <div class="grid">
-        {#each tiles as t (t.key)}
-          <VideoTile
-            stream={t.stream}
-            label={t.label}
-            mirror={t.mirror ?? false}
-            wide={t.wide ?? false}
-            peerId={t.peerId ?? ''}
-            stats={t.stats ?? null}
-            preset={t.preset ?? ''}
-            onFullscreen={() => enterFullscreen(t.key)}
-          />
-        {/each}
-      </div>
-    {:else}
-      <div class="empty dim">Здесь появятся камеры и демонстрации экрана</div>
-    {/if}
+  {:else if hasTiles}
+    <div class="grid">
+      {#each tiles as t (t.key)}
+        <VideoTile
+          stream={t.stream}
+          label={t.label}
+          mirror={t.mirror ?? false}
+          wide={t.wide ?? false}
+          peerId={t.peerId ?? ''}
+          stats={t.stats ?? null}
+          preset={t.preset ?? ''}
+          onFullscreen={() => enterFullscreen(t.key)}
+        />
+      {/each}
+    </div>
   {/if}
 </div>
 
@@ -250,21 +234,11 @@
   .stage.idle {
     cursor: none;
   }
-  .offers {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
     gap: 12px;
     align-content: start;
-  }
-  .empty {
-    flex: 1;
-    display: grid;
-    place-items: center;
   }
   .fs-layout {
     display: flex;

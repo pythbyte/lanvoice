@@ -337,15 +337,27 @@ async function registerBindings(): Promise<void> {
 function sync(): void {
   if (!rtc) return;
   const ses = session.get();
+  const current = peers.get();
   const want = new Set(
-    Object.values(peers.get())
+    Object.values(current)
       .filter((p) => p.channel === ses.channel && p.id !== ses.meId)
       .map((p) => p.id)
   );
-  want.forEach((id) => rtc?.ensure(id));
+  // Screen shares are viewed automatically: anyone sharing in our
+  // channel gets watched (the Stage expands when the first frame lands).
+  for (const id of want) {
+    const p = current[id];
+    if (p?.state.screen && !p.watching) watch(id, true);
+    rtc?.ensure(id);
+  }
   for (const id of rtc.ids()) {
     if (!want.has(id)) dropLink(id);
   }
+}
+
+function notifyStreamStarted(name: string): void {
+  if (windowIsActive()) return;
+  void showDesktopNotification(`${name} показывает экран`, 'Началась трансляция экрана');
 }
 
 function dropLink(id: string): void {
@@ -632,7 +644,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
 function onPeerJoined(info: PeerInfo): void {
   engine?.setForcedMuted(info.id, info.server_muted);
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
-  if (info.channel === session.get().channel) notice(`${info.name} подключился`);
+  if (info.channel === session.get().channel) {
+    notice(`${info.name} подключился`);
+    if (info.state.screen) notifyStreamStarted(info.name);
+  }
   sync();
 }
 
@@ -671,6 +686,9 @@ function onPeerUpdated(info: PeerInfo): void {
   // again, so clearing them here would break a repeated screen share.
   if (prev?.state.screen && !info.state.screen) {
     patchPeer(info.id, { watching: false });
+  }
+  if (!prev?.state.screen && info.state.screen && info.channel === ses.channel) {
+    notifyStreamStarted(info.name);
   }
   sync();
 }

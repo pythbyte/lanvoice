@@ -1,6 +1,6 @@
 <script lang="ts">
   import { leave } from '../core/controller';
-  import { session } from '../core/state';
+  import { local, peers, session } from '../core/state';
   import Chat from './Chat.svelte';
   import ChannelTree from './ChannelTree.svelte';
   import ControlBar from './ControlBar.svelte';
@@ -9,6 +9,17 @@
   let { onsettings }: { onsettings: () => void } = $props();
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
+
+  // The stage (cameras/screen shares) only takes up space once there is
+  // actually something to show; until then the chat gets the whole area.
+  const showStage = $derived.by(() => {
+    if ($local.cam || $local.screen) return true;
+    return Object.values($peers).some(
+      (p) =>
+        p.channel === $session.channel &&
+        (p.cam !== null || (p.state.screen && p.watching && p.screen !== null))
+    );
+  });
 </script>
 
 <div class="wrap">
@@ -21,16 +32,19 @@
     </div>
   {/if}
 
-  <div class="room">
+  <div class="room" class:no-stage={!showStage}>
     <aside class="side"><ChannelTree /></aside>
 
-    <main class="main">
-      <Stage />
-      <ControlBar {onsettings} />
-    </main>
+    {#if showStage}
+      <main class="main">
+        <Stage />
+      </main>
+    {/if}
 
     <aside class="panel-col"><Chat /></aside>
   </div>
+
+  <ControlBar {onsettings} />
 </div>
 
 <style>
@@ -57,6 +71,9 @@
     display: grid;
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w);
   }
+  .room.no-stage {
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  }
   .side,
   .panel-col {
     background: var(--bg-elev);
@@ -68,6 +85,9 @@
   @media (max-width: 920px) {
     .room {
       grid-template-columns: 190px minmax(0, 1fr) 220px;
+    }
+    .room.no-stage {
+      grid-template-columns: 190px minmax(0, 1fr);
     }
   }
   .side {

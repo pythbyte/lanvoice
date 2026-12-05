@@ -4,8 +4,7 @@
     deleteChannel,
     joinChannel,
     setVolume,
-    updateSettings,
-    watch
+    updateSettings
   } from '../core/controller';
   import { settings } from '../core/settings';
   import { channels, local, menu, peers, session } from '../core/state';
@@ -207,12 +206,6 @@
                     oninput={(e) => setVolume(m.id, Number(e.currentTarget.value))}
                   />
                 </label>
-                {#if m.screen && m.channel === $session.channel}
-                  <button class="btn small" onclick={() => watch(m.id, !m.watching)}>
-                    <Icon name="eye" size={14} />
-                    {m.watching ? 'Не смотреть экран' : 'Смотреть экран'}
-                  </button>
-                {/if}
               </div>
             {/if}
           </div>
