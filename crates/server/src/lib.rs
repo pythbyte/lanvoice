@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, UdpSocket},
     sync::{mpsc, watch},
 };
 
@@ -39,6 +39,12 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_SIGNAL_DATA_BYTES: usize = 16 * 1024;
 /// Channels a non-admin peer may own at once (admins are exempt).
 pub const MAX_OWNED_CHANNELS: usize = 8;
+/// UDP port scanners query to learn where signaling actually lives. The
+/// signaling TCP port itself is arbitrary (announced in the reply), so
+/// this fixed rendezvous port is the only constant discovery needs.
+pub const DISCOVERY_PORT: u16 = 7778;
+/// Exact datagram a scanner sends to `DISCOVERY_PORT`.
+pub const DISCOVERY_QUERY: &[u8] = b"LANVOICE_DISCOVERY_1";
 
 type Tx = mpsc::Sender<String>;
 
@@ -319,11 +325,24 @@ pub async fn serve(
     server_name: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let tcp_port = listener.local_addr().map(|a| a.port()).unwrap_or(7777);
     let (stop_tx, stop_rx) = watch::channel(false);
     let shared = Shared {
         hub: Arc::new(Mutex::new(Hub::new(password, server_name))),
         stop: stop_rx,
     };
+    // Discovery is best-effort: if the UDP port is taken or blocked, the
+    // signaling server must still come up (scanners fall back to /health).
+    match UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).await {
+        Ok(socket) => {
+            let discovery_shared = shared.clone();
+            let mut discovery_stop = shared.stop.clone();
+            tokio::spawn(async move {
+                discovery_loop(socket, discovery_shared, tcp_port, &mut discovery_stop).await;
+            });
+        }
+        Err(e) => eprintln!("discovery socket unavailable on {DISCOVERY_PORT}: {e}"),
+    }
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/health", get(health_handler))
@@ -334,6 +353,39 @@ pub async fn serve(
             let _ = stop_tx.send(true);
         })
         .await
+}
+
+/// Answer discovery queries with everything a scanner needs to connect:
+/// the actual signaling TCP port plus the same public metadata as
+/// `/health`. Runs until the server's stop signal fires.
+async fn discovery_loop(
+    socket: UdpSocket,
+    shared: Shared,
+    tcp_port: u16,
+    stop: &mut watch::Receiver<bool>,
+) {
+    let mut buf = [0u8; 512];
+    loop {
+        tokio::select! {
+            incoming = socket.recv_from(&mut buf) => {
+                let Ok((n, sender)) = incoming else { continue };
+                if &buf[..n] != DISCOVERY_QUERY {
+                    continue;
+                }
+                let (name, password_protected, peers) = {
+                    let hub = shared.hub.lock().unwrap();
+                    (hub.name.clone(), hub.password.is_some(), hub.peers.len())
+                };
+                let name_json =
+                    serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
+                let body = format!(
+                    "{{\"app\":\"lanvoice\",\"version\":{VERSION},\"tcp_port\":{tcp_port},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers}}}"
+                );
+                let _ = socket.send_to(body.as_bytes(), sender).await;
+            }
+            _ = stop.changed() => break,
+        }
+    }
 }
 
 /// Liveness + discovery metadata for LAN scanners: enough to list the
@@ -774,6 +826,37 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn discovery_answers_with_tcp_port() {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let shared = Shared {
+            hub: Arc::new(Mutex::new(Hub::new(
+                Some("secret".into()),
+                Some("Игровая".into()),
+            ))),
+            stop: stop_rx,
+        };
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut stop = shared.stop.clone();
+        tokio::spawn(async move {
+            discovery_loop(server, shared, 9000, &mut stop).await;
+        });
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.send_to(DISCOVERY_QUERY, addr).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8_lossy(&buf[..n]);
+        assert!(text.contains("\"tcp_port\":9000"), "got: {text}");
+        assert!(text.contains("\"name\":\"Игровая\""), "got: {text}");
+        assert!(text.contains("\"password_protected\":true"), "got: {text}");
+        assert!(!text.contains("secret"), "password must not leak: {text}");
+        drop(stop_tx);
+    }
 
     #[test]
     fn password_matching() {
