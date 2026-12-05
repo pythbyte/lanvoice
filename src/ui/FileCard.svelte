@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
   import {
     cancelDownload,
     download,
+    openLocalFile,
     pauseDownload,
     rejectOffer,
     revealFile,
@@ -16,6 +18,17 @@
   const percent = $derived(
     transfer.size > 0 ? Math.min(100, Math.round((transfer.received / transfer.size) * 100)) : 0
   );
+
+  // Inline preview for images we actually have on disk: our own shared
+  // file (temp pastes, Pictures, Desktop) or a finished download. Paths
+  // outside the asset-protocol scope fail to load and hide themselves.
+  const previewSrc = $derived.by(() => {
+    if (!isTauri() || !transfer.path) return null;
+    if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(transfer.name)) return null;
+    if (transfer.direction === 'in' && transfer.status !== 'done') return null;
+    return convertFileSrc(transfer.path);
+  });
+  let previewBroken = $state(false);
 </script>
 
 <div class="file panel">
@@ -29,6 +42,22 @@
       </div>
     </div>
   </div>
+
+  {#if previewSrc && !previewBroken}
+    <button
+      class="preview-btn"
+      title="Открыть изображение"
+      onclick={() => void openLocalFile(transfer.path)}
+    >
+      <img
+        class="preview"
+        src={previewSrc}
+        alt={transfer.name}
+        loading="lazy"
+        onerror={() => (previewBroken = true)}
+      />
+    </button>
+  {/if}
 
   {#if transfer.status === 'downloading' || transfer.status === 'paused' || transfer.status === 'queued'}
     <progress max={transfer.size || 1} value={transfer.received}></progress>
@@ -122,6 +151,22 @@
   }
   progress {
     width: 100%;
+  }
+  .preview-btn {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: zoom-in;
+  }
+  .preview {
+    display: block;
+    width: 100%;
+    max-height: 320px;
+    object-fit: contain;
+    border-radius: 8px;
+    background: #000;
   }
   .actions {
     display: flex;

@@ -1,4 +1,5 @@
 import { open } from '@tauri-apps/plugin-dialog';
+import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import type { Envelope, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
@@ -795,6 +796,14 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
+  // Images auto-download (through the normal queue) so they can render
+  // inline in chat; anything else waits for an explicit click.
+  if (
+    /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(offer.name) &&
+    offer.size <= 20 * 1024 * 1024
+  ) {
+    download(transfer.id);
+  }
   if (offer.from !== session.get().meId) {
     activityAlert(
       'Новый файл',
@@ -1631,6 +1640,26 @@ export async function cancelDownload(id: string): Promise<void> {
 
 export function revealFile(path: string): void {
   void ipc.revealFile(path);
+}
+
+/** Open an http(s) link in the system browser. Anchors with target=_blank
+ * do nothing inside WebView2, so chat links go through the opener plugin. */
+export async function openExternalLink(url: string): Promise<void> {
+  try {
+    await openUrl(url);
+  } catch (e) {
+    console.error('openUrl failed', e);
+    notice(`Не удалось открыть ссылку: ${errorText(e)}`);
+  }
+}
+
+/** Open a downloaded/pasted image in its default viewer. */
+export async function openLocalFile(path: string): Promise<void> {
+  try {
+    await openPath(path);
+  } catch {
+    revealFile(path);
+  }
 }
 
 export async function revokeShare(id: string): Promise<void> {

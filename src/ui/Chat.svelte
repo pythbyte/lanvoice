@@ -6,6 +6,7 @@
   import {
     editChatMessage,
     editDirectMessage,
+    openExternalLink,
     pickFiles,
     sendChat,
     sendDirect,
@@ -351,7 +352,15 @@
   {#snippet richText(value: string)}
     {#each textParts(value) as part, i (i)}
       {#if part.href}
-        <a href={part.href} target="_blank" rel="noreferrer">{part.t}</a>
+        <a
+          href={part.href}
+          target="_blank"
+          rel="noreferrer"
+          onclick={(e) => {
+            e.preventDefault();
+            void openExternalLink(part.href ?? '');
+          }}>{part.t}</a
+        >
       {:else if part.mark}
         <mark>{part.t}</mark>
       {:else}
@@ -371,7 +380,13 @@
         {:else}
           {@const w = who(entry.item.from)}
           <div class="msg" id={`msg-${entry.item.id}`} class:direct={entry.item.direct}>
-            <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={30} />
+            <span
+              class="avatar-hit"
+              role="presentation"
+              oncontextmenu={(e) => openMenu(e, entry.item.from)}
+            >
+              <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={30} />
+            </span>
             <div class="body">
               <div class="meta">
                 <b
@@ -425,20 +440,12 @@
             </div>
             <span class="msg-actions">
               {#if entry.item.from === $session.meId}
-                <button
-                  class="icon-btn small"
-                  title="Редактировать"
-                  onclick={() => startEdit(entry.item)}
-                >
-                  <Icon name="pencil" size={14} />
+                <button class="msg-act" title="Редактировать" onclick={() => startEdit(entry.item)}>
+                  <Icon name="pencil" size={12} />
                 </button>
               {/if}
-              <button
-                class="icon-btn small"
-                title="Ответить"
-                onclick={() => startReply(entry.item)}
-              >
-                <Icon name="reply" size={14} />
+              <button class="msg-act" title="Ответить" onclick={() => startReply(entry.item)}>
+                <Icon name="reply" size={12} />
               </button>
             </span>
           </div>
@@ -628,19 +635,33 @@
   }
   .msg-actions {
     position: absolute;
-    right: 2px;
-    top: -6px;
+    right: 4px;
+    top: -4px;
     display: flex;
-    gap: 4px;
+    gap: 2px;
     opacity: 0;
     transition: opacity 0.12s;
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 2px;
   }
   .msg:hover .msg-actions {
     opacity: 1;
+  }
+  .msg-act {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  .msg-act:hover {
+    color: var(--accent);
+  }
+  .avatar-hit {
+    display: inline-flex;
+    flex: none;
   }
   .quote {
     display: flex;
