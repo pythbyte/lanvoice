@@ -64,7 +64,6 @@ export interface ChatItem {
   to: string;
   toName: string;
   reply?: ReplyInfo;
-  edited?: boolean;
 }
 
 export interface Transfer {

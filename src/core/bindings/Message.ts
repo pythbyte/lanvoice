@@ -17,6 +17,6 @@ server_name: string, } } | { "type": "denied", "payload": { reason: string, } } 
 media: string, } } | { "type": "send_chat", "payload": { text: string, reply: ReplyInfo | null, } } | { "type": "chat", "payload": { 
 /**
  * Server-assigned message id (stable across clients; enables
- * replies and edits).
+ * replies to jump to the original).
  */
-id: string, from: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_edit_chat", "payload": { id: string, text: string, } } | { "type": "chat_edited", "payload": { id: string, from: string, text: string, ts: number, } } | { "type": "send_direct", "payload": { to: string, text: string, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_edit_direct", "payload": { id: string, to: string, text: string, } } | { "type": "direct_edited", "payload": { id: string, from: string, to: string, text: string, ts: number, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } };
+id: string, from: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_direct", "payload": { to: string, text: string, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } };

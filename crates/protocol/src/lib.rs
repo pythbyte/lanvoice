@@ -69,8 +69,7 @@ pub struct FileOffer {
     pub hash: String,
 }
 
-/// A quoted message another message replies to. Carried by value (not a
-/// live reference) so it survives the original being edited afterwards.
+/// A quoted message another message replies to, carried by value.
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
 #[ts(export)]
 pub struct ReplyInfo {
@@ -164,7 +163,7 @@ pub enum Message {
     },
     Chat {
         /// Server-assigned message id (stable across clients; enables
-        /// replies and edits).
+        /// replies to jump to the original).
         #[serde(default)]
         id: String,
         from: String,
@@ -174,17 +173,6 @@ pub enum Message {
         ts: u64,
         #[serde(default)]
         reply: Option<ReplyInfo>,
-    },
-    SendEditChat {
-        id: String,
-        text: String,
-    },
-    ChatEdited {
-        id: String,
-        from: String,
-        text: String,
-        #[ts(type = "number")]
-        ts: u64,
     },
     SendDirect {
         to: String,
@@ -203,19 +191,6 @@ pub enum Message {
         ts: u64,
         #[serde(default)]
         reply: Option<ReplyInfo>,
-    },
-    SendEditDirect {
-        id: String,
-        to: String,
-        text: String,
-    },
-    DirectEdited {
-        id: String,
-        from: String,
-        to: String,
-        text: String,
-        #[ts(type = "number")]
-        ts: u64,
     },
     FileOffer {
         offer: FileOffer,

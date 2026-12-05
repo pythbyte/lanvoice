@@ -772,18 +772,6 @@ function onDirect(p: Payload<'direct'>): void {
   ]);
 }
 
-function onChatEdited(p: Payload<'chat_edited'>): void {
-  chat.update((items) =>
-    items.map((x) => (x.id === p.id ? { ...x, text: p.text, edited: true } : x))
-  );
-}
-
-function onDirectEdited(p: Payload<'direct_edited'>): void {
-  chat.update((items) =>
-    items.map((x) => (x.id === p.id ? { ...x, text: p.text, edited: true } : x))
-  );
-}
-
 function isLocalIpHost(host: string): boolean {
   if (host.includes(':')) return true; // IPv6 literal
   const parts = host.split('.');
@@ -904,10 +892,6 @@ async function handle(env: Envelope): Promise<void> {
       return onChat(env.payload);
     case 'direct':
       return onDirect(env.payload);
-    case 'chat_edited':
-      return onChatEdited(env.payload);
-    case 'direct_edited':
-      return onDirectEdited(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1481,29 +1465,6 @@ export async function sendDirect(
     payload: { to, text: clean, reply: reply ?? null }
   });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
-  return ok;
-}
-
-export async function editChatMessage(id: string, text: string): Promise<boolean> {
-  const clean = text.trim();
-  if (!clean) return false;
-  const ok = await post({ type: 'send_edit_chat', payload: { id, text: clean } });
-  if (!ok) notice('Сообщение не удалось изменить: нет соединения');
-  return ok;
-}
-
-export async function editDirectMessage(
-  id: string,
-  to: string,
-  text: string
-): Promise<boolean> {
-  const clean = text.trim();
-  if (!clean) return false;
-  const ok = await post({
-    type: 'send_edit_direct',
-    payload: { id, to, text: clean }
-  });
-  if (!ok) notice('Сообщение не удалось изменить: нет соединения');
   return ok;
 }
 

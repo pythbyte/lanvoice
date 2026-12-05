@@ -4,8 +4,6 @@
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
-    editChatMessage,
-    editDirectMessage,
     mentionUser,
     openExternalLink,
     pickFiles,
@@ -44,9 +42,6 @@
   let dragging = $state(false);
   let input = $state<HTMLTextAreaElement>();
   let replyTo = $state<ChatItem | null>(null);
-  let editingId = $state<string | null>(null);
-  let editText = $state('');
-  let editInput = $state<HTMLTextAreaElement>();
   let showSearch = $state(false);
   let query = $state('');
   let searchInput = $state<HTMLInputElement>();
@@ -87,13 +82,6 @@
 
   $effect(() => {
     if (showSearch) searchInput?.focus();
-  });
-
-  $effect(() => {
-    if (editingId && editInput) {
-      editInput.focus();
-      editInput.setSelectionRange(editInput.value.length, editInput.value.length);
-    }
   });
 
   // Grow the composer with its content (up to the CSS max-height).
@@ -238,19 +226,6 @@
     document
       .getElementById(`msg-${id}`)
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-
-  function startEdit(item: ChatItem) {
-    editingId = item.id;
-    editText = item.text;
-  }
-
-  async function saveEdit(item: ChatItem) {
-    const clean = editText.trim();
-    editingId = null;
-    if (!clean || clean === item.text) return;
-    if (item.direct) await editDirectMessage(item.id, item.to, clean);
-    else await editChatMessage(item.id, clean);
   }
 
   async function onPaste(e: ClipboardEvent) {
@@ -474,8 +449,18 @@
                       : 'ЛС → вам'}
                   </span>
                 {/if}
-                <span class="dim">{formatTime(entry.item.ts)}</span>
-                {#if entry.item.edited}<span class="dim edited">(ред.)</span>{/if}
+                <span class="time-wrap">
+                  <span class="dim">{formatTime(entry.item.ts)}</span>
+                  <span class="msg-actions">
+                    <button
+                      class="msg-act"
+                      title="Ответить"
+                      onclick={() => startReply(entry.item)}
+                    >
+                      <Icon name="reply" size={12} />
+                    </button>
+                  </span>
+                </span>
               </div>
               {#if entry.item.reply}
                 <button
@@ -487,40 +472,8 @@
                   <span>{entry.item.reply.text}</span>
                 </button>
               {/if}
-              {#if editingId === entry.item.id}
-                <textarea
-                  class="input edit-box"
-                  bind:this={editInput}
-                  bind:value={editText}
-                  rows="2"
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void saveEdit(entry.item);
-                    }
-                    if (e.key === 'Escape') editingId = null;
-                  }}
-                ></textarea>
-                <div class="edit-actions">
-                  <button class="btn small primary" onclick={() => void saveEdit(entry.item)}>
-                    Сохранить
-                  </button>
-                  <button class="btn small" onclick={() => (editingId = null)}>Отмена</button>
-                </div>
-              {:else}
-                <div class="text">{@render richText(entry.item.text)}</div>
-              {/if}
+              <div class="text">{@render richText(entry.item.text)}</div>
             </div>
-            <span class="msg-actions">
-              {#if entry.item.from === $session.meId}
-                <button class="msg-act" title="Редактировать" onclick={() => startEdit(entry.item)}>
-                  <Icon name="pencil" size={12} />
-                </button>
-              {/if}
-              <button class="msg-act" title="Ответить" onclick={() => startReply(entry.item)}>
-                <Icon name="reply" size={12} />
-              </button>
-            </span>
           </div>
         {/if}
       {:else}
@@ -721,10 +674,18 @@
     gap: 12px;
     align-items: flex-start;
   }
+  .time-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 9px;
+  }
   .msg-actions {
     position: absolute;
-    right: 4px;
-    top: -4px;
+    left: 100%;
+    margin-left: 6px;
+    top: 50%;
+    transform: translateY(-50%);
     display: flex;
     gap: 2px;
     opacity: 0;
@@ -781,21 +742,6 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
-  }
-  .edit-box {
-    width: 100%;
-    margin-top: 4px;
-    resize: none;
-    font-size: 15px;
-    line-height: 1.45;
-  }
-  .edit-actions {
-    display: flex;
-    gap: 6px;
-    margin-top: 6px;
-  }
-  .edited {
-    font-size: 12px;
   }
   .msg.direct {
     padding: 6px 8px;
