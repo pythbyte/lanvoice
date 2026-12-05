@@ -11,7 +11,8 @@
     sendChat,
     sendDirect,
     sendFiles,
-    sendPastedImage
+    sendPastedImage,
+    watch
   } from '../core/controller';
   import { settings } from '../core/settings';
   import {
@@ -116,6 +117,14 @@
           ? formatDay(entry.ts)
           : null
     }))
+  );
+
+  // Screen shares in this channel that nobody is watching yet: offered
+  // here in chat, the stage only appears after clicking through.
+  const streamOffers = $derived(
+    Object.values($peers).filter(
+      (p) => p.channel === $session.channel && p.state.screen && !p.watching
+    )
   );
 
   const userResults = $derived.by(() => {
@@ -349,6 +358,17 @@
     {/if}
   {/if}
 
+  {#if streamOffers.length > 0}
+    <div class="stream-offers">
+      {#each streamOffers as p (p.id)}
+        <button class="btn small stream-offer" onclick={() => watch(p.id, true)}>
+          <Icon name="eye" size={14} />{p.name} показывает экран{#if p.state.screen_height}
+            · {p.state.screen_height}p{/if} — смотреть
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   {#snippet richText(value: string)}
     {#each textParts(value) as part, i (i)}
       {#if part.href}
@@ -537,6 +557,20 @@
   .head-btn.active {
     background: var(--bg-hover);
     color: var(--accent);
+  }
+  .stream-offers {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .stream-offer {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .search-row {
     flex: none;

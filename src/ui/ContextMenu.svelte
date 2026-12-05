@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { pickFilesFor, serverMute, setLocalMute, setVolume } from '../core/controller';
+  import { pickFilesFor, serverMute, setLocalMute, setVolume, watch } from '../core/controller';
   import { dmTarget, menu, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -48,6 +48,11 @@
     close();
   }
 
+  function toggleWatch() {
+    if (peer) watch(peer.id, !peer.watching);
+    close();
+  }
+
   function outside(e: PointerEvent) {
     if (el && e.target instanceof Node && el.contains(e.target)) return;
     close();
@@ -88,6 +93,13 @@
     <button class="item" role="menuitem" onclick={file}>
       <Icon name="clip" size={15} />Отправить файл
     </button>
+    {#if peer.state.screen && peer.channel === $session.channel}
+      <button class="item" role="menuitem" onclick={toggleWatch}>
+        <Icon name="eye" size={15} />{peer.watching
+          ? 'Прекратить смотреть экран'
+          : 'Смотреть экран'}
+      </button>
+    {/if}
 
     <div class="volume">
       <div class="vrow">

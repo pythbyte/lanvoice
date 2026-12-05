@@ -10,14 +10,16 @@
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
 
-  // The stage (cameras/screen shares) only takes up space once there is
-  // actually something to show; until then the chat gets the whole area.
+  // The stage only takes up space once there is a tile to show — mirroring
+  // Stage's own tile conditions. (A peer merely joining must not expand
+  // it: their muted receiver tracks exist from negotiation onward, so
+  // `p.cam !== null` alone would show an empty stage.)
   const showStage = $derived.by(() => {
     if ($local.cam || $local.screen) return true;
     return Object.values($peers).some(
       (p) =>
         p.channel === $session.channel &&
-        (p.cam !== null || (p.state.screen && p.watching && p.screen !== null))
+        ((p.state.camera && p.cam !== null) || (p.state.screen && p.watching))
     );
   });
 </script>

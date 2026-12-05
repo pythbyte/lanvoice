@@ -343,13 +343,7 @@ function sync(): void {
       .filter((p) => p.channel === ses.channel && p.id !== ses.meId)
       .map((p) => p.id)
   );
-  // Screen shares are viewed automatically: anyone sharing in our
-  // channel gets watched (the Stage expands when the first frame lands).
-  for (const id of want) {
-    const p = current[id];
-    if (p?.state.screen && !p.watching) watch(id, true);
-    rtc?.ensure(id);
-  }
+  want.forEach((id) => rtc?.ensure(id));
   for (const id of rtc.ids()) {
     if (!want.has(id)) dropLink(id);
   }
