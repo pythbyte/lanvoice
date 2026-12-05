@@ -238,6 +238,7 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     speaking: prev?.speaking ?? false,
     volume: prev?.volume ?? engine?.getVolume(info.id) ?? 1,
     watching: prev?.watching ?? false,
+    camWatching: prev?.camWatching ?? false,
     cam: prev?.cam ?? null,
     screen: prev?.screen ?? null,
     link: prev?.link ?? 'none'
@@ -354,6 +355,11 @@ function notifyStreamStarted(name: string): void {
   void showDesktopNotification(`${name} показывает экран`, 'Началась трансляция экрана');
 }
 
+function notifyCameraStarted(name: string): void {
+  if (windowIsActive()) return;
+  void showDesktopNotification(`${name} включил камеру`, 'Веб-камера включена');
+}
+
 function dropLink(id: string): void {
   rtc?.close(id);
   peerStats.update((all) => {
@@ -363,7 +369,7 @@ function dropLink(id: string): void {
   });
   engine?.detach(id);
   engine?.detach(`${id}:screen`);
-  patchPeer(id, { cam: null, screen: null, watching: false, link: 'none', speaking: false });
+  patchPeer(id, { cam: null, screen: null, watching: false, camWatching: false, link: 'none', speaking: false });
 }
 
 function onTrack(peerId: string, role: Role, track: MediaStreamTrack): void {
@@ -641,6 +647,7 @@ function onPeerJoined(info: PeerInfo): void {
   if (info.channel === session.get().channel) {
     notice(`${info.name} подключился`);
     if (info.state.screen) notifyStreamStarted(info.name);
+    if (info.state.camera) notifyCameraStarted(info.name);
   }
   sync();
 }
@@ -681,8 +688,14 @@ function onPeerUpdated(info: PeerInfo): void {
   if (prev?.state.screen && !info.state.screen) {
     patchPeer(info.id, { watching: false });
   }
+  if (prev?.state.camera && !info.state.camera) {
+    patchPeer(info.id, { camWatching: false });
+  }
   if (!prev?.state.screen && info.state.screen && info.channel === ses.channel) {
     notifyStreamStarted(info.name);
+  }
+  if (!prev?.state.camera && info.state.camera && info.channel === ses.channel) {
+    notifyCameraStarted(info.name);
   }
   sync();
 }
@@ -865,7 +878,11 @@ async function handle(env: Envelope): Promise<void> {
       return;
     }
     case 'watch':
-      rtc?.setViewer(env.payload.from, env.payload.watch);
+      if (env.payload.media === 'cam') {
+        rtc?.setCamViewer(env.payload.from, env.payload.watch);
+      } else {
+        rtc?.setViewer(env.payload.from, env.payload.watch);
+      }
       return;
     case 'chat':
       return onChat(env.payload);
@@ -1387,7 +1404,12 @@ async function toggleScreenLocked(): Promise<void> {
 
 export function watch(id: string, on: boolean): void {
   patchPeer(id, { watching: on });
-  void post({ type: 'watch', payload: { to: id, from: '', watch: on } });
+  void post({ type: 'watch', payload: { to: id, from: '', watch: on, media: 'screen' } });
+}
+
+export function watchCam(id: string, on: boolean): void {
+  patchPeer(id, { camWatching: on });
+  void post({ type: 'watch', payload: { to: id, from: '', watch: on, media: 'cam' } });
 }
 
 export function setVolume(id: string, value: number): void {

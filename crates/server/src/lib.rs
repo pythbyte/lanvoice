@@ -866,7 +866,7 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 );
             }
         }
-        Message::Watch { to, watch, .. } => {
+        Message::Watch { to, watch, media, .. } => {
             let same = hub.peers.get(&to).map(|p| p.info.channel == me.channel);
             if same == Some(true) {
                 hub.send_to(
@@ -875,6 +875,7 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                         to: to.clone(),
                         from: id.into(),
                         watch,
+                        media: if media == "cam" { "cam".into() } else { "screen".into() },
                     },
                 );
             }

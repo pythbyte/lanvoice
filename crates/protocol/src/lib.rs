@@ -152,6 +152,10 @@ pub enum Message {
         to: String,
         from: String,
         watch: bool,
+        /// Which gated track this refers to: "cam", or anything else
+        /// (including omitted by older clients) meaning the screen share.
+        #[serde(default)]
+        media: String,
     },
     SendChat {
         text: String,

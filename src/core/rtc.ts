@@ -236,7 +236,10 @@ class PeerLink {
   }
 
   applyCam(): void {
-    if (this.cam) this.replace(this.cam.sender, this.manager.camTrack, 'cam');
+    if (this.cam) {
+      const watching = this.manager.isCamViewer(this.id);
+      this.replace(this.cam.sender, watching ? this.manager.camTrack : null, 'cam');
+    }
   }
 
   applyScreen(): void {
@@ -473,6 +476,7 @@ export class RtcManager {
   screenAudioEnabled = true;
   private links = new Map<string, PeerLink>();
   private viewers = new Set<string>();
+  private camViewers = new Set<string>();
 
   constructor(
     readonly selfId: string,
@@ -481,6 +485,10 @@ export class RtcManager {
 
   isViewer(id: string): boolean {
     return this.viewers.has(id);
+  }
+
+  isCamViewer(id: string): boolean {
+    return this.camViewers.has(id);
   }
 
   ids(): string[] {
@@ -496,6 +504,7 @@ export class RtcManager {
     this.links.get(id)?.close();
     this.links.delete(id);
     this.viewers.delete(id);
+    this.camViewers.delete(id);
   }
 
   closeAll(): void {
@@ -513,6 +522,7 @@ export class RtcManager {
 
   setCamera(track: MediaStreamTrack | null): void {
     this.camTrack = track;
+    if (!track) this.camViewers.clear();
     this.links.forEach((l) => l.applyCam());
   }
 
@@ -562,5 +572,11 @@ export class RtcManager {
     if (watch) this.viewers.add(id);
     else this.viewers.delete(id);
     this.links.get(id)?.applyScreen();
+  }
+
+  setCamViewer(id: string, watch: boolean): void {
+    if (watch) this.camViewers.add(id);
+    else this.camViewers.delete(id);
+    this.links.get(id)?.applyCam();
   }
 }

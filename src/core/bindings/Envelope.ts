@@ -9,7 +9,12 @@ export type Envelope = { v: number, } & ({ "type": "hello", "payload": { name: s
 /**
  * Human-readable room name set by whoever hosts the server.
  */
-server_name: string, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, } } | { "type": "server_mute", "payload": { target: string, muted: boolean, } } | { "type": "set_state", "payload": { state: MediaState, } } | { "type": "signal", "payload": { to: string, from: string, data: Record<string, unknown>, } } | { "type": "watch", "payload": { to: string, from: string, watch: boolean, } } | { "type": "send_chat", "payload": { text: string, reply: ReplyInfo | null, } } | { "type": "chat", "payload": { 
+server_name: string, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, } } | { "type": "server_mute", "payload": { target: string, muted: boolean, } } | { "type": "set_state", "payload": { state: MediaState, } } | { "type": "signal", "payload": { to: string, from: string, data: Record<string, unknown>, } } | { "type": "watch", "payload": { to: string, from: string, watch: boolean, 
+/**
+ * Which gated track this refers to: "cam", or anything else
+ * (including omitted by older clients) meaning the screen share.
+ */
+media: string, } } | { "type": "send_chat", "payload": { text: string, reply: ReplyInfo | null, } } | { "type": "chat", "payload": { 
 /**
  * Server-assigned message id (stable across clients; enables
  * replies and edits).

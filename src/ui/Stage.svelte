@@ -88,7 +88,7 @@
             : null
         });
       }
-      if (p.state.camera && p.cam) {
+      if (p.state.camera && p.camWatching && p.cam) {
         const s = ps?.cam;
         list.push({
           key: `${p.id}:cam`,

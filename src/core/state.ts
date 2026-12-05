@@ -37,6 +37,7 @@ export interface PeerView {
   speaking: boolean;
   volume: number;
   watching: boolean;
+  camWatching: boolean;
   cam: MediaStream | null;
   screen: MediaStream | null;
   link: RTCPeerConnectionState | 'none';

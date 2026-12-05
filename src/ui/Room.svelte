@@ -19,7 +19,7 @@
     return Object.values($peers).some(
       (p) =>
         p.channel === $session.channel &&
-        ((p.state.camera && p.cam !== null) || (p.state.screen && p.watching))
+        ((p.state.camera && p.camWatching && p.cam !== null) || (p.state.screen && p.watching))
     );
   });
 </script>

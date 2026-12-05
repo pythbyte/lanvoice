@@ -12,7 +12,8 @@
     sendDirect,
     sendFiles,
     sendPastedImage,
-    watch
+    watch,
+    watchCam
   } from '../core/controller';
   import { settings } from '../core/settings';
   import {
@@ -119,13 +120,26 @@
     }))
   );
 
-  // Screen shares in this channel that nobody is watching yet: offered
-  // here in chat, the stage only appears after clicking through.
-  const streamOffers = $derived(
-    Object.values($peers).filter(
-      (p) => p.channel === $session.channel && p.state.screen && !p.watching
-    )
-  );
+  // Broadcasts in this channel nobody is watching yet (screen shares and
+  // cameras alike): offered here in chat, the stage only appears after
+  // clicking through.
+  const streamOffers = $derived.by(() => {
+    const offers: { id: string; kind: 'screen' | 'cam'; label: string }[] = [];
+    for (const p of Object.values($peers)) {
+      if (p.channel !== $session.channel) continue;
+      if (p.state.screen && !p.watching) {
+        offers.push({
+          id: p.id,
+          kind: 'screen',
+          label: `${p.name} показывает экран${p.state.screen_height ? ` · ${p.state.screen_height}p` : ''} — смотреть`
+        });
+      }
+      if (p.state.camera && !p.camWatching) {
+        offers.push({ id: p.id, kind: 'cam', label: `${p.name} включил камеру — смотреть` });
+      }
+    }
+    return offers;
+  });
 
   const userResults = $derived.by(() => {
     if (!queryLower) return [];
@@ -360,10 +374,13 @@
 
   {#if streamOffers.length > 0}
     <div class="stream-offers">
-      {#each streamOffers as p (p.id)}
-        <button class="btn small stream-offer" onclick={() => watch(p.id, true)}>
-          <Icon name="eye" size={14} />{p.name} показывает экран{#if p.state.screen_height}
-            · {p.state.screen_height}p{/if} — смотреть
+      {#each streamOffers as offer (offer.id + ':' + offer.kind)}
+        <button
+          class="btn small stream-offer"
+          onclick={() =>
+            offer.kind === 'cam' ? watchCam(offer.id, true) : watch(offer.id, true)}
+        >
+          <Icon name={offer.kind === 'cam' ? 'camera' : 'eye'} size={14} />{offer.label}
         </button>
       {/each}
     </div>
