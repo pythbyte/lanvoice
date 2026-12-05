@@ -3,7 +3,7 @@
     createChannel,
     deleteChannel,
     joinChannel,
-    setVolume,
+    mentionUser,
     updateSettings
   } from '../core/controller';
   import { settings } from '../core/settings';
@@ -20,7 +20,6 @@
   $effect(() => {
     if (editingSelf) renameInput?.focus();
   });
-  let expanded = $state<string | null>(null);
   let copied = $state(false);
   let confirmId = $state<string | null>(null);
 
@@ -155,7 +154,8 @@
             <div class="m-row-wrap">
               <button
                 class="m-row"
-                onclick={() => !m.isMe && (expanded = expanded === m.id ? null : m.id)}
+                title={m.isMe ? '' : 'Упомянуть в чате'}
+                onclick={() => !m.isMe && mentionUser(m.name)}
                 oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
               >
                 <Avatar name={m.name} src={m.avatar} color={m.color} size={24} speaking={m.speaking} />
@@ -190,22 +190,6 @@
                 <button class="mini" title="Отмена" onclick={() => (editingSelf = false)}>
                   <Icon name="close" size={13} />
                 </button>
-              </div>
-            {/if}
-            {#if expanded === m.id && !m.isMe}
-              <div class="controls">
-                {#if m.about}<div class="about dim">{m.about}</div>{/if}
-                <label>
-                  <span class="dim">Громкость {Math.round(m.volume * 100)}%</span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="2"
-                    step="0.05"
-                    value={m.volume}
-                    oninput={(e) => setVolume(m.id, Number(e.currentTarget.value))}
-                  />
-                </label>
               </div>
             {/if}
           </div>
@@ -380,10 +364,6 @@
     color: var(--danger);
     display: inline-flex;
   }
-  .about {
-    font-size: 12px;
-    word-break: break-word;
-  }
   .name {
     flex: 1;
     overflow: hidden;
@@ -394,20 +374,6 @@
     display: flex;
     gap: 6px;
     color: var(--text-dim);
-  }
-  .controls {
-    margin: 0 8px 6px 18px;
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    background: var(--bg-input);
-    border-radius: 8px;
-  }
-  .controls label {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
   }
   .footer {
     padding: 10px 12px;

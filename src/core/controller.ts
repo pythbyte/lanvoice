@@ -41,6 +41,7 @@ import {
   initialSession,
   local,
   localStats,
+  mentionInsert,
   menu,
   meter,
   monitor,
@@ -1400,6 +1401,15 @@ async function toggleScreenLocked(): Promise<void> {
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, audio);
   await broadcastState();
+}
+
+let mentionCounter = 0;
+
+/** Left-clicking a user addresses them in the channel composer: switch
+ * out of any DM and ask the chat input to insert the @mention. */
+export function mentionUser(name: string): void {
+  dmTarget.set(null);
+  mentionInsert.set({ name, nonce: ++mentionCounter });
 }
 
 export function watch(id: string, on: boolean): void {

@@ -8,7 +8,7 @@
     watch,
     watchCam
   } from '../core/controller';
-  import { dmTarget, menu, peers, session } from '../core/state';
+  import { dmTarget, menu, peers, peerStats, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -17,6 +17,7 @@
   let top = $state(0);
 
   const peer = $derived($menu ? ($peers[$menu.id] ?? null) : null);
+  const pingMs = $derived(peer ? ($peerStats[peer.id]?.rttMs ?? null) : null);
 
   $effect(() => {
     const m = $menu;
@@ -97,6 +98,16 @@
         </div>
         {#if peer.about}<div class="about dim">{peer.about}</div>{/if}
       </div>
+    </div>
+
+    <div class="ping-row">
+      <Icon name="activity" size={15} />
+      <span>Пинг до пользователя</span>
+      <span
+        class="dim pct"
+        style:color={pingMs === null ? undefined : pingMs > 150 ? 'var(--danger)' : pingMs > 80 ? 'var(--accent)' : undefined}
+        >{pingMs === null ? '—' : `${Math.round(pingMs)} мс`}</span
+      >
     </div>
 
     <button class="item" role="menuitem" onclick={message}>
@@ -207,6 +218,12 @@
   }
   .item.danger {
     color: var(--danger);
+  }
+  .ping-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
   }
   .volume {
     padding: 8px 10px;

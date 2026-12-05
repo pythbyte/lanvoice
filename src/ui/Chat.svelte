@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
     editChatMessage,
     editDirectMessage,
+    mentionUser,
     openExternalLink,
     pickFiles,
     sendChat,
@@ -19,6 +20,7 @@
   import {
     chat,
     dmTarget,
+    mentionInsert,
     menu,
     peers,
     session,
@@ -54,6 +56,34 @@
   $effect(() => {
     if ($dmTarget) input?.focus();
   });
+
+  // Left-clicking a user (here or in the channel tree) asks for an
+  // @mention to be inserted at the composer's cursor.
+  let lastMentionNonce = 0;
+  $effect(() => {
+    const m = $mentionInsert;
+    if (!m || m.nonce === lastMentionNonce) return;
+    lastMentionNonce = m.nonce;
+    untrack(() => insertMention(m.name));
+  });
+
+  function insertMention(name: string) {
+    const token = `@${name}`;
+    const el = input;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? start;
+    const before = text.slice(0, start);
+    const after = text.slice(end);
+    const lead = before && !/\s$/.test(before) ? ' ' : '';
+    const trail = after && !/^\s/.test(after) ? ' ' : '';
+    const insert = `${lead}${token}${trail}`;
+    text = before + insert + after;
+    const pos = start + insert.length;
+    void tick().then(() => {
+      input?.focus();
+      input?.setSelectionRange(pos, pos);
+    });
+  }
 
   $effect(() => {
     if (showSearch) searchInput?.focus();
@@ -420,6 +450,9 @@
             <span
               class="avatar-hit"
               role="presentation"
+              title={entry.item.from === $session.meId ? '' : 'Упомянуть в чате'}
+              onclick={() =>
+                entry.item.from !== $session.meId && mentionUser(entry.item.name)}
               oncontextmenu={(e) => openMenu(e, entry.item.from)}
             >
               <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={30} />
@@ -429,6 +462,9 @@
                 <b
                   class="author"
                   role="presentation"
+                  title={entry.item.from === $session.meId ? '' : 'Упомянуть в чате'}
+                  onclick={() =>
+                    entry.item.from !== $session.meId && mentionUser(entry.item.name)}
                   oncontextmenu={(e) => openMenu(e, entry.item.from)}>{@render richText(entry.item.name)}</b
                 >
                 {#if entry.item.direct}
@@ -713,6 +749,10 @@
   .avatar-hit {
     display: inline-flex;
     flex: none;
+    cursor: pointer;
+  }
+  .author {
+    cursor: pointer;
   }
   .quote {
     display: flex;
