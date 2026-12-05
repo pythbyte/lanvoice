@@ -1,16 +1,35 @@
 use crate::state::{AppState, NetHandle};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{Envelope, Message};
+use serde::Serialize;
 use std::{
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, State};
 use tokio::{
-    net::{lookup_host, UdpSocket},
+    net::{lookup_host, TcpStream, UdpSocket},
     sync::{mpsc, oneshot},
+    time::timeout,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message as Wire};
+use tokio_tungstenite::{
+    client_async_with_config,
+    tungstenite::{protocol::WebSocketConfig, Message as Wire},
+};
+
+/// Upper bound for the outbound queue towards the signaling server.
+/// `send()` fails fast instead of buffering without limit.
+const OUTBOUND_QUEUE: usize = 64;
+/// The server pings every 15s; a peer connection silent for this long is dead.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize, Clone)]
+struct NetMsg {
+    generation: u64,
+    text: String,
+}
 
 #[tauri::command]
 pub fn local_ip() -> String {
@@ -62,6 +81,13 @@ async fn lan_ip_for(target: SocketAddr) -> IpAddr {
 
 fn drop_connection(state: &AppState) {
     state.net.lock().unwrap().take();
+    state.invalidate_generation();
+    // Shares from the previous session stop working immediately.
+    state.clear_files();
+}
+
+fn cancelled() -> String {
+    "Подключение отменено".to_string()
 }
 
 #[tauri::command]
@@ -71,8 +97,10 @@ pub async fn connect(
     addr: String,
     name: String,
     password: Option<String>,
+    generation: u64,
 ) -> Result<(), String> {
     drop_connection(&state);
+    state.set_generation(generation);
 
     let target = lookup_host(&addr)
         .await
@@ -80,13 +108,39 @@ pub async fn connect(
         .next()
         .ok_or("Адрес не найден")?;
 
-    let url = format!("ws://{target}/ws");
-    let (socket, _) = tokio::time::timeout(Duration::from_secs(5), connect_async(url))
+    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect(target))
         .await
         .map_err(|_| "Таймаут подключения".to_string())?
         .map_err(|e| format!("Не удалось подключиться: {e}"))?;
 
+    if !state.is_current_generation(generation) {
+        return Err(cancelled());
+    }
+
+    // Signaling is plain ws:// on a trusted LAN (the file server is separate
+    // and still HTTPS with certificate pinning). Hello carries the password.
+    let url = format!("ws://{target}/ws");
+    let ws_config = WebSocketConfig {
+        max_message_size: Some(server::MAX_WS_MESSAGE),
+        max_frame_size: Some(server::MAX_WS_MESSAGE),
+        ..Default::default()
+    };
+    let (socket, _) = timeout(
+        CONNECT_TIMEOUT,
+        client_async_with_config(url, tcp, Some(ws_config)),
+    )
+    .await
+    .map_err(|_| "Таймаут подключения".to_string())?
+    .map_err(|e| format!("Не удалось подключиться: {e}"))?;
+
+    if !state.is_current_generation(generation) {
+        return Err(cancelled());
+    }
+
     let ip = lan_ip_for(target).await;
+    if !state.is_current_generation(generation) {
+        return Err(cancelled());
+    }
     *state.lan_ip.lock().unwrap() = Some(ip);
 
     let (mut sink, mut stream) = socket.split();
@@ -95,33 +149,42 @@ pub async fn connect(
         .await
         .map_err(|e| e.to_string())?;
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    if !state.is_current_generation(generation) {
+        return Err(cancelled());
+    }
+
+    let (tx, mut rx) = mpsc::channel::<String>(OUTBOUND_QUEUE);
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-    *state.net.lock().unwrap() = Some(NetHandle { tx, _stop: stop_tx });
+    *state.net.lock().unwrap() = Some(NetHandle {
+        tx,
+        _stop: stop_tx,
+        generation,
+    });
 
     tauri::async_runtime::spawn(async move {
         while let Some(text) = rx.recv().await {
-            if sink.send(Wire::Text(text)).await.is_err() {
-                break;
+            match timeout(SEND_TIMEOUT, sink.send(Wire::Text(text))).await {
+                Ok(Ok(())) => {}
+                _ => break,
             }
         }
-        let _ = sink.close().await;
+        let _ = timeout(SEND_TIMEOUT, sink.close()).await;
     });
 
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::select! {
-                incoming = stream.next() => match incoming {
-                    Some(Ok(Wire::Text(text))) => {
-                        let _ = app.emit("net-msg", text);
+                incoming = timeout(IDLE_TIMEOUT, stream.next()) => match incoming {
+                    Ok(Some(Ok(Wire::Text(text)))) => {
+                        let _ = app.emit("net-msg", NetMsg { generation, text });
                     }
-                    Some(Ok(Wire::Close(_))) | Some(Err(_)) | None => break,
-                    _ => {}
+                    Ok(Some(Ok(Wire::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+                    Ok(Some(Ok(_))) => {}
                 },
                 _ = &mut stop_rx => break,
             }
         }
-        let _ = app.emit("net-closed", ());
+        let _ = app.emit("net-closed", generation);
     });
 
     Ok(())
@@ -132,10 +195,12 @@ pub fn send(state: State<'_, AppState>, msg: String) -> Result<(), String> {
     Envelope::decode(&msg).map_err(|e| format!("Некорректное сообщение: {e}"))?;
     let net = state.net.lock().unwrap();
     let handle = net.as_ref().ok_or_else(|| "Нет соединения".to_string())?;
-    handle
-        .tx
-        .send(msg)
-        .map_err(|_| "Соединение закрыто".to_string())
+    handle.tx.try_send(msg).map_err(|e| match e {
+        mpsc::error::TrySendError::Full(_) => {
+            "Соединение перегружено, сообщение не отправлено".to_string()
+        }
+        mpsc::error::TrySendError::Closed(_) => "Соединение закрыто".to_string(),
+    })
 }
 
 #[tauri::command]

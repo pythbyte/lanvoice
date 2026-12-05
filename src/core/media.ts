@@ -21,11 +21,13 @@ export async function acquireMic(s: Settings): Promise<MediaStream> {
     },
     video: false
   });
+  // No silent fallback to a different microphone: if the selected device is
+  // gone, fail loudly so the user can pick another one in Settings.
   try {
     return await navigator.mediaDevices.getUserMedia(build(s.micId));
   } catch (e) {
-    if (s.micId && e instanceof DOMException && e.name === 'OverconstrainedError') {
-      return navigator.mediaDevices.getUserMedia(build(''));
+    if (e instanceof DOMException && e.name === 'OverconstrainedError') {
+      throw new DOMException('Выбранный микрофон недоступен', 'OverconstrainedError');
     }
     throw e;
   }
@@ -41,11 +43,12 @@ export async function acquireCamera(s: Settings): Promise<MediaStream> {
     },
     audio: false
   });
+  // Same as for the microphone: never silently switch cameras.
   try {
     return await navigator.mediaDevices.getUserMedia(build(s.cameraId));
   } catch (e) {
-    if (s.cameraId && e instanceof DOMException && e.name === 'OverconstrainedError') {
-      return navigator.mediaDevices.getUserMedia(build(''));
+    if (e instanceof DOMException && e.name === 'OverconstrainedError') {
+      throw new DOMException('Выбранная камера недоступна', 'OverconstrainedError');
     }
     throw e;
   }

@@ -17,3 +17,11 @@ axum.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 uuid.workspace = true
+axum-server.workspace = true
+rcgen.workspace = true
+sha2.workspace = true
+local-ip-address = "0.6"
+rustls.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite = "0.24"

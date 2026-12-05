@@ -3,21 +3,65 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 use tokio::sync::{mpsc, oneshot, OnceCell};
 
-pub type Files = Arc<Mutex<HashMap<String, PathBuf>>>;
+/// A file offered for download. Bearer tokens expire and are revoked when
+/// the session ends, so a leaked URL only works for a bounded time.
+pub struct SharedFile {
+    pub path: PathBuf,
+    pub expires_at: Instant,
+}
+
+pub type Files = Arc<Mutex<HashMap<String, SharedFile>>>;
 
 pub struct NetHandle {
-    pub tx: mpsc::UnboundedSender<String>,
+    /// Bounded outbound queue: `send()` fails fast instead of buffering
+    /// without limit when a peer stops reading.
+    pub tx: mpsc::Sender<String>,
     pub _stop: oneshot::Sender<()>,
+    #[allow(dead_code)] // kept for tracing which session a handle belonged to
+    pub generation: u64,
+}
+
+/// Info about the running HTTPS file server (port + certificate fingerprint).
+pub struct FileServerInfo {
+    pub port: u16,
+    pub fingerprint: String,
 }
 
 #[derive(Default)]
 pub struct AppState {
     pub host: Mutex<Option<oneshot::Sender<()>>>,
     pub net: Mutex<Option<NetHandle>>,
+    /// Generation of the current session. `connect()` stamps its generation
+    /// here; `disconnect()` bumps it so a still-in-flight older `connect()`
+    /// cannot install its handle afterwards. Lifecycle events carry their
+    /// generation so stale events from a previous session are ignored.
+    pub generation: Mutex<u64>,
     pub files: Files,
-    pub file_port: OnceCell<u16>,
+    pub file_server: OnceCell<FileServerInfo>,
     pub lan_ip: Mutex<Option<IpAddr>>,
+}
+
+impl AppState {
+    pub fn is_current_generation(&self, generation: u64) -> bool {
+        *self.generation.lock().unwrap() == generation
+    }
+
+    pub fn set_generation(&self, generation: u64) {
+        *self.generation.lock().unwrap() = generation;
+    }
+
+    /// Invalidate whichever generation is current (used on disconnect).
+    pub fn invalidate_generation(&self) {
+        let mut guard = self.generation.lock().unwrap();
+        *guard = guard.wrapping_add(1);
+    }
+
+    /// Revoke every shared-file token.
+    pub fn clear_files(&self) {
+        self.files.lock().unwrap().clear();
+    }
 }

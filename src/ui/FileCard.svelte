@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { download, revealFile } from '../core/controller';
+  import { download, revealFile, revokeShare } from '../core/controller';
   import type { Transfer } from '../core/state';
   import Icon from './Icon.svelte';
   import { formatSize, formatTime } from './format';
@@ -35,8 +35,11 @@
       <button class="btn small" onclick={() => revealFile(transfer.path)}>
         <Icon name="folder" size={14} />Показать в папке
       </button>
+    {:else if transfer.direction === 'out' && transfer.status === 'revoked'}
+      <span class="dim sub">Доступ отозван</span>
     {:else if transfer.direction === 'out'}
-      <span class="dim sub">Доступен, пока приложение запущено</span>
+      <span class="dim sub">Доступен по защищённой ссылке ≈30 мин</span>
+      <button class="btn small" onclick={() => revokeShare(transfer.id)}>Закрыть доступ</button>
     {/if}
   </div>
 </div>

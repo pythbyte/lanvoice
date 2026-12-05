@@ -39,6 +39,10 @@ pub struct FileOffer {
     #[ts(type = "number")]
     pub size: u64,
     pub url: String,
+    /// SHA-256 fingerprint (hex) of the peer's file-server TLS certificate.
+    /// The URL is `https://…`; the downloader must pin this certificate.
+    #[serde(default)]
+    pub fingerprint: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]

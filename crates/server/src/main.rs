@@ -7,12 +7,7 @@ async fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--port" => {
-                port = args
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(7777)
-            }
+            "--port" => port = args.next().and_then(|v| v.parse().ok()).unwrap_or(7777),
             "--password" => password = args.next(),
             _ => {}
         }
@@ -20,7 +15,7 @@ async fn main() {
     let listener = server::bind(SocketAddr::from(([0, 0, 0, 0], port)))
         .await
         .expect("cannot bind port");
-    println!("lanvoice-server listening on 0.0.0.0:{port}");
+    println!("lanvoice-server listening on ws://0.0.0.0:{port}");
     let result = server::serve(listener, password, async {
         let _ = tokio::signal::ctrl_c().await;
     })

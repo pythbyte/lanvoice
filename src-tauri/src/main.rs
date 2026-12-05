@@ -3,6 +3,7 @@
 mod files;
 mod net;
 mod state;
+mod tls;
 mod tray;
 
 fn main() {
@@ -28,6 +29,7 @@ fn main() {
             net::send,
             net::disconnect,
             files::share_file,
+            files::revoke_file,
             files::download_file,
             files::reveal_file
         ])

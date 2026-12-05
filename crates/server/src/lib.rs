@@ -9,19 +9,34 @@ use axum::{
 };
 use futures_util::{stream::SplitStream, SinkExt, StreamExt};
 use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, LOBBY};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     future::Future,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     net::TcpListener,
     sync::{mpsc, watch},
 };
 
-type Tx = mpsc::UnboundedSender<String>;
+/// Maximum number of peers in one room.
+pub const MAX_PEERS: usize = 64;
+/// Per-peer outbound queue bound. Messages beyond this are dropped instead of
+/// buffering without limit for a slow or stuck peer.
+pub const OUTBOUND_QUEUE: usize = 64;
+/// Largest accepted WebSocket message/frame (signaling JSON, chat, file offers).
+pub const MAX_WS_MESSAGE: usize = 64 * 1024;
+/// How often the server pings each peer.
+pub const PING_INTERVAL: Duration = Duration::from_secs(15);
+/// A peer that produced no frame at all within this window is disconnected.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// Timeout for a single outbound write to a peer.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+type Tx = mpsc::Sender<String>;
 
 struct Peer {
     info: PeerInfo,
@@ -59,7 +74,9 @@ impl Hub {
 
     fn send_to(&self, id: &str, msg: &Message) {
         if let Some(peer) = self.peers.get(id) {
-            let _ = peer.tx.send(Envelope::encode(msg));
+            // Bounded queue: a slow peer drops messages instead of
+            // accumulating them in memory without bound.
+            let _ = peer.tx.try_send(Envelope::encode(msg));
         }
     }
 
@@ -67,10 +84,24 @@ impl Hub {
         let text = Envelope::encode(msg);
         for peer in self.peers.values() {
             if filter(peer) {
-                let _ = peer.tx.send(text.clone());
+                let _ = peer.tx.try_send(text.clone());
             }
         }
     }
+}
+
+/// Constant-time password comparison via SHA-256 digests (also hides length).
+fn password_matches(expected: &str, provided: Option<&str>) -> bool {
+    let Some(provided) = provided else {
+        return false;
+    };
+    let a = Sha256::digest(expected.as_bytes());
+    let b = Sha256::digest(provided.as_bytes());
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
 }
 
 fn now_ms() -> u64 {
@@ -84,10 +115,157 @@ fn clean(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
 }
 
+/// Hex-encoded SHA-256 of `bytes` (used for certificate fingerprints).
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn value(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let take = bytes.len() - i;
+        if take < 4 {
+            return None;
+        }
+        let chunk = &bytes[i..i + 4];
+        let pad = chunk.iter().filter(|&&b| b == b'=').count();
+        if pad > 2 || (pad > 0 && i + 4 != bytes.len()) {
+            return None;
+        }
+        let mut vals = [0u32; 4];
+        for (j, &b) in chunk.iter().enumerate() {
+            vals[j] = if b == b'=' { 0 } else { value(b)? };
+        }
+        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+/// SHA-256 fingerprint (lowercase hex) of the first certificate in a PEM block.
+pub fn fingerprint_of_pem(pem: &str) -> Option<String> {
+    let start = pem.find("-----BEGIN CERTIFICATE-----")?;
+    let rest = &pem[start + "-----BEGIN CERTIFICATE-----".len()..];
+    let end = rest.find("-----END CERTIFICATE-----")?;
+    let der = base64_decode(&rest[..end])?;
+    Some(sha256_hex(&der))
+}
+
+/// PEM certificate/key pair used to terminate HTTPS for the client file server.
+#[derive(Clone)]
+pub struct TlsMaterial {
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+pub struct GeneratedCertificate {
+    pub tls: TlsMaterial,
+    pub fingerprint: String,
+}
+
+/// Names/IPs a generated certificate is valid for: loopback plus this host's
+/// primary LAN address, so peers can reach it by the address they dial.
+pub fn default_sans() -> Vec<String> {
+    let mut sans = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+    ];
+    if let Ok(ip) = local_ip_address::local_ip() {
+        let s = ip.to_string();
+        if !sans.contains(&s) {
+            sans.push(s);
+        }
+    }
+    sans
+}
+
+/// Generate a fresh self-signed certificate for `sans` (DNS names or IPs).
+pub fn generate_self_signed(sans: &[String]) -> Result<GeneratedCertificate, String> {
+    let names: Vec<String> = if sans.is_empty() {
+        vec!["localhost".to_string()]
+    } else {
+        sans.to_vec()
+    };
+    let certified = rcgen::generate_simple_self_signed(names).map_err(|e| e.to_string())?;
+    let fingerprint = sha256_hex(certified.cert.der().as_ref());
+    Ok(GeneratedCertificate {
+        tls: TlsMaterial {
+            cert_pem: certified.cert.pem(),
+            key_pem: certified.key_pair.serialize_pem(),
+        },
+        fingerprint,
+    })
+}
+
 pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr).await
 }
 
+/// With several rustls crypto backends linked into one binary (ring,
+/// aws-lc-rs, …) rustls cannot pick a process-default provider by itself;
+/// axum-server then panics. Install the ring provider explicitly, once.
+fn ensure_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+async fn rustls_config(
+    tls: &TlsMaterial,
+) -> std::io::Result<axum_server::tls_rustls::RustlsConfig> {
+    ensure_crypto_provider();
+    axum_server::tls_rustls::RustlsConfig::from_pem(
+        tls.cert_pem.clone().into_bytes(),
+        tls.key_pem.clone().into_bytes(),
+    )
+    .await
+}
+
+/// Serve an arbitrary router over TLS forever (used for the file server).
+pub async fn serve_router_tls(
+    listener: TcpListener,
+    app: Router,
+    tls: &TlsMaterial,
+) -> std::io::Result<()> {
+    let config = rustls_config(tls).await?;
+    let std_listener = listener.into_std()?;
+    axum_server::tls_rustls::from_tcp_rustls(std_listener, config)
+        .serve(app.into_make_service())
+        .await
+}
+
+/// Serve the signaling server over plain `ws://` until `shutdown` completes.
+///
+/// Note: signaling (including the room password in Hello) is not encrypted;
+/// this is intended for trusted LANs only. Client-to-client file transfers
+/// still use HTTPS with certificate pinning (see `serve_router_tls`).
 pub async fn serve(
     listener: TcpListener,
     password: Option<String>,
@@ -111,7 +289,9 @@ pub async fn serve(
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| session(socket, shared))
+    ws.max_message_size(MAX_WS_MESSAGE)
+        .max_frame_size(MAX_WS_MESSAGE)
+        .on_upgrade(move |socket| session(socket, shared))
 }
 
 async fn read_envelope(stream: &mut SplitStream<WebSocket>) -> Option<Envelope> {
@@ -136,14 +316,14 @@ async fn session(socket: WebSocket, shared: Shared) {
         _ => return,
     };
 
-    let allowed = {
+    let wrong_password = {
         let hub = shared.hub.lock().unwrap();
-        match &hub.password {
-            Some(expected) => password.as_ref() == Some(expected),
-            None => true,
-        }
+        hub.password
+            .as_ref()
+            .map(|expected| !password_matches(expected, password.as_deref()))
+            .unwrap_or(false)
     };
-    if !allowed {
+    if wrong_password {
         let denied = Message::Denied {
             reason: "Неверный пароль".into(),
         };
@@ -151,33 +331,49 @@ async fn session(socket: WebSocket, shared: Shared) {
         return;
     }
 
-    let name = if name.is_empty() { "User".to_string() } else { name };
+    let name = if name.is_empty() {
+        "User".to_string()
+    } else {
+        name
+    };
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(OUTBOUND_QUEUE);
 
     let welcome = {
         let mut hub = shared.hub.lock().unwrap();
-        let info = PeerInfo {
-            id: id.clone(),
-            name,
-            channel: LOBBY.into(),
-            state: MediaState::default(),
-        };
-        let peers: Vec<PeerInfo> = hub.peers.values().map(|p| p.info.clone()).collect();
-        hub.broadcast(&Message::PeerJoined { peer: info.clone() }, |_| true);
-        hub.peers.insert(
-            id.clone(),
-            Peer {
-                info,
-                tx: tx.clone(),
-            },
-        );
-        Message::Welcome {
-            id: id.clone(),
-            channel: LOBBY.into(),
-            channels: hub.channels.clone(),
-            peers,
+        if hub.peers.len() >= MAX_PEERS {
+            None
+        } else {
+            let info = PeerInfo {
+                id: id.clone(),
+                name,
+                channel: LOBBY.into(),
+                state: MediaState::default(),
+            };
+            let peers: Vec<PeerInfo> = hub.peers.values().map(|p| p.info.clone()).collect();
+            hub.broadcast(&Message::PeerJoined { peer: info.clone() }, |_| true);
+            hub.peers.insert(
+                id.clone(),
+                Peer {
+                    info,
+                    tx: tx.clone(),
+                },
+            );
+            Some(Message::Welcome {
+                id: id.clone(),
+                channel: LOBBY.into(),
+                channels: hub.channels.clone(),
+                peers,
+            })
         }
+    };
+
+    let Some(welcome) = welcome else {
+        let denied = Message::Denied {
+            reason: "Комната переполнена".into(),
+        };
+        let _ = sink.send(Ws::Text(Envelope::encode(&denied))).await;
+        return;
     };
 
     if sink
@@ -190,24 +386,50 @@ async fn session(socket: WebSocket, shared: Shared) {
     }
 
     let writer = tokio::spawn(async move {
-        while let Some(text) = rx.recv().await {
-            if sink.send(Ws::Text(text)).await.is_err() {
-                break;
+        let mut ping =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+        loop {
+            tokio::select! {
+                incoming = rx.recv() => match incoming {
+                    Some(text) => {
+                        match tokio::time::timeout(SEND_TIMEOUT, sink.send(Ws::Text(text))).await {
+                            Ok(Ok(())) => {}
+                            _ => break,
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    match tokio::time::timeout(SEND_TIMEOUT, sink.send(Ws::Ping(Vec::new()))).await {
+                        Ok(Ok(())) => {}
+                        _ => break,
+                    }
+                }
             }
         }
-        let _ = sink.close().await;
+        let _ = tokio::time::timeout(SEND_TIMEOUT, sink.close()).await;
     });
 
+    let mut last_seen = Instant::now();
     loop {
+        let elapsed = last_seen.elapsed();
+        if elapsed >= IDLE_TIMEOUT {
+            break;
+        }
+        let remaining = IDLE_TIMEOUT - elapsed;
         tokio::select! {
-            incoming = stream.next() => match incoming {
-                Some(Ok(Ws::Text(text))) => {
+            incoming = tokio::time::timeout(remaining, stream.next()) => match incoming {
+                Ok(Some(Ok(Ws::Text(text)))) => {
+                    last_seen = Instant::now();
                     if let Ok(envelope) = Envelope::decode(&text) {
                         handle(&shared, &id, envelope.msg);
                     }
                 }
-                Some(Ok(Ws::Close(_))) | Some(Err(_)) | None => break,
-                _ => {}
+                Ok(Some(Ok(Ws::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+                Ok(Some(Ok(_))) => {
+                    // Ping/Pong/Binary: peer is alive, nothing else to do.
+                    last_seen = Instant::now();
+                }
             },
             _ = stop.changed() => break,
         }
@@ -307,5 +529,49 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_matching() {
+        assert!(password_matches("secret", Some("secret")));
+        assert!(!password_matches("secret", Some("Secret")));
+        assert!(!password_matches("secret", Some("secret2")));
+        assert!(!password_matches("secret", None));
+        assert!(!password_matches("", Some("x")));
+    }
+
+    #[test]
+    fn fingerprint_of_known_pem() {
+        // base64("abc") = "YWJj"; sha256("abc") is a well-known constant.
+        let pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n";
+        assert_eq!(
+            fingerprint_of_pem(pem).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(fingerprint_of_pem("no cert here"), None);
+    }
+
+    #[test]
+    fn self_signed_roundtrip() {
+        let generated = generate_self_signed(&["localhost".into(), "127.0.0.1".into()]).unwrap();
+        assert_eq!(generated.fingerprint.len(), 64);
+        assert_eq!(
+            fingerprint_of_pem(&generated.tls.cert_pem).as_deref(),
+            Some(generated.fingerprint.as_str())
+        );
+        assert!(generated.tls.key_pem.contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn base64_roundtrip() {
+        assert_eq!(base64_decode("YWJj").unwrap(), b"abc");
+        assert_eq!(base64_decode("YQ==").unwrap(), b"a");
+        assert_eq!(base64_decode("YWI=").unwrap(), b"ab");
+        assert_eq!(base64_decode("YQ"), None);
     }
 }
