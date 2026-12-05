@@ -177,13 +177,13 @@
   }
   .meta {
     position: absolute;
-    left: 8px;
-    bottom: 40px;
-    padding: 3px 8px;
-    border-radius: 6px;
+    right: 8px;
+    bottom: 8px;
+    padding: 2px 6px;
+    border-radius: 5px;
     background: rgba(0, 0, 0, 0.6);
     color: #fff;
-    font-size: 11px;
+    font-size: 10px;
     pointer-events: none;
   }
   .meta.bar-meta {
