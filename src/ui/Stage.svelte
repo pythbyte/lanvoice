@@ -1,8 +1,9 @@
 <script lang="ts">
   import { watch } from '../core/controller';
-  import { local, peers, session } from '../core/state';
+  import { adaptScreenQuality, resolveScreenQuality, settings } from '../core/settings';
+  import { local, localStats, peers, peerStats, session } from '../core/state';
   import Icon from './Icon.svelte';
-  import VideoTile from './VideoTile.svelte';
+  import VideoTile, { type TileStats } from './VideoTile.svelte';
 
   interface Tile {
     key: string;
@@ -11,21 +12,102 @@
     mirror?: boolean;
     wide?: boolean;
     peerId?: string;
+    stats?: TileStats | null;
+    preset?: string;
   }
 
   const here = $derived(Object.values($peers).filter((p) => p.channel === $session.channel));
   const available = $derived(here.filter((p) => p.state.screen && !p.watching));
 
+  // The preset our own share is effectively sending at right now.
+  const localPreset = $derived.by(() => {
+    const q = adaptScreenQuality(resolveScreenQuality($settings), $localStats.adaptLevel);
+    return q.height > 0 ? `${q.height}p` : '';
+  });
+
   const tiles = $derived.by<Tile[]>(() => {
     const list: Tile[] = [];
-    if ($local.screen) list.push({ key: 'local-screen', stream: $local.screen, label: 'Ваш экран', wide: true });
-    if ($local.cam) list.push({ key: 'local-cam', stream: $local.cam, label: 'Вы', mirror: true });
+    if ($local.screen) {
+      const s = $localStats.screen;
+      list.push({
+        key: 'local-screen',
+        stream: $local.screen,
+        label: 'Ваш экран',
+        wide: true,
+        preset: localPreset,
+        stats: {
+          rttMs: $localStats.rttMs,
+          lossPct: $localStats.lossPct,
+          fps: s.sentFps ?? s.fps,
+          width: s.width,
+          height: s.height,
+          bitrateKbps: s.sentBitrateKbps
+        }
+      });
+    }
+    if ($local.cam) {
+      const s = $localStats.cam;
+      list.push({
+        key: 'local-cam',
+        stream: $local.cam,
+        label: 'Вы',
+        mirror: true,
+        stats: {
+          rttMs: $localStats.rttMs,
+          lossPct: $localStats.lossPct,
+          fps: s.sentFps ?? s.fps,
+          width: s.width,
+          height: s.height,
+          bitrateKbps: s.sentBitrateKbps
+        }
+      });
+    }
     for (const p of here) {
+      const ps = $peerStats[p.id];
       if (p.state.screen && p.watching && p.screen) {
-        list.push({ key: `${p.id}:screen`, stream: p.screen, label: `${p.name} — экран`, wide: true, peerId: p.id });
+        const s = ps?.screen;
+        list.push({
+          key: `${p.id}:screen`,
+          stream: p.screen,
+          label: `${p.name} — экран`,
+          wide: true,
+          peerId: p.id,
+          preset:
+            p.state.screen_height > 0
+              ? `${p.state.screen_height}p`
+              : s?.height
+                ? `${s.height}p`
+                : '',
+          stats: s
+            ? {
+                rttMs: ps?.rttMs ?? null,
+                lossPct: s.lossPct,
+                fps: s.fps,
+                width: s.width,
+                height: s.height,
+                bitrateKbps: s.bitrateKbps
+              }
+            : null
+        });
       }
       if (p.state.camera && p.cam) {
-        list.push({ key: `${p.id}:cam`, stream: p.cam, label: p.name, peerId: p.id });
+        const s = ps?.cam;
+        list.push({
+          key: `${p.id}:cam`,
+          stream: p.cam,
+          label: p.name,
+          peerId: p.id,
+          stats: s
+            ? {
+                rttMs: ps?.rttMs ?? null,
+                lossPct: s.lossPct,
+                fps: s.fps,
+                width: s.width,
+                height: s.height,
+                bitrateKbps: s.bitrateKbps
+              }
+            : null
+        });
       }
     }
     return list;
@@ -88,6 +170,8 @@
           peerId={activeTile.peerId ?? ''}
           bar
           idle={idle}
+          stats={activeTile.stats ?? null}
+          preset={activeTile.preset ?? ''}
           onFullscreen={exitFullscreen}
         />
       </div>
@@ -108,6 +192,8 @@
                 mirror={t.mirror ?? false}
                 peerId={t.peerId ?? ''}
                 frameless
+                stats={t.stats ?? null}
+                preset={t.preset ?? ''}
               />
             </button>
           {/each}
@@ -119,7 +205,7 @@
       <div class="offers">
         {#each available as p (p.id)}
           <button class="btn" onclick={() => watch(p.id, true)}>
-            <Icon name="eye" size={16} />{p.name} показывает экран
+            <Icon name="eye" size={16} />{p.name} показывает экран{#if p.state.screen_height} · {p.state.screen_height}p{/if}
           </button>
         {/each}
       </div>
@@ -134,6 +220,8 @@
             mirror={t.mirror ?? false}
             wide={t.wide ?? false}
             peerId={t.peerId ?? ''}
+            stats={t.stats ?? null}
+            preset={t.preset ?? ''}
             onFullscreen={() => enterFullscreen(t.key)}
           />
         {/each}

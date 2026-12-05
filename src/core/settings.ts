@@ -31,6 +31,9 @@ export interface Settings {
   screenFps: number;
   screenBitrate: number;
   screenHint: StreamHint;
+  /** Capture system audio with the screen share (falls back to video-only
+   * when the source/OS offers no audio). */
+  screenAudio: boolean;
 }
 
 export interface ScreenQuality {
@@ -75,7 +78,8 @@ const defaults: Settings = {
   screenHeight: 1080,
   screenFps: 30,
   screenBitrate: 6000,
-  screenHint: 'motion'
+  screenHint: 'motion',
+  screenAudio: true
 };
 
 const KEY = 'lanvoice.settings';
@@ -125,7 +129,8 @@ function load(): Settings {
       screenHeight: Math.round(num('screenHeight', 144, 4320)),
       screenFps: Math.round(num('screenFps', 1, 240)),
       screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
-      screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint
+      screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint,
+      screenAudio: bool('screenAudio')
     };
     return merged;
   } catch {
@@ -144,6 +149,41 @@ export function resolveScreenQuality(s: Settings): ScreenQuality {
   }
   const p = screenPresets[s.screenPreset] ?? screenPresets.high;
   return { height: p.height, fps: p.fps, bitrate: p.bitrate * 1000, hint: s.screenHint };
+}
+
+/** Adaptive quality levels above the user's chosen preset: each level
+ * cuts bitrate/fps first, then resolution. Level 0 is the preset itself. */
+export const ADAPT_MAX_LEVEL = 3;
+
+export function adaptScreenQuality(q: ScreenQuality, level: number): ScreenQuality {
+  const even = (h: number) => Math.max(144, Math.floor(h / 2) * 2);
+  switch (Math.min(ADAPT_MAX_LEVEL, Math.max(0, Math.round(level)))) {
+    case 1:
+      return { ...q, bitrate: Math.round(q.bitrate * 0.5), fps: Math.min(q.fps, 30) };
+    case 2:
+      return {
+        ...q,
+        height: q.height > 0 ? even(q.height * (2 / 3)) : q.height,
+        bitrate: Math.round(q.bitrate * 0.3),
+        fps: Math.min(q.fps, 20)
+      };
+    case 3:
+      return {
+        ...q,
+        height: q.height > 0 ? even(Math.min(q.height, 480)) : q.height,
+        bitrate: Math.round(q.bitrate * 0.15),
+        fps: Math.min(q.fps, 10)
+      };
+    default:
+      return q;
+  }
+}
+
+const CAMERA_ADAPT_FACTORS = [1, 0.6, 0.35, 0.2];
+
+export function adaptCameraBitrate(bitrate: number, level: number): number {
+  const i = Math.min(CAMERA_ADAPT_FACTORS.length - 1, Math.max(0, Math.round(level)));
+  return Math.round(bitrate * CAMERA_ADAPT_FACTORS[i]);
 }
 
 export const settings = writable<Settings>(load());

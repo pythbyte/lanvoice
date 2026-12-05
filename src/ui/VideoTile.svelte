@@ -8,6 +8,15 @@
   // - onFullscreen + no bar: normal grid tile, button/dblclick enter stage fullscreen
   // - bar: main window inside stage fullscreen, bottom bar with volume + exit
   // - frameless: strip thumbnail (parent button handles clicks)
+  export interface TileStats {
+    rttMs: number | null;
+    lossPct: number | null;
+    fps: number | null;
+    width: number | null;
+    height: number | null;
+    bitrateKbps: number | null;
+  }
+
   let {
     stream,
     label,
@@ -17,6 +26,8 @@
     bar = false,
     idle = false,
     frameless = false,
+    stats = null,
+    preset = '',
     onFullscreen
   }: {
     stream: MediaStream;
@@ -27,12 +38,34 @@
     bar?: boolean;
     idle?: boolean;
     frameless?: boolean;
+    stats?: TileStats | null;
+    preset?: string;
     onFullscreen?: () => void;
   } = $props();
 
   let el = $state<HTMLVideoElement>();
 
   const volume = $derived(peerId ? ($peers[peerId]?.volume ?? 1) : 1);
+
+  // Compact one-line summary: active screen preset (when known) plus the
+  // live numbers for this tile, e.g. "1080p · 42 мс · 30 к/с · 1%".
+  const meta = $derived.by(() => {
+    const parts: string[] = [];
+    if (preset) parts.push(preset);
+    if (stats?.rttMs !== null && stats?.rttMs !== undefined) parts.push(`${Math.round(stats.rttMs)} мс`);
+    if (stats?.fps) parts.push(`${stats.fps} к/с`);
+    if (stats?.lossPct !== null && stats?.lossPct !== undefined && stats.lossPct >= 0.5) {
+      parts.push(`потери ${stats.lossPct.toFixed(stats.lossPct < 10 ? 1 : 0)}%`);
+    }
+    if (stats?.bitrateKbps) {
+      parts.push(
+        stats.bitrateKbps >= 1000
+          ? `${(stats.bitrateKbps / 1000).toFixed(1)} Мбит/с`
+          : `${stats.bitrateKbps} кбит/с`
+      );
+    }
+    return parts.join(' · ');
+  });
 
   $effect(() => {
     if (el && el.srcObject !== stream) el.srcObject = stream;
@@ -54,10 +87,13 @@
 >
   <video bind:this={el} autoplay playsinline muted class:mirror></video>
   <span class="label">{label}</span>
+  {#if meta && !frameless}
+    <span class="meta" class:bar-meta={bar}>{meta}</span>
+  {/if}
 
   {#if bar}
     <div class="fsbar" role="presentation" ondblclick={(e) => e.stopPropagation()}>
-      <span class="fs-label">{label}</span>
+      <span class="fs-label">{label}{meta ? ` · ${meta}` : ''}</span>
       {#if peerId}
         <label class="vol">
           <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={16} />
@@ -137,6 +173,20 @@
     pointer-events: none;
   }
   .tile.bar .label {
+    display: none;
+  }
+  .meta {
+    position: absolute;
+    left: 8px;
+    bottom: 40px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: 11px;
+    pointer-events: none;
+  }
+  .meta.bar-meta {
     display: none;
   }
   .fs-btn {

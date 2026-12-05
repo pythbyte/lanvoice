@@ -16,7 +16,7 @@
     type QualityPreset,
     type Settings
   } from '../core/settings';
-  import { capturing, devices, local, meter, monitor } from '../core/state';
+  import { capturing, devices, local, localStats, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -440,8 +440,17 @@
           </select>
         </label>
 
+        <label class="check">
+          <input type="checkbox" checked={$settings.screenAudio} onchange={(e) => updateSettings({ screenAudio: e.currentTarget.checked })} />
+          Системный звук в трансляции экрана
+        </label>
+        <div class="dim small-text">
+          Если источник или система не дают звук, трансляция начнётся без него (с уведомлением). Отключение во время трансляции сразу убирает звук у зрителей.
+        </div>
+
         <div class="dim small-text">
           Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с на зрителя. Изменения применяются сразу, в том числе во время трансляции.
+          {#if $localStats.adaptLevel > 0}При плохой сети включена адаптация (уровень {$localStats.adaptLevel}): битрейт и разрешение снижены автоматически.{/if}
         </div>
       {:else}
         <div class="themes">

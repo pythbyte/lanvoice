@@ -1,6 +1,7 @@
 import { writable } from './store';
 import type { ChannelInfo, MediaState } from './bindings';
 import type { Devices } from './media';
+import type { PeerStats, TrackStats } from './rtc';
 
 export type Status = 'idle' | 'connecting' | 'online' | 'reconnecting';
 
@@ -116,8 +117,38 @@ export const initialLocal: LocalView = {
   screen: null
 };
 
+export const emptyTrackStats: TrackStats = {
+  fps: null,
+  width: null,
+  height: null,
+  bitrateKbps: null,
+  lossPct: null,
+  sentFps: null,
+  sentBitrateKbps: null
+};
+
+/** Aggregate of our outbound side across viewers (worst RTT/loss, the
+ * track numbers we are sending) plus the adaptive level in effect. */
+export interface LocalStats {
+  rttMs: number | null;
+  lossPct: number | null;
+  cam: TrackStats;
+  screen: TrackStats;
+  adaptLevel: number;
+}
+
+export const initialLocalStats: LocalStats = {
+  rttMs: null,
+  lossPct: null,
+  cam: { ...emptyTrackStats },
+  screen: { ...emptyTrackStats },
+  adaptLevel: 0
+};
+
 export const session = writable<Session>({ ...initialSession });
 export const peers = writable<Record<string, PeerView>>({});
+export const peerStats = writable<Record<string, PeerStats>>({});
+export const localStats = writable<LocalStats>({ ...initialLocalStats });
 export const channels = writable<ChannelInfo[]>([]);
 export const local = writable<LocalView>({ ...initialLocal });
 export const chat = writable<ChatItem[]>([]);

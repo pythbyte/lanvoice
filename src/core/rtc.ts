@@ -11,8 +11,53 @@ export interface RtcEvents {
   state(peerId: string, state: RTCPeerConnectionState): void;
 }
 
-const CAM_BITRATE = 2_500_000;
+export const CAMERA_BITRATE = 2_500_000;
 const AUDIO_BITRATE = 64_000;
+
+/** Per-track numbers from the last `getStats()` poll. Bitrates/loss are
+ * deltas since the previous poll; `sent*` mirrors are our outbound side. */
+export interface TrackStats {
+  fps: number | null;
+  width: number | null;
+  height: number | null;
+  bitrateKbps: number | null;
+  lossPct: number | null;
+  sentFps: number | null;
+  sentBitrateKbps: number | null;
+}
+
+export interface PeerStats {
+  rttMs: number | null;
+  /** Inbound jitter (audio), ms. */
+  jitterMs: number | null;
+  /** Aggregate inbound loss this interval, %. */
+  lossPct: number | null;
+  /** Loss of *our sent* streams as reported by the receiver, %. */
+  outboundLossPct: number | null;
+  mic: TrackStats;
+  cam: TrackStats;
+  screen: TrackStats;
+}
+
+function emptyTrackStats(): TrackStats {
+  return {
+    fps: null,
+    width: null,
+    height: null,
+    bitrateKbps: null,
+    lossPct: null,
+    sentFps: null,
+    sentBitrateKbps: null
+  };
+}
+
+interface StatCounters {
+  ts: number;
+  bytes: number;
+  packets: number;
+  lost: number;
+  frames: number;
+}
 
 async function cap(sender: RTCRtpSender, bitrate: number, fps?: number): Promise<void> {
   try {
@@ -41,6 +86,7 @@ class PeerLink {
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private iceRestartCount = 0;
   private lastIceRestartAt = 0;
+  private statPrev = new Map<string, StatCounters>();
 
   constructor(
     private manager: RtcManager,
@@ -136,8 +182,14 @@ class PeerLink {
 
   private async tune(): Promise<void> {
     if (this.mic) await cap(this.mic.sender, AUDIO_BITRATE);
-    if (this.cam) await cap(this.cam.sender, CAM_BITRATE);
+    if (this.cam) await cap(this.cam.sender, this.manager.camBitrate);
     await this.retuneScreen();
+  }
+
+  async retuneCamera(): Promise<void> {
+    if (this.cam && this.tuned) {
+      await cap(this.cam.sender, this.manager.camBitrate);
+    }
   }
 
   async retuneScreen(): Promise<void> {
@@ -193,7 +245,8 @@ class PeerLink {
       this.replace(this.screenV.sender, watching ? this.manager.screenVideo : null, 'screenV');
     }
     if (this.screenA) {
-      this.replace(this.screenA.sender, watching ? this.manager.screenAudio : null, 'screenA');
+      const audible = watching && this.manager.screenAudioEnabled;
+      this.replace(this.screenA.sender, audible ? this.manager.screenAudio : null, 'screenA');
     }
   }
 
@@ -259,6 +312,147 @@ class PeerLink {
     }
   }
 
+  /** One `getStats()` snapshot for this link, turned into displayable
+   * numbers. Rate metrics are deltas against the previous poll kept per
+   * mid/role, so they are null on the first poll after (re)connect. */
+  async pollStats(): Promise<PeerStats | null> {
+    let report: RTCStatsReport;
+    try {
+      report = await this.pc.getStats();
+    } catch {
+      return null;
+    }
+    const num = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? v : null;
+    const roleByMid = new Map<string, Role>();
+    const bind = (t: RTCRtpTransceiver | null, role: Role) => {
+      if (t?.mid) roleByMid.set(t.mid, role);
+    };
+    bind(this.mic, 'mic');
+    bind(this.cam, 'cam');
+    bind(this.screenV, 'screen');
+    bind(this.screenA, 'screen');
+
+    const tracks: Record<Role, TrackStats> = {
+      mic: emptyTrackStats(),
+      cam: emptyTrackStats(),
+      screen: emptyTrackStats()
+    };
+    let candidateRttMs: number | null = null;
+    let remoteRttMs: number | null = null;
+    let jitterMs: number | null = null;
+    let inLost = 0;
+    let inPackets = 0;
+    let outLost = 0;
+    let outPackets = 0;
+
+    const delta = (key: string, cur: Omit<StatCounters, 'ts'>) => {
+      const now = Date.now();
+      const prev = this.statPrev.get(key);
+      this.statPrev.set(key, { ts: now, ...cur });
+      if (!prev || now <= prev.ts) return null;
+      const dt = (now - prev.ts) / 1000;
+      return {
+        dt,
+        bytes: Math.max(0, cur.bytes - prev.bytes),
+        packets: Math.max(0, cur.packets - prev.packets),
+        lost: Math.max(0, cur.lost - prev.lost),
+        frames: Math.max(0, cur.frames - prev.frames)
+      };
+    };
+    const bitrateKbps = (bytesDelta: number, dt: number) =>
+      Math.round((bytesDelta * 8) / dt / 1000);
+    const lossPct = (lost: number, packets: number) =>
+      packets + lost > 0 ? (lost / (packets + lost)) * 100 : null;
+
+    for (const raw of report.values()) {
+      const s = raw as unknown as Record<string, unknown> & { type: string };
+      const type = s.type;
+      if (type === 'candidate-pair') {
+        if ((s.nominated === true || s.selected === true) && s.state === 'succeeded') {
+          const rtt = num(s.currentRoundTripTime);
+          if (rtt !== null) candidateRttMs = rtt * 1000;
+        }
+        continue;
+      }
+      const mid = typeof s.mid === 'string' ? s.mid : null;
+      const role = mid ? roleByMid.get(mid) : undefined;
+      if (!role) continue;
+      const track = tracks[role];
+
+      if (type === 'inbound-rtp') {
+        const d = delta(`in:${mid}`, {
+          bytes: num(s.bytesReceived) ?? 0,
+          packets: num(s.packetsReceived) ?? 0,
+          lost: num(s.packetsLost) ?? 0,
+          frames: num(s.framesReceived) ?? 0
+        });
+        if (d) {
+          // screenA (audio) and screenV share the role: keep the larger
+          // (video) bitrate rather than whichever stat came first.
+          const kbps = bitrateKbps(d.bytes, d.dt);
+          if (track.bitrateKbps === null || kbps > track.bitrateKbps) track.bitrateKbps = kbps;
+          if (s.kind === 'video' || track.lossPct === null) {
+            track.lossPct = lossPct(d.lost, d.packets);
+          }
+          inLost += d.lost;
+          inPackets += d.packets;
+        }
+        const fps = num(s.framesPerSecond);
+        if (fps !== null) track.fps = Math.round(fps);
+        else if (d && d.frames > 0) track.fps = Math.round(d.frames / d.dt);
+        track.width = num(s.frameWidth) ?? track.width;
+        track.height = num(s.frameHeight) ?? track.height;
+        const jitter = num(s.jitter);
+        if (jitter !== null && s.kind === 'audio') jitterMs = jitter * 1000;
+      } else if (type === 'outbound-rtp') {
+        const d = delta(`out:${mid}`, {
+          bytes: num(s.bytesSent) ?? 0,
+          packets: num(s.packetsSent) ?? 0,
+          lost: 0,
+          frames: num(s.frameCount) ?? 0
+        });
+        if (d) {
+          const kbps = bitrateKbps(d.bytes, d.dt);
+          if (track.sentBitrateKbps === null || kbps > track.sentBitrateKbps) {
+            track.sentBitrateKbps = kbps;
+          }
+          if (track.sentFps === null && d.frames > 0) {
+            track.sentFps = Math.round(d.frames / d.dt);
+          }
+        }
+        const fps = num(s.framesPerSecond);
+        if (fps !== null) track.sentFps = Math.round(fps);
+        track.width = num(s.frameWidth) ?? track.width;
+        track.height = num(s.frameHeight) ?? track.height;
+      } else if (type === 'remote-inbound-rtp') {
+        // The receiver's view of *our* sending: RTT + loss on our streams.
+        const rtt = num(s.roundTripTime);
+        if (rtt !== null) remoteRttMs = Math.max(remoteRttMs ?? 0, rtt * 1000);
+        const d = delta(`remote:${mid}`, {
+          bytes: 0,
+          packets: num(s.packetsReceived) ?? 0,
+          lost: num(s.packetsLost) ?? 0,
+          frames: 0
+        });
+        if (d) {
+          outLost += d.lost;
+          outPackets += d.packets;
+        }
+      }
+    }
+
+    return {
+      rttMs: candidateRttMs ?? remoteRttMs,
+      jitterMs,
+      lossPct: lossPct(inLost, inPackets),
+      outboundLossPct: lossPct(outLost, outPackets),
+      mic: tracks.mic,
+      cam: tracks.cam,
+      screen: tracks.screen
+    };
+  }
+
   close(): void {
     this.pc.onnegotiationneeded = null;
     this.pc.onicecandidate = null;
@@ -275,6 +469,8 @@ export class RtcManager {
   screenAudio: MediaStreamTrack | null = null;
   screenBitrate = 6_000_000;
   screenFps = 30;
+  camBitrate = CAMERA_BITRATE;
+  screenAudioEnabled = true;
   private links = new Map<string, PeerLink>();
   private viewers = new Set<string>();
 
@@ -331,6 +527,35 @@ export class RtcManager {
     this.screenBitrate = bitrate;
     this.screenFps = fps;
     this.links.forEach((l) => void l.retuneScreen());
+  }
+
+  setCameraBitrate(bitrate: number): void {
+    this.camBitrate = bitrate;
+    this.links.forEach((l) => void l.retuneCamera());
+  }
+
+  /** Gate the screen-share audio sender without involving the picker:
+   * the captured track stays alive, viewers just stop receiving it. */
+  setScreenAudioEnabled(on: boolean): void {
+    this.screenAudioEnabled = on;
+    this.links.forEach((l) => l.applyScreen());
+  }
+
+  async pollStats(): Promise<Record<string, PeerStats>> {
+    const entries = await Promise.all(
+      [...this.links.entries()].map(async ([id, link]): Promise<[string, PeerStats | null]> => {
+        try {
+          return [id, await link.pollStats()];
+        } catch {
+          return [id, null];
+        }
+      })
+    );
+    const out: Record<string, PeerStats> = {};
+    for (const [id, stats] of entries) {
+      if (stats) out[id] = stats;
+    }
+    return out;
   }
 
   setViewer(id: string, watch: boolean): void {

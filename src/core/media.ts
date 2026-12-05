@@ -60,10 +60,18 @@ function screenConstraints(q: ScreenQuality): MediaTrackConstraints {
   return video;
 }
 
-export function acquireScreen(q: ScreenQuality): Promise<MediaStream> {
-  return navigator.mediaDevices.getDisplayMedia({
+export function acquireScreen(q: ScreenQuality, withAudio = true): Promise<MediaStream> {
+  const build = (audio: boolean) => ({
     video: screenConstraints(q),
-    audio: true
+    audio
+  });
+  return navigator.mediaDevices.getDisplayMedia(build(withAudio)).catch(async (e) => {
+    // System audio is best-effort: some sources/browsers reject the audio
+    // constraint outright. Fall back to video-only rather than failing the
+    // share — except for NotAllowedError (user cancelled the picker),
+    // where retrying would just reopen it in their face.
+    if (!withAudio || (e instanceof DOMException && e.name === 'NotAllowedError')) throw e;
+    return navigator.mediaDevices.getDisplayMedia(build(false));
   });
 }
 

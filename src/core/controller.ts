@@ -13,8 +13,22 @@ import {
   stopStream
 } from './media';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
-import { RtcManager, type Role, type SignalData } from './rtc';
-import { resolveScreenQuality, settings, type Settings } from './settings';
+import {
+  CAMERA_BITRATE,
+  RtcManager,
+  type PeerStats,
+  type Role,
+  type SignalData,
+  type TrackStats
+} from './rtc';
+import {
+  adaptCameraBitrate,
+  adaptScreenQuality,
+  resolveScreenQuality,
+  settings,
+  type ScreenQuality,
+  type Settings
+} from './settings';
 import {
   capturing,
   channels,
@@ -22,11 +36,14 @@ import {
   devices,
   dmTarget,
   initialLocal,
+  initialLocalStats,
   initialSession,
   local,
+  localStats,
   menu,
   meter,
   monitor,
+  peerStats,
   peers,
   session,
   transfers,
@@ -76,6 +93,12 @@ let activeGeneration = 0;
 // Serializes camera/screen/mic operations so rapid toggles cannot acquire
 // overlapping streams.
 let mediaQueue: Promise<void> = Promise.resolve();
+// Call-stats polling and adaptive quality (see pollCallStats).
+let statsTicker: number | undefined;
+let statsPolling = false;
+let adaptLevel = 0;
+let adaptBadStreak = 0;
+let adaptGoodStreak = 0;
 // Reconnect state: parameters of the last manual connect, kept so an
 // established session can be re-opened verbatim after a network drop. The
 // token cancels the retry loop (manual leave, Denied, or a fresh connect);
@@ -223,13 +246,23 @@ function patchPeer(id: string, patch: Partial<PeerView>): void {
   peers.update((all) => (all[id] ? { ...all, [id]: { ...all[id], ...patch } } : all));
 }
 
+/** The screen quality actually in effect: user preset stepped down by
+ * the adaptive level when the network is poor. */
+function effectiveScreenQuality(): ScreenQuality {
+  return adaptScreenQuality(resolveScreenQuality(settings.get()), adaptLevel);
+}
+
 function currentState(): MediaState {
   const l = local.get();
+  const screen = l.screen !== null;
+  const eff = screen ? effectiveScreenQuality() : null;
   return {
     muted: l.muted || l.deafened,
     deafened: l.deafened,
     camera: l.cam !== null,
-    screen: l.screen !== null
+    screen,
+    screen_height: eff && eff.height > 0 ? eff.height : 0,
+    screen_fps: eff ? eff.fps : 0
   };
 }
 
@@ -315,6 +348,11 @@ function sync(): void {
 
 function dropLink(id: string): void {
   rtc?.close(id);
+  peerStats.update((all) => {
+    if (!(id in all)) return all;
+    const { [id]: _removed, ...rest } = all;
+    return rest;
+  });
   engine?.detach(id);
   engine?.detach(`${id}:screen`);
   patchPeer(id, { cam: null, screen: null, watching: false, link: 'none', speaking: false });
@@ -355,6 +393,123 @@ function startTicker(): void {
 function stopTicker(): void {
   if (ticker !== undefined) window.clearInterval(ticker);
   ticker = undefined;
+}
+
+function stopStatsTicker(): void {
+  if (statsTicker !== undefined) window.clearInterval(statsTicker);
+  statsTicker = undefined;
+}
+
+function startStatsTicker(): void {
+  stopStatsTicker();
+  void pollCallStats();
+  statsTicker = window.setInterval(() => void pollCallStats(), 2000);
+}
+
+function aggregateLocalStats(stats: Record<string, PeerStats>): typeof initialLocalStats {
+  const all = Object.values(stats);
+  const worst = (pick: (s: PeerStats) => number | null): number | null => {
+    let best: number | null = null;
+    for (const s of all) {
+      const v = pick(s);
+      if (v !== null && (best === null || v > best)) best = v;
+    }
+    return best;
+  };
+  const mergeTrack = (pick: (s: PeerStats) => TrackStats): TrackStats => {
+    const out: TrackStats = { ...initialLocalStats.screen };
+    for (const s of all) {
+      const t = pick(s);
+      // Same track sent to every viewer: the per-peer numbers should be
+      // identical, so first non-null wins (max for rates is just as fine).
+      out.sentFps = out.sentFps ?? t.sentFps;
+      out.sentBitrateKbps =
+        out.sentBitrateKbps === null || t.sentBitrateKbps === null
+          ? (out.sentBitrateKbps ?? t.sentBitrateKbps)
+          : Math.max(out.sentBitrateKbps, t.sentBitrateKbps);
+      out.width = out.width ?? t.width;
+      out.height = out.height ?? t.height;
+    }
+    return out;
+  };
+  return {
+    rttMs: worst((s) => s.rttMs),
+    lossPct: worst((s) => s.outboundLossPct),
+    cam: mergeTrack((s) => s.cam),
+    screen: mergeTrack((s) => s.screen),
+    adaptLevel
+  };
+}
+
+/** Apply the effective (preset × adaptive level) quality to the live
+ * senders and re-broadcast it so viewers' preset badges stay truthful. */
+function applyEffectiveQuality(): void {
+  const eff = effectiveScreenQuality();
+  rtc?.setScreenQuality(eff.bitrate, eff.fps);
+  rtc?.setCameraBitrate(adaptCameraBitrate(CAMERA_BITRATE, adaptLevel));
+  const video = screenStream?.getVideoTracks()[0];
+  if (video) void applyScreenQuality(video, eff);
+  if (session.get().status === 'online') void broadcastState();
+}
+
+function evaluateAdaptation(stats: Record<string, PeerStats>): void {
+  const all = Object.values(stats);
+  let worstRtt: number | null = null;
+  let worstLoss: number | null = null;
+  for (const s of all) {
+    if (s.rttMs !== null) worstRtt = worstRtt === null ? s.rttMs : Math.max(worstRtt, s.rttMs);
+    if (s.outboundLossPct !== null) {
+      worstLoss =
+        worstLoss === null ? s.outboundLossPct : Math.max(worstLoss, s.outboundLossPct);
+    }
+  }
+  if (worstRtt === null && worstLoss === null) return;
+  const bad = (worstRtt ?? 0) > 300 || (worstLoss ?? 0) > 5;
+  const good = (worstRtt ?? 0) <= 170 && (worstLoss ?? 0) <= 1.5;
+  if (bad) {
+    adaptGoodStreak = 0;
+    adaptBadStreak += 1;
+    // Two bad polls (~4 s) before stepping down, so a single spike or a
+    // brief reconnection blip does not thrash the quality.
+    if (adaptBadStreak >= 2 && adaptLevel < 3) {
+      adaptLevel += 1;
+      adaptBadStreak = 0;
+      applyEffectiveQuality();
+      notice(
+        `Сеть ухудшилась — качество трансляции снижено до ${effectiveScreenQuality().height || 'исходного'}p`
+      );
+    }
+  } else if (good) {
+    adaptBadStreak = 0;
+    adaptGoodStreak += 1;
+    // Three good polls (~6 s) before stepping back up.
+    if (adaptGoodStreak >= 3 && adaptLevel > 0) {
+      adaptLevel -= 1;
+      adaptGoodStreak = 0;
+      applyEffectiveQuality();
+      if (adaptLevel === 0) notice('Качество трансляции восстановлено');
+    }
+  } else {
+    adaptBadStreak = 0;
+    adaptGoodStreak = 0;
+  }
+}
+
+async function pollCallStats(): Promise<void> {
+  if (statsPolling || !rtc) return;
+  statsPolling = true;
+  try {
+    const stats = await rtc.pollStats();
+    // The manager may have been torn down while awaiting.
+    if (!rtc) return;
+    peerStats.set(stats);
+    localStats.set(aggregateLocalStats(stats));
+    evaluateAdaptation(stats);
+  } catch (e) {
+    console.error('stats poll failed', e);
+  } finally {
+    statsPolling = false;
+  }
 }
 
 async function startMic(): Promise<void> {
@@ -442,12 +597,18 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     state: (id, state) => patchPeer(id, { link: state })
   });
   rtc.setMic(eng.micTrack);
-  const quality = resolveScreenQuality(settings.get());
+  // Fresh connection: adaptation starts from the user's preset again.
+  adaptLevel = 0;
+  adaptBadStreak = 0;
+  adaptGoodStreak = 0;
+  const quality = effectiveScreenQuality();
   rtc.setScreenQuality(quality.bitrate, quality.fps);
+  rtc.setScreenAudioEnabled(settings.get().screenAudio);
 
   await broadcastState();
   sync();
   startTicker();
+  startStatsTicker();
   await registerBindings();
   // The server always lands us in the lobby; go back to the pre-drop channel.
   if (
@@ -687,6 +848,9 @@ async function handle(env: Envelope): Promise<void> {
  * which differs between a terminal teardown and a reconnect drop. */
 async function stopRoomMedia(): Promise<void> {
   stopTicker();
+  stopStatsTicker();
+  peerStats.set({});
+  localStats.set({ ...initialLocalStats });
   await clearBindings();
   rtc?.closeAll();
   rtc = null;
@@ -1153,9 +1317,10 @@ async function toggleScreenLocked(): Promise<void> {
     await stopScreenLocked();
     return;
   }
-  const quality = resolveScreenQuality(settings.get());
+  const quality = effectiveScreenQuality();
+  const wantAudio = settings.get().screenAudio;
   try {
-    screenStream = await acquireScreen(quality);
+    screenStream = await acquireScreen(quality, wantAudio);
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
       notice(`Не удалось начать демонстрацию экрана: ${errorText(e)}`);
@@ -1164,12 +1329,16 @@ async function toggleScreenLocked(): Promise<void> {
   }
   const video = screenStream.getVideoTracks()[0];
   const audio = screenStream.getAudioTracks()[0] ?? null;
+  if (wantAudio && !audio) {
+    notice('Системный звук недоступен для этого источника — трансляция без звука');
+  }
   video.contentHint = quality.hint;
   video.onended = () => {
     void stopScreen();
   };
   local.update((l) => ({ ...l, screen: screenStream }));
   rtc?.setScreenQuality(quality.bitrate, quality.fps);
+  rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, audio);
   await broadcastState();
 }
@@ -1523,9 +1692,18 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     qualityBefore.bitrate !== qualityAfter.bitrate ||
     qualityBefore.hint !== qualityAfter.hint
   ) {
-    rtc?.setScreenQuality(qualityAfter.bitrate, qualityAfter.fps);
-    const video = screenStream?.getVideoTracks()[0];
-    if (video) await applyScreenQuality(video, qualityAfter);
+    // A preset change re-bases adaptation: apply preset × current level.
+    applyEffectiveQuality();
+  }
+  if (prev.screenAudio !== next.screenAudio) {
+    const audioTrack = screenStream?.getAudioTracks()[0] ?? null;
+    if (audioTrack) audioTrack.enabled = next.screenAudio;
+    rtc?.setScreenAudioEnabled(next.screenAudio);
+    if (next.screenAudio && local.get().screen && !audioTrack) {
+      notice(
+        'Системный звук недоступен для текущего источника — перезапустите трансляцию'
+      );
+    }
   }
   if (
     session.get().status === 'online' &&

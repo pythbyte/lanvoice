@@ -12,6 +12,13 @@ pub struct MediaState {
     pub deafened: bool,
     pub camera: bool,
     pub screen: bool,
+    /// Effective screen-share height in px (0 = not sharing / unknown).
+    /// Lets viewers badge the tile with the preset actually in effect,
+    /// including adaptive step-downs. Older peers omit it.
+    #[serde(default)]
+    pub screen_height: u32,
+    #[serde(default)]
+    pub screen_fps: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
