@@ -280,7 +280,8 @@ function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
     status: 'offered',
     received: 0,
     path: '',
-    error: ''
+    error: '',
+    ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
   notice(`${transfer.fromName} предлагает файл «${offer.name}»`);
@@ -498,30 +499,41 @@ export function sendChat(text: string): void {
   if (clean) void post({ type: 'send_chat', payload: { text: clean } });
 }
 
-export async function sendFile(): Promise<void> {
-  const picked = await open({ multiple: false, directory: false });
-  if (!picked || typeof picked !== 'string') return;
-  try {
-    const offer = await ipc.shareFile(picked);
-    const ses = session.get();
-    const transfer: Transfer = {
-      id: offer.id,
-      name: offer.name,
-      size: offer.size,
-      from: ses.meId,
-      fromName: ses.meName,
-      direction: 'out',
-      url: offer.url,
-      status: 'offered',
-      received: 0,
-      path: picked,
-      error: ''
-    };
-    transfers.update((all) => [transfer, ...all]);
-    await post({ type: 'file_offer', payload: { offer } });
-  } catch (e) {
-    notice(`Не удалось отправить файл: ${errorText(e)}`);
+async function sharePath(path: string): Promise<void> {
+  const offer = await ipc.shareFile(path);
+  const ses = session.get();
+  const transfer: Transfer = {
+    id: offer.id,
+    name: offer.name,
+    size: offer.size,
+    from: ses.meId,
+    fromName: ses.meName,
+    direction: 'out',
+    url: offer.url,
+    status: 'offered',
+    received: 0,
+    path,
+    error: '',
+    ts: Date.now()
+  };
+  transfers.update((all) => [transfer, ...all]);
+  await post({ type: 'file_offer', payload: { offer } });
+}
+
+export async function sendFiles(paths: string[]): Promise<void> {
+  for (const path of paths) {
+    try {
+      await sharePath(path);
+    } catch (e) {
+      const name = path.split(/[\\/]/).pop() || path;
+      notice(`Не удалось отправить «${name}»: ${errorText(e)}`);
+    }
   }
+}
+
+export async function pickFiles(): Promise<void> {
+  const picked = await open({ multiple: true, directory: false });
+  if (picked && picked.length > 0) await sendFiles(picked);
 }
 
 export function download(id: string): void {
