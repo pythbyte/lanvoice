@@ -5,13 +5,6 @@ export type MicMode = 'ptt' | 'open' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type StreamHint = 'motion' | 'detail';
 
-export interface RecentServer {
-  addr: string;
-  name: string;
-  passwordProtected: boolean;
-  lastSeen: number;
-}
-
 export interface Settings {
   name: string;
   avatar: string | null;
@@ -43,7 +36,6 @@ export interface Settings {
   screenAudio: boolean;
   /** Name given to a room this client hosts (shown to scanners). */
   serverName: string;
-  recentServers: RecentServer[];
 }
 
 export interface ScreenQuality {
@@ -90,40 +82,10 @@ const defaults: Settings = {
   screenBitrate: 6000,
   screenHint: 'motion',
   screenAudio: true,
-  serverName: '',
-  recentServers: []
+  serverName: ''
 };
 
 const KEY = 'lanvoice.settings';
-
-function parseRecentServers(raw: unknown): RecentServer[] {
-  if (!Array.isArray(raw)) return [];
-  const out: RecentServer[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const r = item as Record<string, unknown>;
-    const addr = typeof r.addr === 'string' ? r.addr.trim() : '';
-    if (!addr || addr.length > 64 || /[\s/\\]/.test(addr)) continue;
-    if (out.some((s) => s.addr === addr)) continue;
-    out.push({
-      addr,
-      name: typeof r.name === 'string' ? r.name.trim().slice(0, 48) : '',
-      passwordProtected: r.passwordProtected === true,
-      lastSeen:
-        typeof r.lastSeen === 'number' && Number.isFinite(r.lastSeen) ? r.lastSeen : 0
-    });
-    if (out.length >= 8) break;
-  }
-  return out;
-}
-
-export function rememberServer(list: RecentServer[], server: RecentServer): RecentServer[] {
-  return [server, ...list.filter((s) => s.addr !== server.addr)].slice(0, 8);
-}
-
-export function forgetServer(list: RecentServer[], addr: string): RecentServer[] {
-  return list.filter((s) => s.addr !== addr);
-}
 
 function load(): Settings {
   try {
@@ -172,8 +134,7 @@ function load(): Settings {
       screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
       screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint,
       screenAudio: bool('screenAudio'),
-      serverName: str('serverName').trim().slice(0, 48),
-      recentServers: parseRecentServers(raw.recentServers)
+      serverName: str('serverName').trim().slice(0, 48)
     };
     return merged;
   } catch {

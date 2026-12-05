@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { connect, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
-  import { forgetServer, settings } from '../core/settings';
+  import { settings } from '../core/settings';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
 
@@ -25,47 +25,11 @@
   const busy = $derived($session.status === 'connecting' || $session.status === 'reconnecting');
   const targetAddr = $derived(selectedAddr || addr);
   const targetProtected = $derived(
-    discovered.find((s) => s.addr === targetAddr)?.password_protected ??
-      $settings.recentServers.find((s) => s.addr === targetAddr)?.passwordProtected ??
-      false
+    discovered.find((s) => s.addr === targetAddr)?.password_protected ?? false
   );
   // Manual IP entry is offered only when the scan found nothing.
   const showManual = $derived(mode === 'join' && scanDone && discovered.length === 0);
 
-  // One merged list: live-discovered rooms first, then recent servers not
-  // currently answering (the same room never appears twice).
-  interface ServerRow {
-    addr: string;
-    name: string;
-    passwordProtected: boolean;
-    peers: number | null;
-    recent: boolean;
-  }
-  const serverRows = $derived.by<ServerRow[]>(() => {
-    const rows: ServerRow[] = [];
-    const seen = new Set<string>();
-    for (const s of discovered) {
-      seen.add(s.addr);
-      rows.push({
-        addr: s.addr,
-        name: s.name,
-        passwordProtected: s.password_protected,
-        peers: s.peers,
-        recent: $settings.recentServers.some((r) => r.addr === s.addr)
-      });
-    }
-    for (const r of $settings.recentServers) {
-      if (seen.has(r.addr)) continue;
-      rows.push({
-        addr: r.addr,
-        name: r.name,
-        passwordProtected: r.passwordProtected,
-        peers: null,
-        recent: true
-      });
-    }
-    return rows;
-  });
   const canGo = $derived(
     !busy &&
       name.trim().length > 0 &&
@@ -106,14 +70,6 @@
   function chooseServer(serverAddr: string) {
     selectedAddr = serverAddr;
     addr = serverAddr;
-  }
-
-  function removeRecent(e: MouseEvent, recentAddr: string) {
-    e.stopPropagation();
-    if (selectedAddr === recentAddr) selectedAddr = '';
-    void updateSettings({
-      recentServers: forgetServer($settings.recentServers, recentAddr)
-    });
   }
 
   async function go() {
@@ -168,39 +124,28 @@
         </button>
       </div>
 
-      {#if scanning && serverRows.length === 0}
+      {#if scanning && discovered.length === 0}
         <div class="dim small-text">Сканирование локальной сети…</div>
       {/if}
 
-      {#if serverRows.length > 0}
+      {#if discovered.length > 0}
         <div class="server-list">
-          {#each serverRows as row (row.addr)}
-            <div class="server-wrap">
-              <button
-                class="server-row"
-                class:selected={selectedAddr === row.addr}
-                onclick={() => chooseServer(row.addr)}
-              >
-                <span class="server-main">
-                  <b>{row.name || row.addr}</b>
-                  <span class="dim small-text">
-                    {row.addr} · {row.peers !== null
-                      ? `${row.peers} участн.`
-                      : 'из недавних'} · {row.passwordProtected ? 'с паролем' : 'без пароля'}
-                  </span>
+          {#each discovered as server (server.addr)}
+            <button
+              class="server-row"
+              class:selected={selectedAddr === server.addr}
+              onclick={() => chooseServer(server.addr)}
+            >
+              <span class="server-main">
+                <b>{server.name || server.addr}</b>
+                <span class="dim small-text">
+                  {server.addr} · {server.peers} участн. · {server.password_protected
+                    ? 'с паролем'
+                    : 'без пароля'}
                 </span>
-                {#if row.passwordProtected}<Icon name="lock" size={15} />{/if}
-              </button>
-              {#if row.recent}
-                <button
-                  class="icon-btn small recent-del"
-                  title="Убрать из недавних"
-                  onclick={(e) => removeRecent(e, row.addr)}
-                >
-                  <Icon name="close" size={13} />
-                </button>
-              {/if}
-            </div>
+              </span>
+              {#if server.password_protected}<Icon name="lock" size={15} />{/if}
+            </button>
           {/each}
         </div>
       {:else if scanDone}
@@ -378,19 +323,6 @@
   }
   .small-text {
     font-size: 12px;
-  }
-  .server-wrap {
-    display: flex;
-    align-items: stretch;
-    gap: 6px;
-  }
-  .server-wrap .server-row {
-    flex: 1;
-    min-width: 0;
-  }
-  .recent-del {
-    flex: none;
-    align-self: center;
   }
   .pw-field {
     position: relative;
