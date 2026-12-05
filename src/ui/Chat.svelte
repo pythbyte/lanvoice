@@ -393,7 +393,7 @@
       <div class="search-users">
         {#each userResults as u (u.id)}
           <button class="user-hit" onclick={() => pickUser(u.id)}>
-            <Avatar name={u.name} src={u.avatar} color={u.color} size={24} />
+            <Avatar name={u.name} src={u.avatar} color={u.color} size={27} />
             <span class="user-name">{u.name}</span>
             <span class="dim small-text">личное сообщение</span>
           </button>
@@ -455,7 +455,7 @@
                 entry.item.from !== $session.meId && mentionUser(entry.item.name)}
               oncontextmenu={(e) => openMenu(e, entry.item.from)}
             >
-              <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={30} />
+              <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={34} />
             </span>
             <div class="body">
               <div class="meta">
@@ -601,7 +601,7 @@
     height: 34px;
     padding: 0 12px;
     border-bottom: 1px solid var(--border);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
   }
   .head-btn {
@@ -648,8 +648,9 @@
   .user-hit {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
+    gap: 9px;
+    padding: 7px 12px;
+    font-size: 15px;
     border: 0;
     background: transparent;
     cursor: pointer;
@@ -667,14 +668,14 @@
     white-space: nowrap;
   }
   .small-text {
-    font-size: 12px;
+    font-size: 13px;
   }
   .day-sep {
     display: flex;
     align-items: center;
     gap: 10px;
     color: var(--text-dim);
-    font-size: 11px;
+    font-size: 12px;
   }
   .day-sep::before,
   .day-sep::after {
@@ -705,19 +706,19 @@
   .messages {
     flex: 1;
     overflow-y: auto;
-    padding: 12px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
   .system {
-    font-size: 12px;
+    font-size: 13px;
     text-align: center;
   }
   .msg {
     position: relative;
     display: flex;
-    gap: 10px;
+    gap: 12px;
     align-items: flex-start;
   }
   .msg-actions {
@@ -760,13 +761,13 @@
     gap: 1px;
     width: 100%;
     margin: 4px 0 2px;
-    padding: 5px 8px;
+    padding: 6px 9px;
     border: 0;
     border-left: 3px solid var(--accent);
     border-radius: 0 6px 6px 0;
     background: var(--bg-input);
     color: var(--text-dim);
-    font-size: 12px;
+    font-size: 13px;
     text-align: left;
     cursor: pointer;
   }
@@ -785,7 +786,8 @@
     width: 100%;
     margin-top: 4px;
     resize: none;
-    line-height: 1.35;
+    font-size: 15px;
+    line-height: 1.45;
   }
   .edit-actions {
     display: flex;
@@ -793,7 +795,7 @@
     margin-top: 6px;
   }
   .edited {
-    font-size: 11px;
+    font-size: 12px;
   }
   .msg.direct {
     padding: 6px 8px;
@@ -806,10 +808,10 @@
     flex: 1;
   }
   .meta {
-    font-size: 12px;
+    font-size: 13px;
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: 9px;
   }
   .tag {
     color: var(--accent);
@@ -823,7 +825,7 @@
     border-top: 1px solid var(--border);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
     color: var(--accent);
-    font-size: 12px;
+    font-size: 13px;
   }
   .dm-chip span {
     flex: 1;
@@ -848,6 +850,8 @@
     background: var(--bg-hover);
   }
   .text {
+    font-size: 15px;
+    line-height: 1.45;
     white-space: pre-wrap;
     word-break: break-word;
     user-select: text;
@@ -915,7 +919,8 @@
     min-width: 0;
     max-height: 120px;
     overflow-y: auto;
-    line-height: 1.35;
+    font-size: 15px;
+    line-height: 1.45;
   }
   .composer .icon-btn:disabled {
     opacity: 0.4;

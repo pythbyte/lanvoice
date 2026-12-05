@@ -33,7 +33,7 @@
 
 <div class="file panel">
   <div class="top">
-    <span class="badge" aria-hidden="true"><Icon name="clip" size={15} /></span>
+    <span class="badge" aria-hidden="true"><Icon name="clip" size={17} /></span>
     <div class="info">
       <div class="title" title={transfer.name}>{transfer.name}</div>
       <div class="dim sub">
@@ -124,10 +124,10 @@
 
 <style>
   .file {
-    padding: 10px 12px;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 9px;
   }
   .top {
     display: flex;
@@ -138,8 +138,8 @@
     flex: none;
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
+    width: 34px;
+    height: 34px;
     border-radius: 8px;
     background: var(--bg-hover);
     color: var(--accent);
@@ -148,11 +148,12 @@
     min-width: 0;
   }
   .title {
+    font-size: 15px;
     font-weight: 600;
     word-break: break-all;
   }
   .sub {
-    font-size: 12px;
+    font-size: 13px;
   }
   progress {
     width: 100%;
