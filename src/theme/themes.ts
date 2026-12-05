@@ -1,6 +1,12 @@
 export const themes = [
   { id: 'dark', label: 'Классика', scheme: 'dark', preview: ['#0f1115', '#1d222b', '#4c8dff'] },
   { id: 'light', label: 'Светлая', scheme: 'light', preview: ['#f3f5f9', '#ffffff', '#2f6fe4'] },
+  { id: 'paper', label: 'Бумага', scheme: 'light', preview: ['#f6f0e4', '#fffbf2', '#b9541e'] },
+  { id: 'mint', label: 'Мята', scheme: 'light', preview: ['#eef7f2', '#ffffff', '#0e7c66'] },
+  { id: 'sky', label: 'Небо', scheme: 'light', preview: ['#eef5fb', '#ffffff', '#0284c7'] },
+  { id: 'blush', label: 'Пудра', scheme: 'light', preview: ['#fdf1f4', '#fffafb', '#db2777'] },
+  { id: 'lemon', label: 'Лимон', scheme: 'light', preview: ['#fdf6dd', '#fffdf0', '#b45309'] },
+  { id: 'lavender', label: 'Лаванда', scheme: 'light', preview: ['#f2f0fb', '#fbfaff', '#7c3aed'] },
   { id: 'carbon', label: 'Карбон', scheme: 'dark', preview: ['#0a0a0a', '#1f1f1f', '#ffc800'] },
   { id: 'rose', label: 'Розовая', scheme: 'dark', preview: ['#1a0f14', '#301b26', '#ff4f9a'] },
   { id: 'forest', label: 'Тёмно-зелёная', scheme: 'dark', preview: ['#0c1410', '#1a2a21', '#3ddc84'] },

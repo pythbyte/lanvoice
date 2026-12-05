@@ -33,6 +33,102 @@
   color-scheme: light;
 }
 
+:root[data-theme='paper'] {
+  --bg: #f6f0e4;
+  --bg-elev: #fffbf2;
+  --bg-hover: #eee3cf;
+  --bg-input: #fbf6ea;
+  --border: #ddd0b8;
+  --text: #292019;
+  --text-dim: #7a6a55;
+  --accent: #b9541e;
+  --accent-text: #ffffff;
+  --danger: #b42318;
+  --ok: #257a3e;
+  --speaking: #d97a36;
+  color-scheme: light;
+}
+
+:root[data-theme='mint'] {
+  --bg: #eef7f2;
+  --bg-elev: #ffffff;
+  --bg-hover: #ddefe4;
+  --bg-input: #f7fbf9;
+  --border: #c8e0d2;
+  --text: #17352a;
+  --text-dim: #5f7f6f;
+  --accent: #0e7c66;
+  --accent-text: #ffffff;
+  --danger: #c73e3a;
+  --ok: #178a4c;
+  --speaking: #12a594;
+  color-scheme: light;
+}
+
+:root[data-theme='sky'] {
+  --bg: #eef5fb;
+  --bg-elev: #ffffff;
+  --bg-hover: #dcecf8;
+  --bg-input: #f7fbff;
+  --border: #c3d9ec;
+  --text: #16283a;
+  --text-dim: #5d748c;
+  --accent: #0284c7;
+  --accent-text: #ffffff;
+  --danger: #d0342c;
+  --ok: #1a9e57;
+  --speaking: #0ea5e9;
+  color-scheme: light;
+}
+
+:root[data-theme='blush'] {
+  --bg: #fdf1f4;
+  --bg-elev: #fffafb;
+  --bg-hover: #fbe3ea;
+  --bg-input: #fff7f9;
+  --border: #f0cbda;
+  --text: #3a1f2b;
+  --text-dim: #8a6676;
+  --accent: #db2777;
+  --accent-text: #ffffff;
+  --danger: #d92d20;
+  --ok: #1e9e62;
+  --speaking: #ec4899;
+  color-scheme: light;
+}
+
+:root[data-theme='lemon'] {
+  --bg: #fdf6dd;
+  --bg-elev: #fffdf0;
+  --bg-hover: #f8ecc3;
+  --bg-input: #fffbe9;
+  --border: #eadf9f;
+  --text: #3a3112;
+  --text-dim: #85763f;
+  --accent: #b45309;
+  --accent-text: #ffffff;
+  --danger: #c4320a;
+  --ok: #3f8f2f;
+  --speaking: #d97706;
+  color-scheme: light;
+}
+
+:root[data-theme='lavender'] {
+  --bg: #f2f0fb;
+  --bg-elev: #fbfaff;
+  --bg-hover: #e6e1f8;
+  --bg-input: #f8f7fd;
+  --border: #d5cdf0;
+  --text: #241d3d;
+  --text-dim: #6f6890;
+  --accent: #7c3aed;
+  --accent-text: #ffffff;
+  --danger: #cf2e4f;
+  --ok: #1d9e75;
+  --speaking: #9061f9;
+  color-scheme: light;
+}
+
 :root[data-theme='carbon'] {
   --bg: #0b0b0b;
   --bg-elev: #131313;
