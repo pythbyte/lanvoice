@@ -22,14 +22,20 @@
   .room {
     height: 100%;
     display: grid;
-    grid-template-columns: var(--sidebar-w) 1fr var(--panel-w);
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w);
   }
   .side,
   .panel-col {
     background: var(--bg-elev);
     min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
+  }
+  @media (max-width: 920px) {
+    .room {
+      grid-template-columns: 190px minmax(0, 1fr) 220px;
+    }
   }
   .side {
     border-right: 1px solid var(--border);

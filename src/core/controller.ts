@@ -41,6 +41,27 @@ let queue: Promise<void> = Promise.resolve();
 let started = false;
 let ticker: number | undefined;
 let counter = 0;
+// Session generations: every connect attempt gets a fresh generation and
+// every network event is tagged with the generation that produced it.
+// Events from an older generation (late close, queued messages) are dropped.
+let sessionGeneration = 0;
+let activeGeneration = 0;
+// Serializes camera/screen/mic operations so rapid toggles cannot acquire
+// overlapping streams.
+let mediaQueue: Promise<void> = Promise.resolve();
+
+function serializeMedia<T>(op: () => Promise<T>): Promise<T> {
+  const run = mediaQueue.then(op);
+  mediaQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+function normalizeFingerprint(value: string): string {
+  return value.replace(/[\s:_-]/g, '').toLowerCase();
+}
 
 function uid(): string {
   counter += 1;
@@ -267,16 +288,45 @@ function onChat(p: Payload<'chat'>): void {
   ]);
 }
 
+function isLocalIpHost(host: string): boolean {
+  if (host.includes(':')) return true; // IPv6 literal (URL strips brackets)
+  const parts = host.split('.');
+  return (
+    parts.length === 4 &&
+    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
+  );
+}
+
+function isPlausibleOfferUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || !u.port || u.username || u.password || u.search || u.hash) {
+      return false;
+    }
+    if (!isLocalIpHost(u.hostname)) return false;
+    return /^\/f\/[0-9a-f]{32}$/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
   const from = peers.get()[offer.from];
+  const fromName = from?.name ?? '?';
+  const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
+  if (!isPlausibleOfferUrl(offer.url) || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+    notice(`Некорректное предложение файла от ${fromName}`);
+    return;
+  }
   const transfer: Transfer = {
     id: offer.id,
     name: offer.name,
     size: offer.size,
     from: offer.from,
-    fromName: from?.name ?? '?',
+    fromName,
     direction: 'in',
     url: offer.url,
+    fingerprint,
     status: 'offered',
     received: 0,
     path: '',
@@ -322,7 +372,14 @@ async function handle(env: Envelope): Promise<void> {
   }
 }
 
-async function teardown(error: string | null): Promise<void> {
+async function teardown(
+  error: string | null,
+  generation: number = activeGeneration
+): Promise<void> {
+  if (generation !== activeGeneration) return;
+  // Invalidate this session before any await, so late events tagged with
+  // its generation are ignored instead of tearing down the next session.
+  activeGeneration = ++sessionGeneration;
   const before = session.get();
   if (before.status === 'idle') return;
   session.set({ ...initialSession, error });
@@ -347,12 +404,27 @@ async function teardown(error: string | null): Promise<void> {
 export async function init(): Promise<void> {
   if (started) return;
   started = true;
-  await ipc.onMessage((env) => {
-    queue = queue.then(() => handle(env)).catch((e) => console.error('handler failed', e));
+  await ipc.onMessage((env, generation) => {
+    queue = queue
+      .then(() => {
+        if (generation !== activeGeneration) return;
+        return handle(env);
+      })
+      .catch((e) => console.error('handler failed', e));
   });
-  await ipc.onClosed(() => {
-    queue = queue.then(() => teardown('Соединение закрыто')).catch((e) => console.error(e));
+  await ipc.onClosed((generation) => {
+    queue = queue
+      .then(async () => {
+        if (generation !== activeGeneration) return;
+        await teardown('Соединение закрыто', generation);
+      })
+      .catch((e) => console.error(e));
   });
+  if ('mediaDevices' in navigator && 'addEventListener' in navigator.mediaDevices) {
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      void onDevicesChanged();
+    });
+  }
   await ipc.onFileProgress((p) => {
     transfers.update((all) =>
       all.map((t) =>
@@ -382,29 +454,47 @@ export async function connect(o: {
   port: number;
 }): Promise<void> {
   if (session.get().status !== 'idle') return;
+  const generation = ++sessionGeneration;
+  activeGeneration = generation;
+  const name = o.name.trim() || 'User';
+  // Mark connecting synchronously so a second click cannot start a rival
+  // connection attempt while we await below.
+  session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
   engine ??= new AudioEngine();
   await engine.resume();
-  const name = o.name.trim() || 'User';
-  session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
+  if (generation !== activeGeneration) return;
   try {
     let addr = o.addr.trim();
     let shareAddr = '';
+    // Signaling is plain ws:// on the LAN; a pasted wss:// or ws:// prefix and
+    // a trailing /ws are tolerated, a `#fingerprint` suffix (older builds)
+    // is stripped and ignored.
+    addr = addr
+      .replace(/^wss?:\/\//i, '')
+      .replace(/\/ws\/?$/, '')
+      .trim();
+    const hashIdx = addr.indexOf('#');
+    if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
     if (o.host) {
       const port = await ipc.hostStart(o.port, o.password || null);
+      if (generation !== activeGeneration) {
+        await ipc.hostStop().catch(() => undefined);
+        return;
+      }
       addr = `127.0.0.1:${port}`;
       shareAddr = `${(await ipc.localIp()) || '127.0.0.1'}:${port}`;
-    } else if (!/:\d+$/.test(addr)) {
+    } else if (!/:\d+$/.test(addr) && !addr.endsWith(']')) {
       addr = `${addr}:${DEFAULT_PORT}`;
     }
     session.update((s) => ({ ...s, addr, shareAddr }));
-    await ipc.connect(addr, name, o.password || null);
+    await ipc.connect(addr, name, o.password || null, generation);
   } catch (e) {
-    await teardown(String(e));
+    await teardown(String(e), generation);
   }
 }
 
 export async function leave(): Promise<void> {
-  await teardown(null);
+  await teardown(null, activeGeneration);
 }
 
 export function joinChannel(id: string): void {
@@ -430,30 +520,43 @@ export function toggleDeafen(): void {
 }
 
 export async function toggleCamera(): Promise<void> {
+  return serializeMedia(toggleCameraLocked);
+}
+
+async function toggleCameraLocked(): Promise<void> {
   if (local.get().cam) {
+    // Clear onended first so stopping the tracks does not re-enter here.
+    camStream?.getTracks().forEach((t) => {
+      t.onended = null;
+    });
     stopStream(camStream);
     camStream = null;
     local.update((l) => ({ ...l, cam: null }));
     rtc?.setCamera(null);
   } else {
+    let stream: MediaStream;
     try {
-      camStream = await acquireCamera(settings.get());
+      stream = await acquireCamera(settings.get());
     } catch (e) {
       notice(`Камера недоступна: ${errorText(e)}`);
       return;
     }
-    const track = camStream.getVideoTracks()[0];
+    camStream = stream;
+    const track = stream.getVideoTracks()[0];
     track.onended = () => {
       if (local.get().cam) void toggleCamera();
     };
-    local.update((l) => ({ ...l, cam: camStream }));
+    local.update((l) => ({ ...l, cam: stream }));
     rtc?.setCamera(track);
   }
   await broadcastState();
 }
 
-async function stopScreen(): Promise<void> {
+async function stopScreenLocked(): Promise<void> {
   if (!screenStream) return;
+  screenStream.getTracks().forEach((t) => {
+    t.onended = null;
+  });
   stopStream(screenStream);
   screenStream = null;
   local.update((l) => ({ ...l, screen: null }));
@@ -461,25 +564,35 @@ async function stopScreen(): Promise<void> {
   await broadcastState();
 }
 
+async function stopScreen(): Promise<void> {
+  return serializeMedia(stopScreenLocked);
+}
+
 export async function toggleScreen(): Promise<void> {
+  return serializeMedia(toggleScreenLocked);
+}
+
+async function toggleScreenLocked(): Promise<void> {
   if (local.get().screen) {
-    await stopScreen();
+    await stopScreenLocked();
     return;
   }
+  let stream: MediaStream;
   try {
-    screenStream = await acquireScreen();
+    stream = await acquireScreen();
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
       notice(`Не удалось начать демонстрацию экрана: ${errorText(e)}`);
     }
     return;
   }
-  const video = screenStream.getVideoTracks()[0];
-  const audio = screenStream.getAudioTracks()[0] ?? null;
+  screenStream = stream;
+  const video = stream.getVideoTracks()[0];
+  const audio = stream.getAudioTracks()[0] ?? null;
   video.onended = () => {
     void stopScreen();
   };
-  local.update((l) => ({ ...l, screen: screenStream }));
+  local.update((l) => ({ ...l, screen: stream }));
   rtc?.setScreen(video, audio);
   await broadcastState();
 }
@@ -510,6 +623,7 @@ async function sharePath(path: string): Promise<void> {
     fromName: ses.meName,
     direction: 'out',
     url: offer.url,
+    fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
     status: 'offered',
     received: 0,
     path,
@@ -542,11 +656,32 @@ export function download(id: string): void {
   transfers.update((all) =>
     all.map((x) => (x.id === id ? { ...x, status: 'downloading', received: 0, error: '' } : x))
   );
-  ipc.downloadFile(t.id, t.url, t.name).catch(() => undefined);
+  ipc.downloadFile(t.id, t.url, t.name, t.fingerprint).catch(() => undefined);
 }
 
 export function revealFile(path: string): void {
   void ipc.revealFile(path);
+}
+
+async function onDevicesChanged(): Promise<void> {
+  await refreshDevices();
+  if (session.get().status !== 'online') return;
+  notice('Изменился список устройств ввода/вывода');
+  const micTrack = micStream?.getAudioTracks()[0];
+  if (micTrack && micTrack.readyState === 'ended') {
+    micStream = null;
+    await restartMic();
+    return;
+  }
+  const camTrack = camStream?.getVideoTracks()[0];
+  if (camTrack && camTrack.readyState === 'ended' && local.get().cam) {
+    camTrack.onended = null;
+    stopStream(camStream);
+    camStream = null;
+    local.update((l) => ({ ...l, cam: null }));
+    rtc?.setCamera(null);
+    await broadcastState();
+  }
 }
 
 export async function refreshDevices(): Promise<void> {
@@ -558,11 +693,27 @@ export async function refreshDevices(): Promise<void> {
 }
 
 async function restartMic(): Promise<void> {
+  return serializeMedia(restartMicLocked);
+}
+
+async function restartMicLocked(): Promise<void> {
   if (session.get().status !== 'online') return;
   stopStream(micStream);
   await startMic();
   rtc?.setMic(micStream?.getAudioTracks()[0] ?? null);
   await refreshDevices();
+}
+
+export async function revokeShare(id: string): Promise<void> {
+  try {
+    await ipc.revokeFile(id);
+  } catch (e) {
+    notice(`Не удалось закрыть доступ к файлу: ${errorText(e)}`);
+    return;
+  }
+  transfers.update((all) =>
+    all.map((t) => (t.id === id && t.direction === 'out' ? { ...t, status: 'revoked' as const } : t))
+  );
 }
 
 export async function updateSettings(patch: Partial<Settings>): Promise<void> {

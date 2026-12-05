@@ -55,7 +55,8 @@ export interface Transfer {
   fromName: string;
   direction: 'in' | 'out';
   url: string;
-  status: 'offered' | 'downloading' | 'done' | 'error';
+  fingerprint: string;
+  status: 'offered' | 'downloading' | 'done' | 'error' | 'revoked';
   received: number;
   path: string;
   error: string;

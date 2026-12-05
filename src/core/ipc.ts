@@ -18,23 +18,38 @@ export interface FileFailed {
   message: string;
 }
 
+interface NetMsgPayload {
+  generation: number;
+  text: string;
+}
+
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   hostStart: (port: number, password: string | null) =>
     invoke<number>('host_start', { port, password }),
   hostStop: () => invoke<void>('host_stop'),
-  connect: (addr: string, name: string, password: string | null) =>
-    invoke<void>('connect', { addr, name, password }),
+  connect: (addr: string, name: string, password: string | null, generation: number) =>
+    invoke<void>('connect', { addr, name, password, generation }),
   disconnect: () => invoke<void>('disconnect'),
   send: (msg: Message) => invoke<void>('send', { msg: JSON.stringify({ v: 1, ...msg }) }),
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),
-  downloadFile: (id: string, url: string, name: string) =>
-    invoke<string>('download_file', { id, url, name }),
+  revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
+  downloadFile: (id: string, url: string, name: string, fingerprint: string) =>
+    invoke<string>('download_file', { id, url, name, fingerprint }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
 
-  onMessage: (cb: (env: Envelope) => void): Promise<UnlistenFn> =>
-    listen<string>('net-msg', (e) => cb(JSON.parse(e.payload) as Envelope)),
-  onClosed: (cb: () => void): Promise<UnlistenFn> => listen('net-closed', () => cb()),
+  // Messages and close events carry the session generation that produced
+  // them, so events from a previous session can be ignored safely.
+  onMessage: (cb: (env: Envelope, generation: number) => void): Promise<UnlistenFn> =>
+    listen<NetMsgPayload>('net-msg', (e) => {
+      try {
+        cb(JSON.parse(e.payload.text) as Envelope, e.payload.generation);
+      } catch {
+        return;
+      }
+    }),
+  onClosed: (cb: (generation: number) => void): Promise<UnlistenFn> =>
+    listen<number>('net-closed', (e) => cb(e.payload)),
   onFileProgress: (cb: (p: FileProgress) => void): Promise<UnlistenFn> =>
     listen<FileProgress>('file-progress', (e) => cb(e.payload)),
   onFileDone: (cb: (p: FileDone) => void): Promise<UnlistenFn> =>

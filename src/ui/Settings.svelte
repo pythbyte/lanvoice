@@ -119,10 +119,11 @@
     background: rgba(0, 0, 0, 0.5);
     display: grid;
     place-items: center;
+    padding: 16px;
     z-index: 10;
   }
   .modal {
-    width: 440px;
+    width: min(440px, 100%);
     max-height: 90vh;
     overflow-y: auto;
     padding: 20px 24px;

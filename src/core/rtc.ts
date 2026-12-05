@@ -39,6 +39,8 @@ class PeerLink {
   private polite: boolean;
   private remoteReady = false;
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  private iceRestartCount = 0;
+  private lastIceRestartAt = 0;
 
   constructor(
     private manager: RtcManager,
@@ -86,11 +88,14 @@ class PeerLink {
     this.pc.onconnectionstatechange = () => {
       const state = this.pc.connectionState;
       this.events.state(this.id, state);
-      if (state === 'connected' && !this.tuned) {
-        this.tuned = true;
-        void this.tune();
+      if (state === 'connected') {
+        this.iceRestartCount = 0;
+        if (!this.tuned) {
+          this.tuned = true;
+          void this.tune();
+        }
       }
-      if (state === 'failed') this.pc.restartIce();
+      if (state === 'failed') this.restartIce();
     };
 
     this.applyAll();
@@ -135,27 +140,54 @@ class PeerLink {
     if (this.screenV) await cap(this.screenV.sender, SCREEN_BITRATE);
   }
 
+  private replace(sender: RTCRtpSender, track: MediaStreamTrack | null, label: string): void {
+    try {
+      void sender.replaceTrack(track).catch((e) => {
+        console.error(`replaceTrack ${label} failed`, e);
+      });
+    } catch (e) {
+      console.error(`replaceTrack ${label} failed`, e);
+    }
+  }
+
+  // Restart ICE at most a few times in a row; an unguarded restart on every
+  // 'failed' event can loop forever when the peer is simply gone.
+  private restartIce(): void {
+    const now = Date.now();
+    if (this.iceRestartCount >= 3 || now - this.lastIceRestartAt < 5000) {
+      console.warn(`ICE restart limit reached for peer ${this.id}`);
+      return;
+    }
+    this.iceRestartCount += 1;
+    this.lastIceRestartAt = now;
+    try {
+      this.pc.restartIce();
+    } catch (e) {
+      console.error('ICE restart failed', e);
+    }
+  }
+
   applyAll(): void {
-    if (this.mic) void this.mic.sender.replaceTrack(this.manager.micTrack);
-    if (this.cam) void this.cam.sender.replaceTrack(this.manager.camTrack);
+    if (this.mic) this.replace(this.mic.sender, this.manager.micTrack, 'mic');
+    if (this.cam) this.replace(this.cam.sender, this.manager.camTrack, 'cam');
     this.applyScreen();
   }
 
   applyMic(): void {
-    if (this.mic) void this.mic.sender.replaceTrack(this.manager.micTrack);
+    if (this.mic) this.replace(this.mic.sender, this.manager.micTrack, 'mic');
   }
 
   applyCam(): void {
-    if (this.cam) void this.cam.sender.replaceTrack(this.manager.camTrack);
+    if (this.cam) this.replace(this.cam.sender, this.manager.camTrack, 'cam');
   }
 
   applyScreen(): void {
     const watching = this.manager.isViewer(this.id);
     if (this.screenV) {
-      void this.screenV.sender.replaceTrack(watching ? this.manager.screenVideo : null);
+      this.replace(this.screenV.sender, watching ? this.manager.screenVideo : null, 'screenV');
     }
     if (this.screenA) {
-      void this.screenA.sender.replaceTrack(watching ? this.manager.screenAudio : null);
+      this.replace(this.screenA.sender, watching ? this.manager.screenAudio : null, 'screenA');
     }
   }
 
@@ -187,8 +219,13 @@ class PeerLink {
           await this.pc.setLocalDescription({ type: 'rollback' });
         }
         this.settingRemoteAnswer = description.type === 'answer';
-        await this.pc.setRemoteDescription(description);
-        this.settingRemoteAnswer = false;
+        try {
+          await this.pc.setRemoteDescription(description);
+        } finally {
+          // Must reset even when setRemoteDescription rejects, otherwise
+          // every later negotiation is treated as an in-flight answer.
+          this.settingRemoteAnswer = false;
+        }
         this.remoteReady = true;
         await this.flushCandidates();
         if (description.type === 'offer') {

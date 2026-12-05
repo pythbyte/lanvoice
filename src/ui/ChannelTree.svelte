@@ -158,7 +158,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     font-weight: 600;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .list {
     flex: 1;
