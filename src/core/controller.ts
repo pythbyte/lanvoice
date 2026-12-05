@@ -14,6 +14,7 @@ import {
   stopStream
 } from './media';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
+import { playSound, unlockSounds } from './sounds';
 import {
   CAMERA_BITRATE,
   RtcManager,
@@ -352,11 +353,13 @@ function sync(): void {
 }
 
 function notifyStreamStarted(name: string): void {
+  playSound('streamStart');
   if (windowIsActive()) return;
   void showDesktopNotification(`${name} показывает экран`, 'Началась трансляция экрана');
 }
 
 function notifyCameraStarted(name: string): void {
+  playSound('cameraStart');
   if (windowIsActive()) return;
   void showDesktopNotification(`${name} включил камеру`, 'Веб-камера включена');
 }
@@ -564,6 +567,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     reconnectAttempt: 0,
     reconnectDelayMs: 0
   }));
+  playSound('connect');
   // Wake the reconnect loop: this attempt succeeded. The snapshot is
   // consumed into the locals above, so clear it right away.
   settleAttempt(true);
@@ -648,7 +652,8 @@ function onPeerJoined(info: PeerInfo): void {
   if (info.channel === session.get().channel) {
     notice(`${info.name} подключился`);
     if (info.state.screen) notifyStreamStarted(info.name);
-    if (info.state.camera) notifyCameraStarted(info.name);
+    else if (info.state.camera) notifyCameraStarted(info.name);
+    else playSound('join');
   }
   sync();
 }
@@ -688,9 +693,11 @@ function onPeerUpdated(info: PeerInfo): void {
   // again, so clearing them here would break a repeated screen share.
   if (prev?.state.screen && !info.state.screen) {
     patchPeer(info.id, { watching: false });
+    if (info.channel === ses.channel) playSound('streamStop');
   }
   if (prev?.state.camera && !info.state.camera) {
     patchPeer(info.id, { camWatching: false });
+    if (info.channel === ses.channel) playSound('cameraStop');
   }
   if (!prev?.state.screen && info.state.screen && info.channel === ses.channel) {
     notifyStreamStarted(info.name);
@@ -712,11 +719,15 @@ function onPeerLeft(id: string): void {
     const { [id]: _removed, ...rest } = all;
     return rest;
   });
-  if (prev && prev.channel === session.get().channel) notice(`${prev.name} отключился`);
+  if (prev && prev.channel === session.get().channel) {
+    notice(`${prev.name} отключился`);
+    playSound('leave');
+  }
 }
 
 function onChat(p: Payload<'chat'>): void {
   if (p.from !== session.get().meId) {
+    playSound('message');
     activityAlert(p.name || 'Сообщение', p.text);
   }
   chat.update((items) => [
@@ -739,7 +750,10 @@ function onChat(p: Payload<'chat'>): void {
 function onDirect(p: Payload<'direct'>): void {
   const ses = session.get();
   const mine = p.from === ses.meId;
-  if (!mine) activityAlert(`${p.name} · личное сообщение`, p.text);
+  if (!mine) {
+    playSound('direct');
+    activityAlert(`${p.name} · личное сообщение`, p.text);
+  }
   const other = peers.get()[mine ? p.to : p.from];
   chat.update((items) => [
     ...items,
@@ -831,6 +845,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     download(transfer.id);
   }
   if (offer.from !== session.get().meId) {
+    playSound('file');
     activityAlert(
       'Новый файл',
       p.to
@@ -940,6 +955,7 @@ async function teardown(
   activeGeneration = ++sessionGeneration;
   const before = session.get();
   if (before.status === 'idle') return;
+  playSound('disconnect');
   session.set({ ...initialSession, error });
   unread.set(0);
   haltDownloads('cancel');
@@ -1066,6 +1082,7 @@ async function beginReconnect(generation: number): Promise<void> {
   );
   // Invalidate the dead generation before any await.
   activeGeneration = ++sessionGeneration;
+  playSound('disconnect');
   session.update((s) => ({
     ...s,
     status: 'reconnecting',
@@ -1278,6 +1295,7 @@ export async function connect(o: {
   // connection attempt while we await below.
   session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
   const eng = ensureEngine();
+  unlockSounds();
   try {
     await eng.resume();
     if (generation !== activeGeneration) return;
@@ -1335,6 +1353,7 @@ async function toggleCameraLocked(): Promise<void> {
     camStream = null;
     local.update((l) => ({ ...l, cam: null }));
     rtc?.setCamera(null);
+    playSound('cameraStop');
   } else {
     try {
       camStream = await acquireCamera(settings.get());
@@ -1348,6 +1367,7 @@ async function toggleCameraLocked(): Promise<void> {
     };
     local.update((l) => ({ ...l, cam: camStream }));
     rtc?.setCamera(track);
+    playSound('cameraStart');
   }
   await broadcastState();
 }
@@ -1361,6 +1381,7 @@ async function stopScreenLocked(): Promise<void> {
   screenStream = null;
   local.update((l) => ({ ...l, screen: null }));
   rtc?.setScreen(null, null);
+  playSound('streamStop');
   await broadcastState();
 }
 
@@ -1400,6 +1421,7 @@ async function toggleScreenLocked(): Promise<void> {
   rtc?.setScreenQuality(quality.bitrate, quality.fps);
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, audio);
+  playSound('streamStart');
   await broadcastState();
 }
 

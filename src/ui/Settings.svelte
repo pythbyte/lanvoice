@@ -16,6 +16,7 @@
     type QualityPreset,
     type Settings
   } from '../core/settings';
+  import { playSound } from '../core/sounds';
   import { capturing, devices, local, localStats, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
   import Avatar from './Avatar.svelte';
@@ -363,6 +364,28 @@
           <input type="checkbox" checked={$settings.autoGain} onchange={(e) => updateSettings({ autoGain: e.currentTarget.checked })} />
           Автоусиление
         </label>
+
+        <label class="check">
+          <input type="checkbox" checked={$settings.soundsEnabled} onchange={(e) => updateSettings({ soundsEnabled: e.currentTarget.checked })} />
+          Звуки событий (подключение, сообщения, трансляции)
+        </label>
+        <label>
+          <span class="dim">Громкость звуков: {Math.round($settings.soundVolume * 100)}%</span>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            disabled={!$settings.soundsEnabled}
+            value={$settings.soundVolume}
+            oninput={(e) => updateSettings({ soundVolume: Number(e.currentTarget.value) })}
+          />
+        </label>
+        <div>
+          <button class="btn small" disabled={!$settings.soundsEnabled} onclick={() => playSound('message')}>
+            Проверить звук
+          </button>
+        </div>
       {:else if tab === 'keys'}
         <div class="dim small-text">
           Работают глобально, даже когда окно не в фокусе. Для мыши доступны средняя кнопка и боковые кнопки «назад» и «вперёд». Нажмите «Назначить» и затем нужную клавишу или кнопку мыши.

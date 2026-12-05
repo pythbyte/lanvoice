@@ -36,6 +36,9 @@ export interface Settings {
   screenAudio: boolean;
   /** Name given to a room this client hosts (shown to scanners). */
   serverName: string;
+  soundsEnabled: boolean;
+  /** 0..1 UI sound volume. */
+  soundVolume: number;
 }
 
 export interface ScreenQuality {
@@ -82,7 +85,9 @@ const defaults: Settings = {
   screenBitrate: 6000,
   screenHint: 'motion',
   screenAudio: true,
-  serverName: ''
+  serverName: '',
+  soundsEnabled: true,
+  soundVolume: 0.6
 };
 
 const KEY = 'lanvoice.settings';
@@ -134,7 +139,9 @@ function load(): Settings {
       screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
       screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint,
       screenAudio: bool('screenAudio'),
-      serverName: str('serverName').trim().slice(0, 48)
+      serverName: str('serverName').trim().slice(0, 48),
+      soundsEnabled: bool('soundsEnabled'),
+      soundVolume: num('soundVolume', 0, 1)
     };
     return merged;
   } catch {
