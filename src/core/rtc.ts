@@ -28,15 +28,17 @@ async function cap(sender: RTCRtpSender, bitrate: number): Promise<void> {
 
 class PeerLink {
   readonly pc: RTCPeerConnection;
-  private mic: RTCRtpTransceiver;
-  private cam: RTCRtpTransceiver;
-  private screenV: RTCRtpTransceiver;
-  private screenA: RTCRtpTransceiver;
+  private mic: RTCRtpTransceiver | null = null;
+  private cam: RTCRtpTransceiver | null = null;
+  private screenV: RTCRtpTransceiver | null = null;
+  private screenA: RTCRtpTransceiver | null = null;
   private makingOffer = false;
   private ignoreOffer = false;
   private settingRemoteAnswer = false;
   private tuned = false;
   private polite: boolean;
+  private remoteReady = false;
+  private pendingCandidates: RTCIceCandidateInit[] = [];
 
   constructor(
     private manager: RtcManager,
@@ -45,11 +47,20 @@ class PeerLink {
   ) {
     this.polite = manager.selfId > id;
     this.pc = new RTCPeerConnection({ iceServers: [] });
-    const init = { direction: 'sendrecv' as const };
-    this.mic = this.pc.addTransceiver('audio', init);
-    this.cam = this.pc.addTransceiver('video', init);
-    this.screenV = this.pc.addTransceiver('video', init);
-    this.screenA = this.pc.addTransceiver('audio', init);
+
+    // Transceivers are created by one side only. If both peers add their own
+    // transceivers and offer at the same time, the answerer cannot associate
+    // them with the incoming m-lines: the browser creates a second set of
+    // transceivers and ontrack fires on ones roleOf() does not know, so all
+    // audio/video tracks are silently dropped. The impolite peer (smaller id)
+    // makes the initial offer; the other peer adopts its transceivers.
+    if (manager.selfId < id) {
+      const init = { direction: 'sendrecv' as const };
+      this.mic = this.pc.addTransceiver('audio', init);
+      this.cam = this.pc.addTransceiver('video', init);
+      this.screenV = this.pc.addTransceiver('video', init);
+      this.screenA = this.pc.addTransceiver('audio', init);
+    }
 
     this.pc.onnegotiationneeded = async () => {
       try {
@@ -89,7 +100,28 @@ class PeerLink {
     if (t === this.mic) return 'mic';
     if (t === this.cam) return 'cam';
     if (t === this.screenV || t === this.screenA) return 'screen';
+    // The answering peer adopts the incoming transceivers only after
+    // setRemoteDescription(). If ontrack fires first, use the fixed m-line
+    // order established by the offerer: audio, video, video, audio.
+    const index = this.pc.getTransceivers().indexOf(t);
+    if (index === 0) return 'mic';
+    if (index === 1) return 'cam';
+    if (index === 2 || index === 3) return 'screen';
     return null;
+  }
+
+  // Take over the transceivers created by the remote offer. Their order is
+  // fixed by PeerLink on the offering side.
+  private adoptTransceivers(): void {
+    if (this.mic || this.cam || this.screenV || this.screenA) return;
+    const txs = this.pc.getTransceivers();
+    if (txs[0]?.receiver.track.kind === 'audio') this.mic = txs[0];
+    if (txs[1]?.receiver.track.kind === 'video') this.cam = txs[1];
+    if (txs[2]?.receiver.track.kind === 'video') this.screenV = txs[2];
+    if (txs[3]?.receiver.track.kind === 'audio') this.screenA = txs[3];
+    for (const t of [this.mic, this.cam, this.screenV, this.screenA]) {
+      if (t) t.direction = 'sendrecv';
+    }
   }
 
   private emitDescription(): void {
@@ -98,29 +130,45 @@ class PeerLink {
   }
 
   private async tune(): Promise<void> {
-    await cap(this.mic.sender, AUDIO_BITRATE);
-    await cap(this.cam.sender, CAM_BITRATE);
-    await cap(this.screenV.sender, SCREEN_BITRATE);
+    if (this.mic) await cap(this.mic.sender, AUDIO_BITRATE);
+    if (this.cam) await cap(this.cam.sender, CAM_BITRATE);
+    if (this.screenV) await cap(this.screenV.sender, SCREEN_BITRATE);
   }
 
   applyAll(): void {
-    void this.mic.sender.replaceTrack(this.manager.micTrack);
-    void this.cam.sender.replaceTrack(this.manager.camTrack);
+    if (this.mic) void this.mic.sender.replaceTrack(this.manager.micTrack);
+    if (this.cam) void this.cam.sender.replaceTrack(this.manager.camTrack);
     this.applyScreen();
   }
 
   applyMic(): void {
-    void this.mic.sender.replaceTrack(this.manager.micTrack);
+    if (this.mic) void this.mic.sender.replaceTrack(this.manager.micTrack);
   }
 
   applyCam(): void {
-    void this.cam.sender.replaceTrack(this.manager.camTrack);
+    if (this.cam) void this.cam.sender.replaceTrack(this.manager.camTrack);
   }
 
   applyScreen(): void {
     const watching = this.manager.isViewer(this.id);
-    void this.screenV.sender.replaceTrack(watching ? this.manager.screenVideo : null);
-    void this.screenA.sender.replaceTrack(watching ? this.manager.screenAudio : null);
+    if (this.screenV) {
+      void this.screenV.sender.replaceTrack(watching ? this.manager.screenVideo : null);
+    }
+    if (this.screenA) {
+      void this.screenA.sender.replaceTrack(watching ? this.manager.screenAudio : null);
+    }
+  }
+
+  private async flushCandidates(): Promise<void> {
+    const pending = this.pendingCandidates;
+    this.pendingCandidates = [];
+    for (const candidate of pending) {
+      try {
+        await this.pc.addIceCandidate(candidate);
+      } catch {
+        continue;
+      }
+    }
   }
 
   async handle(data: SignalData): Promise<void> {
@@ -133,14 +181,30 @@ class PeerLink {
         const collision = description.type === 'offer' && !ready;
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
+        // Be explicit on the polite side: not every browser performs an
+        // implicit rollback when an offer arrives during have-local-offer.
+        if (collision && this.polite && this.pc.signalingState === 'have-local-offer') {
+          await this.pc.setLocalDescription({ type: 'rollback' });
+        }
         this.settingRemoteAnswer = description.type === 'answer';
         await this.pc.setRemoteDescription(description);
         this.settingRemoteAnswer = false;
+        this.remoteReady = true;
+        await this.flushCandidates();
         if (description.type === 'offer') {
+          this.adoptTransceivers();
+          this.applyAll();
           await this.pc.setLocalDescription();
           this.emitDescription();
         }
       } else if (data.candidate) {
+        if (this.ignoreOffer) return;
+        // Candidates may arrive before the offer/answer due to racing signal
+        // messages; dropping them can leave the connection without a route.
+        if (!this.remoteReady) {
+          this.pendingCandidates.push(data.candidate);
+          return;
+        }
         try {
           await this.pc.addIceCandidate(data.candidate);
         } catch (e) {

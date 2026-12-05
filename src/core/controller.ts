@@ -241,9 +241,11 @@ function onPeerUpdated(info: PeerInfo): void {
   }
   const prev = peers.get()[info.id];
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
+  // Keep the received stream and the screen-audio attachment: tracks coming
+  // from WebRTC are reused across replaceTrack() and never emit ontrack()
+  // again, so clearing them here would break a repeated screen share.
   if (prev?.state.screen && !info.state.screen) {
-    engine?.detach(`${info.id}:screen`);
-    patchPeer(info.id, { watching: false, screen: null });
+    patchPeer(info.id, { watching: false });
   }
   sync();
 }
@@ -299,9 +301,14 @@ async function handle(env: Envelope): Promise<void> {
     case 'channel_list':
       channels.set(env.payload.channels);
       return;
-    case 'signal':
-      await rtc?.signal(env.payload.from, env.payload.data as SignalData);
+    case 'signal': {
+      const data = env.payload.data as SignalData;
+      // The offer can arrive before the peer list has been processed. Create
+      // the link on demand so an early offer is not dropped.
+      if (data.description) rtc?.ensure(env.payload.from);
+      await rtc?.signal(env.payload.from, data);
       return;
+    }
     case 'watch':
       rtc?.setViewer(env.payload.from, env.payload.watch);
       return;
