@@ -49,6 +49,8 @@ fn main() {
             files::share_file,
             files::revoke_file,
             files::download_file,
+            files::pause_download,
+            files::cancel_download,
             files::reveal_file,
             tray::set_tray_state
         ])

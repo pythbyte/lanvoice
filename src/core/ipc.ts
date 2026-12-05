@@ -18,6 +18,11 @@ export interface FileFailed {
   message: string;
 }
 
+export interface DownloadOutcome {
+  status: 'done' | 'paused' | 'cancelled';
+  path: string;
+}
+
 interface NetMsgPayload {
   generation: number;
   text: string;
@@ -41,8 +46,10 @@ export const ipc = {
   send: (msg: Message) => invoke<void>('send', { msg: JSON.stringify({ v: 1, ...msg }) }),
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
-  downloadFile: (id: string, url: string, name: string, fingerprint: string) =>
-    invoke<string>('download_file', { id, url, name, fingerprint }),
+  downloadFile: (id: string, url: string, name: string, fingerprint: string, hash: string) =>
+    invoke<DownloadOutcome>('download_file', { id, url, name, fingerprint, hash }),
+  pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
+  cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),

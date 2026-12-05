@@ -73,7 +73,18 @@ export interface Transfer {
   direction: 'in' | 'out';
   url: string;
   fingerprint: string;
-  status: 'offered' | 'downloading' | 'done' | 'error' | 'revoked';
+  /** SHA-256 hex of the contents ('' for offers from older builds). */
+  hash: string;
+  status:
+    | 'offered'
+    | 'queued'
+    | 'downloading'
+    | 'paused'
+    | 'done'
+    | 'error'
+    | 'revoked'
+    | 'cancelled'
+    | 'declined';
   received: number;
   path: string;
   error: string;

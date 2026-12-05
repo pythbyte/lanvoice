@@ -714,6 +714,25 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 }
             }
         }
+        Message::FileOfferDeclined { id: offer_id, to, .. } => {
+            // Offers can be direct (cross-channel), so unlike Signal/Watch
+            // this is not restricted to the sender's channel — but it must
+            // look like a token we issue, and never loop back to ourselves.
+            let valid_id = offer_id.len() == 32
+                && offer_id
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+            if valid_id && to != id && hub.peers.contains_key(&to) {
+                hub.send_to(
+                    &to,
+                    &Message::FileOfferDeclined {
+                        id: offer_id,
+                        to: to.clone(),
+                        from: id.into(),
+                    },
+                );
+            }
+        }
         _ => {}
     }
 }

@@ -25,6 +25,8 @@ tokio-tungstenite = "0.24"
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
 local-ip-address = "0.6"
 rustls.workspace = true
+sha2.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

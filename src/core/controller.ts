@@ -590,7 +590,12 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   const from = peers.get()[offer.from];
   const fromName = from?.name ?? '?';
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
-  if (!isPlausibleOfferUrl(offer.url) || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+  const hash = normalizeFingerprint(offer.hash ?? '');
+  if (
+    !isPlausibleOfferUrl(offer.url) ||
+    !/^[0-9a-f]{64}$/.test(fingerprint) ||
+    (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
+  ) {
     notice(`Некорректное предложение файла от ${fromName}`);
     return;
   }
@@ -605,6 +610,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     direction: 'in',
     url: offer.url,
     fingerprint,
+    hash,
     status: 'offered',
     received: 0,
     path: '',
@@ -625,6 +631,16 @@ function onFileOffer(p: Payload<'file_offer'>): void {
       ? `${transfer.fromName} отправляет вам файл «${offer.name}»`
       : `${transfer.fromName} предлагает файл «${offer.name}»`
   );
+}
+
+function onFileOfferDeclined(p: Payload<'file_offer_declined'>): void {
+  const t = transfers.get().find((x) => x.id === p.id && x.direction === 'out');
+  if (!t) return;
+  transfers.update((all) =>
+    all.map((x) => (x.id === p.id ? { ...x, status: 'declined' as const } : x))
+  );
+  const name = peers.get()[p.from]?.name ?? '?';
+  notice(`${name} отклонил файл «${t.name}»`);
 }
 
 async function handle(env: Envelope): Promise<void> {
@@ -659,6 +675,8 @@ async function handle(env: Envelope): Promise<void> {
       return onDirect(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
+    case 'file_offer_declined':
+      return onFileOfferDeclined(env.payload);
     default:
       return;
   }
@@ -701,6 +719,7 @@ async function teardown(
   if (before.status === 'idle') return;
   session.set({ ...initialSession, error });
   unread.set(0);
+  haltDownloads('cancel');
   await stopRoomMedia();
   local.set({ ...initialLocal });
   peers.set({});
@@ -831,11 +850,15 @@ async function beginReconnect(generation: number): Promise<void> {
     reconnectAttempt: 1,
     reconnectDelayMs: RECONNECT_DELAYS_MS[0]
   }));
-  // Outgoing shares die with the socket (Rust clears file tokens on the
-  // next connect); an interrupted download will not resume by itself.
+  // Running downloads pause (their `.part` survives for resume after the
+  // session is back); outgoing shares die with the socket (Rust clears
+  // file tokens on the next connect).
+  haltDownloads('pause');
   transfers.update((all) =>
     all.map((t) => {
-      if (t.status === 'downloading') return { ...t, status: 'error' as const, error: 'Соединение потеряно' };
+      if (t.status === 'queued') {
+        return { ...t, status: t.received > 0 ? ('paused' as const) : ('offered' as const) };
+      }
       if (t.direction === 'out' && t.status === 'offered') return { ...t, status: 'revoked' as const };
       return t;
     })
@@ -1200,6 +1223,7 @@ async function sharePath(path: string, to: string | null): Promise<void> {
     direction: 'out',
     url: offer.url,
     fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
+    hash: normalizeFingerprint(offer.hash ?? ''),
     status: 'offered',
     received: 0,
     path,
@@ -1230,19 +1254,143 @@ export async function pickFiles(): Promise<void> {
   await pickFilesFor(null);
 }
 
+/** At most this many downloads fetch at once; the rest wait in queue. */
+const MAX_PARALLEL_DOWNLOADS = 3;
+const activeDownloads = new Set<string>();
+const downloadQueue: string[] = [];
+
+function patchTransfer(id: string, patch: Partial<Transfer>): void {
+  transfers.update((all) => all.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+}
+
+function dequeue(id: string): void {
+  const i = downloadQueue.indexOf(id);
+  if (i >= 0) downloadQueue.splice(i, 1);
+}
+
+/** Pause (keep `.part`) or cancel (discard it) every running download and
+ * drop the queue — used on leave (cancel) and on a reconnect drop (pause,
+ * so the transfers can resume after the session is restored). */
+function haltDownloads(mode: 'pause' | 'cancel'): void {
+  for (const id of activeDownloads) {
+    void (mode === 'pause' ? ipc.pauseDownload(id) : ipc.cancelDownload(id)).catch(
+      () => undefined
+    );
+  }
+  downloadQueue.length = 0;
+}
+
+function pumpDownloadQueue(): void {
+  while (activeDownloads.size < MAX_PARALLEL_DOWNLOADS && downloadQueue.length > 0) {
+    const id = downloadQueue.shift()!;
+    const t = transfers.get().find((x) => x.id === id);
+    if (!t || t.direction !== 'in' || t.status !== 'queued') continue;
+    startDownload(t);
+  }
+}
+
+function startDownload(t: Transfer): void {
+  activeDownloads.add(t.id);
+  patchTransfer(t.id, { status: 'downloading', error: '' });
+  ipc
+    .downloadFile(t.id, t.url, t.name, t.fingerprint, t.hash)
+    .then((outcome) => {
+      if (outcome.status === 'done') {
+        patchTransfer(t.id, { status: 'done', path: outcome.path, received: t.size });
+      } else if (outcome.status === 'paused') {
+        patchTransfer(t.id, { status: 'paused' });
+      } else {
+        patchTransfer(t.id, { status: 'cancelled', received: 0 });
+      }
+    })
+    .catch((e) => {
+      // The file-error event usually beat us to this; only patch if the
+      // transfer is still (unexpectedly) marked downloading.
+      const cur = transfers.get().find((x) => x.id === t.id);
+      if (cur?.status === 'downloading') {
+        patchTransfer(t.id, { status: 'error', error: String(e) });
+      }
+    })
+    .finally(() => {
+      activeDownloads.delete(t.id);
+      pumpDownloadQueue();
+    });
+}
+
+/** Start (or resume) a download, respecting the parallel-download limit:
+ * beyond it the transfer waits as `queued` and starts automatically. */
 export function download(id: string): void {
   const t = transfers.get().find((x) => x.id === id);
-  if (!t || t.direction !== 'in' || t.status === 'downloading') return;
-  transfers.update((all) =>
-    all.map((x) => (x.id === id ? { ...x, status: 'downloading', received: 0, error: '' } : x))
-  );
-  ipc.downloadFile(t.id, t.url, t.name, t.fingerprint).catch((e) => {
-    transfers.update((all) =>
-      all.map((x) =>
-        x.id === id ? { ...x, status: 'error' as const, error: String(e) } : x
-      )
-    );
+  if (!t || t.direction !== 'in') return;
+  if (t.status === 'downloading' || t.status === 'queued') return;
+  patchTransfer(id, { status: 'queued', error: '' });
+  if (!downloadQueue.includes(id)) downloadQueue.push(id);
+  pumpDownloadQueue();
+}
+
+export async function pauseDownload(id: string): Promise<void> {
+  const t = transfers.get().find((x) => x.id === id);
+  if (!t) return;
+  if (t.status === 'queued') {
+    dequeue(id);
+    patchTransfer(id, { status: 'paused' });
+    return;
+  }
+  if (t.status !== 'downloading') return;
+  // The Rust loop stops between chunks, keeps the `.part`, and resolves
+  // with `paused`, which is what flips the status (and frees the slot).
+  await ipc.pauseDownload(id).catch(() => undefined);
+}
+
+function sendDecline(t: Transfer): void {
+  void post({
+    type: 'file_offer_declined',
+    payload: { id: t.id, to: t.from, from: '' }
   });
+}
+
+/** Decline an offer we never accepted fetch for. The sharer is notified
+ * and sees the transfer as declined on their side. */
+export function rejectOffer(id: string): void {
+  const t = transfers.get().find((x) => x.id === id);
+  if (!t || t.direction !== 'in' || t.status === 'downloading') return;
+  dequeue(id);
+  patchTransfer(id, { status: 'declined', received: 0 });
+  // Rejecting after a failed attempt also discards the leftover `.part`.
+  void ipc.cancelDownload(id).catch(() => undefined);
+  sendDecline(t);
+}
+
+/** Cancel whatever stage an incoming transfer is in: a running fetch is
+ * aborted and its `.part` discarded by Rust; a paused/queued one is
+ * dropped locally (and its `.part` deleted); a never-started offer turns
+ * into a decline so the sharer is not left hanging. */
+export async function cancelDownload(id: string): Promise<void> {
+  const t = transfers.get().find((x) => x.id === id);
+  if (!t || t.direction !== 'in') return;
+  switch (t.status) {
+    case 'offered':
+      rejectOffer(id);
+      return;
+    case 'queued': {
+      dequeue(id);
+      patchTransfer(id, { status: 'cancelled', received: 0 });
+      void ipc.cancelDownload(id).catch(() => undefined);
+      if (t.received === 0) sendDecline(t);
+      return;
+    }
+    case 'paused':
+      patchTransfer(id, { status: 'cancelled', received: 0 });
+      void ipc.cancelDownload(id).catch(() => undefined);
+      return;
+    case 'downloading':
+      // The loop exits as `cancelled`, which patches the status and
+      // frees the queue slot.
+      await ipc.cancelDownload(id).catch(() => undefined);
+      return;
+    default:
+      return;
+  }
 }
 
 export function revealFile(path: string): void {

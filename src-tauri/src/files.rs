@@ -1,21 +1,35 @@
-use crate::state::{AppState, FileServerInfo, Files, SharedFile};
+use crate::state::{AppState, DownloadCtl, FileServerInfo, Files, SharedFile};
 use axum::{
+    body::Body,
     extract::{Path as UrlPath, Request, State as AxState},
-    http::StatusCode,
+    http::{
+        header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, RANGE},
+        StatusCode,
+    },
     response::{IntoResponse, Response},
     routing::get,
     Router,
 };
 use protocol::FileOffer;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     net::IpAddr,
     path::{Path, PathBuf},
+    sync::{
+        atomic::Ordering,
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom},
+    net::TcpListener,
+    time::timeout,
+};
+use tokio_util::io::ReaderStream;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -49,6 +63,119 @@ struct Failed {
     message: String,
 }
 
+/// Outcome of a `download_file` call, as opposed to an `Err(String)`
+/// transport failure. `paused` keeps the `.part` file for resume;
+/// `cancelled` has already discarded it.
+#[derive(Serialize, Clone)]
+pub struct DownloadOutcome {
+    pub status: String,
+    pub path: String,
+}
+
+/// Stream a file's SHA-256 (lowercase hex) without loading it into memory.
+async fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Offer/download ids are the 32-char lowercase hex tokens we issue. The
+/// id doubles as the `.part` filename, so anything else is refused before
+/// it can reach a path.
+fn is_token(s: &str) -> bool {
+    s.len() == 32
+        && s.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+/// Normalize a peer-supplied content hash: empty stays empty (offers from
+/// older builds), anything else must be 64 hex chars in a common format.
+fn normalize_hash(s: &str) -> Result<String, String> {
+    if s.trim().is_empty() {
+        return Ok(String::new());
+    }
+    crate::tls::normalize_fingerprint(s)
+        .ok_or_else(|| "Некорректный хэш файла".to_string())
+}
+
+/// Parse a single-range `Range` header against a file of `len` bytes.
+/// Returns the inclusive `(start, end)` byte pair.
+fn parse_range_header(range: &str, len: u64) -> Result<(u64, u64), ()> {
+    let spec = range.trim().strip_prefix("bytes=").ok_or(())?;
+    if spec.contains(',') || len == 0 {
+        return Err(());
+    }
+    let (first, last) = spec.split_once('-').ok_or(())?;
+    if first.is_empty() {
+        // Suffix range: the last N bytes.
+        let n: u64 = last.trim().parse().map_err(|_| ())?;
+        if n == 0 {
+            return Err(());
+        }
+        return Ok((len.saturating_sub(n), len - 1));
+    }
+    let start: u64 = first.trim().parse().map_err(|_| ())?;
+    if start >= len {
+        return Err(());
+    }
+    let end = if last.trim().is_empty() {
+        len - 1
+    } else {
+        let end: u64 = last.trim().parse().map_err(|_| ())?;
+        if end < start {
+            return Err(());
+        }
+        end.min(len - 1)
+    };
+    Ok((start, end))
+}
+
+async fn serve_range(path: &Path, range: &str) -> Response {
+    let len = match tokio::fs::metadata(path).await {
+        Ok(meta) => meta.len(),
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let (start, end) = match parse_range_header(range, len) {
+        Ok(pair) => pair,
+        Err(()) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+    };
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(f) => f,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    if file.seek(SeekFrom::Start(start)).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let stream = ReaderStream::new(file.take(end - start + 1));
+    Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .header(CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
+        .header(CONTENT_LENGTH, end - start + 1)
+        .header(ACCEPT_RANGES, "bytes")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 fn prune_expired(files: &mut HashMap<String, SharedFile>, now: Instant) {
     files.retain(|_, f| f.expires_at > now);
 }
@@ -70,7 +197,19 @@ async fn serve_file(
         }
     };
     match path {
-        Some(path) => ServeFile::new(path).oneshot(req).await.into_response(),
+        Some(path) => {
+            // Range requests (resume) are served by hand: tower's ServeFile
+            // ignores the Range header and would resend the whole file.
+            let range = req
+                .headers()
+                .get(RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            match range {
+                Some(range) => serve_range(&path, &range).await,
+                None => ServeFile::new(path).oneshot(req).await.into_response(),
+            }
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -124,6 +263,9 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
+    // Content hash goes into the offer so the downloader can verify the
+    // completed file (and catch a file changed after sharing).
+    let hash = sha256_file(Path::new(&path)).await?;
     let (port, fingerprint) = ensure_server(&state).await?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     {
@@ -159,6 +301,7 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
             format!("https://{ip}:{port}/f/{token}")
         },
         fingerprint,
+        hash,
     })
 }
 
@@ -302,13 +445,66 @@ fn validate_download_url(url: &str, fingerprint: &str) -> Result<ParsedDownload,
     })
 }
 
+fn download_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .download_dir()
+        .map_err(|e| e.to_string())?
+        .join("LanVoice"))
+}
+
+/// Deterministic `.part` path per download id, so a later attempt can
+/// resume where an interrupted one stopped. `id` must pass `is_token`.
+fn part_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!(".lanvoice-{id}.part"))
+}
+
+/// Verify a completed `.part` (size + content hash when the offer carried
+/// one) and rename it into place. A size mismatch keeps the part for
+/// resume; a hash mismatch deletes it — the bytes are not what was offered.
+async fn finish_download(
+    temp: &Path,
+    dir: &Path,
+    name: &str,
+    hash: &str,
+    received: u64,
+    total: u64,
+) -> Result<DownloadOutcome, String> {
+    if total > 0 && received != total {
+        return Err("Неполная загрузка: размер не совпал с объявленным".into());
+    }
+    if !hash.is_empty() {
+        let actual = sha256_file(temp).await?;
+        if actual != hash {
+            let _ = tokio::fs::remove_file(temp).await;
+            return Err("Хэш файла не совпал с указанным в предложении".into());
+        }
+    }
+    for _ in 0..16 {
+        let target = unique_path(dir, name);
+        match tokio::fs::rename(temp, &target).await {
+            Ok(()) => {
+                return Ok(DownloadOutcome {
+                    status: "done".into(),
+                    path: target.to_string_lossy().into_owned(),
+                })
+            }
+            Err(_) if target.exists() => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Не удалось сохранить файл".into())
+}
+
 async fn stream_to(
     app: &AppHandle,
     id: &str,
     parsed: &ParsedDownload,
     dir: &Path,
     name: &str,
-) -> Result<PathBuf, String> {
+    hash: &str,
+    ctl: &Arc<DownloadCtl>,
+) -> Result<DownloadOutcome, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -316,45 +512,81 @@ async fn stream_to(
         .use_preconfigured_tls((*crate::tls::client_config(&parsed.fingerprint)?).clone())
         .build()
         .map_err(|e| e.to_string())?;
-    let response = timeout(HEADER_TIMEOUT, client.get(parsed.url.clone()).send())
-        .await
-        .map_err(|_| "Таймаут подключения к пиру".to_string())?
-        .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("Сервер ответил {}", response.status()));
-    }
-    let total = response.content_length().unwrap_or(0);
-    if total > MAX_DOWNLOAD_BYTES {
-        return Err("Файл превышает допустимый размер".into());
-    }
 
-    // Download into a temporary file first; the destination is only replaced
-    // after the body is complete and verified.
-    let temp = dir.join(format!(".lanvoice-{}.part", uuid::Uuid::new_v4().simple()));
-    let received = match download_body(app, id, response, &temp, total).await {
-        Ok(received) => received,
-        Err(message) => {
-            let _ = tokio::fs::remove_file(&temp).await;
-            return Err(message);
-        }
-    };
-    if total > 0 && received != total {
+    // Download into a deterministic `.part` first; the destination is only
+    // replaced after the body is complete and verified. An existing part
+    // (paused / interrupted earlier) resumes via a Range request.
+    let temp = part_path(dir, id);
+    let mut offset = tokio::fs::metadata(&temp)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if offset > MAX_DOWNLOAD_BYTES {
         let _ = tokio::fs::remove_file(&temp).await;
-        return Err("Неполная загрузка: размер не совпал с объявленным".into());
+        offset = 0;
     }
-    for _ in 0..16 {
-        let target = unique_path(dir, name);
-        match tokio::fs::rename(&temp, &target).await {
-            Ok(()) => return Ok(target),
-            Err(_) if target.exists() => continue,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&temp).await;
-                return Err(e.to_string());
+    let mut use_range = offset > 0;
+    loop {
+        let mut request = client.get(parsed.url.clone());
+        if use_range {
+            request = request.header("range", format!("bytes={offset}-"));
+        }
+        let response = timeout(HEADER_TIMEOUT, request.send())
+            .await
+            .map_err(|_| "Таймаут подключения к пиру".to_string())?
+            .map_err(|e| e.to_string())?;
+
+        if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && use_range {
+            // The part already covers the whole file, or it is garbage.
+            // Only the content hash can tell the two apart.
+            if !hash.is_empty()
+                && sha256_file(&temp).await.ok().as_deref() == Some(hash)
+            {
+                return finish_download(&temp, dir, name, hash, offset, offset).await;
             }
+            let _ = tokio::fs::remove_file(&temp).await;
+            offset = 0;
+            use_range = false;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!("Сервер ответил {}", response.status()));
+        }
+        let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let base = if partial { offset } else { 0 };
+        let total = base + response.content_length().unwrap_or(0);
+        if total > MAX_DOWNLOAD_BYTES {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err("Файл превышает допустимый размер".into());
+        }
+
+        match download_body(app, id, response, &temp, base, total, partial, ctl).await {
+            Ok(BodyOutcome::Complete(received)) => {
+                return finish_download(&temp, dir, name, hash, received, total).await
+            }
+            Ok(BodyOutcome::Paused) => {
+                return Ok(DownloadOutcome {
+                    status: "paused".into(),
+                    path: String::new(),
+                })
+            }
+            Ok(BodyOutcome::Cancelled) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Ok(DownloadOutcome {
+                    status: "cancelled".into(),
+                    path: String::new(),
+                })
+            }
+            // Transport errors keep the `.part` so a retry resumes.
+            Err(message) => return Err(message),
         }
     }
-    let _ = tokio::fs::remove_file(&temp).await;
-    Err("Не удалось сохранить файл".into())
+}
+
+enum BodyOutcome {
+    Complete(u64),
+    Paused,
+    Cancelled,
 }
 
 async fn download_body(
@@ -362,14 +594,32 @@ async fn download_body(
     id: &str,
     mut response: reqwest::Response,
     temp: &Path,
+    base: u64,
     total: u64,
-) -> Result<u64, String> {
-    let mut file = tokio::fs::File::create(temp)
+    append: bool,
+    ctl: &Arc<DownloadCtl>,
+) -> Result<BodyOutcome, String> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .append(append)
+        .truncate(!append)
+        .open(temp)
         .await
         .map_err(|e| e.to_string())?;
-    let mut received = 0u64;
+    let mut received = base;
     let mut last = Instant::now();
     loop {
+        // Pause/cancel are honored between chunks; the partial file makes
+        // both safe (resume continues from `received`).
+        if ctl.cancel_requested() {
+            let _ = file.flush().await;
+            return Ok(BodyOutcome::Cancelled);
+        }
+        if ctl.pause_requested() {
+            let _ = file.flush().await;
+            return Ok(BodyOutcome::Paused);
+        }
         let chunk = match timeout(CHUNK_IDLE_TIMEOUT, response.chunk()).await {
             Err(_) => return Err("Таймаут: пир перестал отвечать".into()),
             Ok(Ok(Some(chunk))) => chunk,
@@ -403,7 +653,7 @@ async fn download_body(
             total: received,
         },
     );
-    Ok(received)
+    Ok(BodyOutcome::Complete(received))
 }
 
 /// Remove `.part` leftovers from downloads interrupted more than a day ago.
@@ -432,45 +682,60 @@ async fn cleanup_stale_parts(dir: &Path) {
 
 async fn download_inner(
     app: &AppHandle,
+    state: &AppState,
     id: &str,
     url: &str,
     name: &str,
     fingerprint: &str,
-) -> Result<String, String> {
+    hash: &str,
+) -> Result<DownloadOutcome, String> {
+    if !is_token(id) {
+        return Err("Некорректный идентификатор загрузки".into());
+    }
+    let hash = normalize_hash(hash)?;
     let parsed = validate_download_url(url, fingerprint)?;
-    let dir = app
-        .path()
-        .download_dir()
-        .map_err(|e| e.to_string())?
-        .join("LanVoice");
+    let dir = download_dir(app)?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
     cleanup_stale_parts(&dir).await;
-    let target = stream_to(app, id, &parsed, &dir, name).await?;
-    Ok(target.to_string_lossy().into_owned())
+    let ctl = Arc::new(DownloadCtl::default());
+    state
+        .downloads
+        .lock()
+        .unwrap()
+        .insert(id.to_string(), ctl.clone());
+    let result = stream_to(app, id, &parsed, &dir, name, &hash, &ctl).await;
+    state.downloads.lock().unwrap().remove(id);
+    result
 }
 
 #[tauri::command]
 pub async fn download_file(
     app: AppHandle,
+    state: State<'_, AppState>,
     id: String,
     url: String,
     name: String,
     fingerprint: String,
-) -> Result<String, String> {
+    hash: String,
+) -> Result<DownloadOutcome, String> {
     // Every failure path emits file-error so the UI transfer never sticks in
     // the "downloading" state (validation and setup errors included).
-    match download_inner(&app, &id, &url, &name, &fingerprint).await {
-        Ok(path) => {
-            let _ = app.emit(
-                "file-done",
-                Done {
-                    id,
-                    path: path.clone(),
-                },
-            );
-            Ok(path)
+    // Paused/cancelled outcomes resolve normally — the return value tells
+    // the UI which one happened, no error event is emitted for them.
+    match download_inner(&app, &state, &id, &url, &name, &fingerprint, &hash).await {
+        Ok(outcome) => {
+            if outcome.status == "done" {
+                let _ = app.emit(
+                    "file-done",
+                    Done {
+                        id,
+                        path: outcome.path.clone(),
+                    },
+                );
+            }
+            Ok(outcome)
         }
         Err(message) => {
             let _ = app.emit(
@@ -483,6 +748,37 @@ pub async fn download_file(
             Err(message)
         }
     }
+}
+
+/// Ask the download loop for `id` to stop between chunks and keep its
+/// `.part` file. No-op when no such download is running (e.g. pausing a
+/// queued transfer is handled entirely on the frontend).
+#[tauri::command]
+pub fn pause_download(state: State<'_, AppState>, id: String) {
+    if let Some(ctl) = state.downloads.lock().unwrap().get(&id).cloned() {
+        ctl.pause.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Cancel a download: signal the running loop (it exits as `cancelled`
+/// and discards its `.part`), or — when nothing is running, e.g. a paused
+/// transfer from an earlier session — delete the leftover `.part` now.
+#[tauri::command]
+pub async fn cancel_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    if !is_token(&id) {
+        return Err("Некорректный идентификатор загрузки".into());
+    }
+    if let Some(ctl) = state.downloads.lock().unwrap().get(&id).cloned() {
+        ctl.cancel.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+    let dir = download_dir(&app)?;
+    let _ = tokio::fs::remove_file(part_path(&dir, &id)).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -638,6 +934,36 @@ mod tests {
         assert!(response.status().is_success());
         assert_eq!(response.bytes().await.unwrap().as_ref(), content);
 
+        // Range request (resume): 206 + Content-Range + just the tail.
+        let ranged = client
+            .get(&url)
+            .header("range", "bytes=6-15")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ranged.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            ranged.headers()["content-range"],
+            format!("bytes 6-15/{}", content.len())
+        );
+        assert_eq!(ranged.bytes().await.unwrap().as_ref(), &content[6..16]);
+
+        // Unsatisfiable range: 416 with `bytes */len`.
+        let unsatisfiable = client
+            .get(&url)
+            .header("range", "bytes=9999-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            unsatisfiable.status(),
+            reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+        );
+        assert_eq!(
+            unsatisfiable.headers()["content-range"],
+            format!("bytes */{}", content.len())
+        );
+
         // Wrong fingerprint: handshake must fail.
         let other = server::generate_self_signed(&["127.0.0.1".into()]).unwrap();
         let impostor = reqwest::Client::builder()
@@ -650,6 +976,25 @@ mod tests {
         assert!(impostor.get(&url).send().await.is_err());
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn parses_range_headers() {
+        assert_eq!(parse_range_header("bytes=0-", 100), Ok((0, 99)));
+        assert_eq!(parse_range_header("bytes=10-", 100), Ok((10, 99)));
+        assert_eq!(parse_range_header("bytes=10-19", 100), Ok((10, 19)));
+        assert_eq!(parse_range_header("bytes=90-9999", 100), Ok((90, 99)));
+        assert_eq!(parse_range_header("bytes=-10", 100), Ok((90, 99)));
+        assert_eq!(parse_range_header("bytes=-9999", 100), Ok((0, 99)));
+        assert_eq!(parse_range_header("bytes=99-", 100), Ok((99, 99)));
+        // Unsatisfiable / malformed.
+        assert!(parse_range_header("bytes=100-", 100).is_err());
+        assert!(parse_range_header("bytes=50-40", 100).is_err());
+        assert!(parse_range_header("bytes=-0", 100).is_err());
+        assert!(parse_range_header("bytes=0-1,5-9", 100).is_err());
+        assert!(parse_range_header("items=0-9", 100).is_err());
+        assert!(parse_range_header("bytes=abc-", 100).is_err());
+        assert!(parse_range_header("bytes=0-", 0).is_err());
     }
 
     #[test]

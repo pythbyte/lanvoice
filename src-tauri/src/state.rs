@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 use tokio::sync::{mpsc, oneshot, OnceCell};
@@ -15,6 +18,26 @@ pub struct SharedFile {
 }
 
 pub type Files = Arc<Mutex<HashMap<String, SharedFile>>>;
+
+/// Pause/cancel flags for one in-flight download, checked between chunks
+/// by the download loop. Pause keeps the `.part` file for a later resume;
+/// cancel discards it.
+#[derive(Default)]
+pub struct DownloadCtl {
+    pub pause: AtomicBool,
+    pub cancel: AtomicBool,
+}
+
+impl DownloadCtl {
+    pub fn pause_requested(&self) -> bool {
+        self.pause.load(Ordering::Relaxed)
+    }
+    pub fn cancel_requested(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+pub type Downloads = Arc<Mutex<HashMap<String, Arc<DownloadCtl>>>>;
 
 pub struct NetHandle {
     /// Bounded outbound queue: `send()` fails fast instead of buffering
@@ -41,6 +64,7 @@ pub struct AppState {
     /// generation so stale events from a previous session are ignored.
     pub generation: Mutex<u64>,
     pub files: Files,
+    pub downloads: Downloads,
     pub file_server: OnceCell<FileServerInfo>,
     pub lan_ip: Mutex<Option<IpAddr>>,
 }

@@ -55,6 +55,11 @@ pub struct FileOffer {
     /// The URL is `https://…`; the downloader must pin this certificate.
     #[serde(default)]
     pub fingerprint: String,
+    /// SHA-256 (hex) of the file contents, computed by the sharer. The
+    /// downloader verifies the completed `.part` against it before it is
+    /// renamed into place. Empty for offers from older builds.
+    #[serde(default)]
+    pub hash: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -153,6 +158,14 @@ pub enum Message {
         offer: FileOffer,
         #[serde(default)]
         to: Option<String>,
+    },
+    /// The recipient declined a file offer (or cancelled before any byte
+    /// was fetched). `to` is the sharer's peer id; the server rewrites
+    /// `from`, mirroring `Signal`/`Watch`.
+    FileOfferDeclined {
+        id: String,
+        to: String,
+        from: String,
     },
 }
 
