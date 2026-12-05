@@ -1,5 +1,5 @@
 export const themes = [
-  { id: 'dark', label: 'Текущая', scheme: 'dark', preview: ['#0f1115', '#1d222b', '#4c8dff'] },
+  { id: 'dark', label: 'Классика', scheme: 'dark', preview: ['#0f1115', '#1d222b', '#4c8dff'] },
   { id: 'light', label: 'Светлая', scheme: 'light', preview: ['#f3f5f9', '#ffffff', '#2f6fe4'] },
   { id: 'carbon', label: 'Карбон', scheme: 'dark', preview: ['#0a0a0a', '#1f1f1f', '#ffc800'] },
   { id: 'rose', label: 'Розовая', scheme: 'dark', preview: ['#1a0f14', '#301b26', '#ff4f9a'] },
