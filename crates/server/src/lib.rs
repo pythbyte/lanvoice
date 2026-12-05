@@ -59,6 +59,7 @@ struct Hub {
     peers: HashMap<String, Peer>,
     channels: Vec<ChannelInfo>,
     password: Option<String>,
+    name: String,
     next_seq: u64,
 }
 
@@ -69,7 +70,7 @@ struct Shared {
 }
 
 impl Hub {
-    fn new(password: Option<String>) -> Self {
+    fn new(password: Option<String>, name: Option<String>) -> Self {
         let channel = |id: &str, name: &str| ChannelInfo {
             id: id.into(),
             name: name.into(),
@@ -83,6 +84,14 @@ impl Hub {
                 channel("music", "Музыка"),
             ],
             password: password.filter(|p| !p.is_empty()),
+            name: {
+                let cleaned = name.map(|n| clean(&n, 48)).unwrap_or_default();
+                if cleaned.is_empty() {
+                    "LanVoice".to_string()
+                } else {
+                    cleaned
+                }
+            },
             next_seq: 0,
         }
     }
@@ -307,11 +316,12 @@ pub async fn serve_router_tls(
 pub async fn serve(
     listener: TcpListener,
     password: Option<String>,
+    server_name: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let (stop_tx, stop_rx) = watch::channel(false);
     let shared = Shared {
-        hub: Arc::new(Mutex::new(Hub::new(password))),
+        hub: Arc::new(Mutex::new(Hub::new(password, server_name))),
         stop: stop_rx,
     };
     let app = Router::new()
@@ -330,16 +340,18 @@ pub async fn serve(
 /// room (and flag that a password is required) without authenticating.
 /// The password itself and peer identities are never included.
 async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
-    let (password_protected, peers, channels) = {
+    let (password_protected, peers, channels, name) = {
         let hub = shared.hub.lock().unwrap();
         (
             hub.password.is_some(),
             hub.peers.len(),
-            hub.channels.len()
+            hub.channels.len(),
+            hub.name.clone(),
         )
     };
+    let name_json = serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
     let body = format!(
-        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
+        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
     );
     (
         [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -454,6 +466,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                 channels: hub.channels.clone(),
                 peers,
                 admin: hub.peers.get(&id).map(|p| p.info.admin).unwrap_or(false),
+                server_name: hub.name.clone(),
             })
         }
     };

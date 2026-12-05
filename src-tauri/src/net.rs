@@ -42,6 +42,7 @@ pub fn local_ip() -> String {
 #[derive(Serialize, Clone)]
 pub struct DiscoveredServer {
     pub addr: String,
+    pub name: String,
     pub password_protected: bool,
     pub peers: usize,
     pub version: u64,
@@ -91,6 +92,11 @@ pub async fn scan_lan(app: AppHandle) -> Result<Vec<DiscoveredServer>, String> {
                 }
                 let server = DiscoveredServer {
                     addr: format!("{ip}:{SCAN_PORT}"),
+                    name: value
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
                     password_protected: value
                         .get("password_protected")
                         .and_then(|v| v.as_bool())
@@ -114,6 +120,7 @@ pub async fn host_start(
     state: State<'_, AppState>,
     port: u16,
     password: Option<String>,
+    name: Option<String>,
 ) -> Result<u16, String> {
     if state.host.lock().unwrap().is_some() {
         return Err("Сервер уже запущен".into());
@@ -125,7 +132,7 @@ pub async fn host_start(
     let (tx, rx) = oneshot::channel::<()>();
     *state.host.lock().unwrap() = Some(tx);
     tauri::async_runtime::spawn(async move {
-        let _ = server::serve(listener, password, async move {
+        let _ = server::serve(listener, password, name, async move {
             let _ = rx.await;
         })
         .await;

@@ -44,6 +44,7 @@ async fn wrong_password_denied_right_one_welcomed() {
         let _ = server::serve(
             listener,
             Some("secret".into()),
+            None,
             std::future::pending::<()>(),
         )
         .await;
@@ -66,6 +67,7 @@ async fn health_reports_discovery_metadata() {
         let _ = server::serve(
             listener,
             Some("secret".into()),
+            Some("Игровая комната".into()),
             std::future::pending::<()>(),
         )
         .await;
@@ -82,6 +84,7 @@ async fn health_reports_discovery_metadata() {
         .unwrap();
     assert!(raw.contains("200"), "got: {raw}");
     assert!(raw.contains("\"app\":\"lanvoice\""), "got: {raw}");
+    assert!(raw.contains("\"name\":\"Игровая комната\""), "got: {raw}");
     assert!(raw.contains("\"password_protected\":true"), "got: {raw}");
     assert!(raw.contains("\"peers\":0"), "got: {raw}");
     assert!(!raw.contains("secret"), "password must not leak: {raw}");
@@ -92,7 +95,7 @@ async fn open_room_welcomes_without_password() {
     let listener = server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let _ = server::serve(listener, None, std::future::pending::<()>()).await;
+        let _ = server::serve(listener, None, None, std::future::pending::<()>()).await;
     });
 
     let welcome = hello(addr, None).await;

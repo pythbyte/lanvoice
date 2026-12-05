@@ -7,6 +7,7 @@ export type StreamHint = 'motion' | 'detail';
 
 export interface RecentServer {
   addr: string;
+  name: string;
   passwordProtected: boolean;
   lastSeen: number;
 }
@@ -40,6 +41,8 @@ export interface Settings {
   /** Capture system audio with the screen share (falls back to video-only
    * when the source/OS offers no audio). */
   screenAudio: boolean;
+  /** Name given to a room this client hosts (shown to scanners). */
+  serverName: string;
   recentServers: RecentServer[];
 }
 
@@ -87,6 +90,7 @@ const defaults: Settings = {
   screenBitrate: 6000,
   screenHint: 'motion',
   screenAudio: true,
+  serverName: '',
   recentServers: []
 };
 
@@ -103,6 +107,7 @@ function parseRecentServers(raw: unknown): RecentServer[] {
     if (out.some((s) => s.addr === addr)) continue;
     out.push({
       addr,
+      name: typeof r.name === 'string' ? r.name.trim().slice(0, 48) : '',
       passwordProtected: r.passwordProtected === true,
       lastSeen:
         typeof r.lastSeen === 'number' && Number.isFinite(r.lastSeen) ? r.lastSeen : 0
@@ -167,6 +172,7 @@ function load(): Settings {
       screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
       screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint,
       screenAudio: bool('screenAudio'),
+      serverName: str('serverName').trim().slice(0, 48),
       recentServers: parseRecentServers(raw.recentServers)
     };
     return merged;

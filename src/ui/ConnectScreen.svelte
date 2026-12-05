@@ -14,6 +14,7 @@
   let port = $state($settings.hostPort);
   let password = $state('');
   let showPassword = $state(false);
+  let serverName = $state($settings.serverName);
 
   let discovered = $state<DiscoveredServer[]>([]);
   let scanning = $state(false);
@@ -30,6 +31,41 @@
   );
   // Manual IP entry is offered only when the scan found nothing.
   const showManual = $derived(mode === 'join' && scanDone && discovered.length === 0);
+
+  // One merged list: live-discovered rooms first, then recent servers not
+  // currently answering (the same room never appears twice).
+  interface ServerRow {
+    addr: string;
+    name: string;
+    passwordProtected: boolean;
+    peers: number | null;
+    recent: boolean;
+  }
+  const serverRows = $derived.by<ServerRow[]>(() => {
+    const rows: ServerRow[] = [];
+    const seen = new Set<string>();
+    for (const s of discovered) {
+      seen.add(s.addr);
+      rows.push({
+        addr: s.addr,
+        name: s.name,
+        passwordProtected: s.password_protected,
+        peers: s.peers,
+        recent: $settings.recentServers.some((r) => r.addr === s.addr)
+      });
+    }
+    for (const r of $settings.recentServers) {
+      if (seen.has(r.addr)) continue;
+      rows.push({
+        addr: r.addr,
+        name: r.name,
+        passwordProtected: r.passwordProtected,
+        peers: null,
+        recent: true
+      });
+    }
+    return rows;
+  });
   const canGo = $derived(
     !busy &&
       name.trim().length > 0 &&
@@ -84,8 +120,20 @@
     if (!canGo) return;
     const target = mode === 'host' ? addr.trim() : targetAddr.trim();
     addr = target;
-    await updateSettings({ name: name.trim(), lastAddr: target, hostPort: port });
-    await connect({ addr: target, name, password, host: mode === 'host', port });
+    await updateSettings({
+      name: name.trim(),
+      lastAddr: target,
+      hostPort: port,
+      serverName: mode === 'host' ? serverName.trim() : $settings.serverName
+    });
+    await connect({
+      addr: target,
+      name,
+      password,
+      host: mode === 'host',
+      port,
+      serverName: mode === 'host' ? serverName : ''
+    });
   }
 </script>
 
@@ -108,7 +156,7 @@
 
     {#if mode === 'join'}
       <div class="section-head">
-        <span class="dim">Найденные комнаты</span>
+        <span class="dim">Серверы</span>
         <button
           class="icon-btn small"
           class:spinning={scanning}
@@ -120,26 +168,39 @@
         </button>
       </div>
 
-      {#if scanning && discovered.length === 0}
+      {#if scanning && serverRows.length === 0}
         <div class="dim small-text">Сканирование локальной сети…</div>
       {/if}
 
-      {#if discovered.length > 0}
+      {#if serverRows.length > 0}
         <div class="server-list">
-          {#each discovered as server (server.addr)}
-            <button
-              class="server-row"
-              class:selected={selectedAddr === server.addr}
-              onclick={() => chooseServer(server.addr)}
-            >
-              <span class="server-main">
-                <b>{server.addr}</b>
-                <span class="dim small-text">
-                  {server.peers} участн. · {server.password_protected ? 'с паролем' : 'открытая'}
+          {#each serverRows as row (row.addr)}
+            <div class="server-wrap">
+              <button
+                class="server-row"
+                class:selected={selectedAddr === row.addr}
+                onclick={() => chooseServer(row.addr)}
+              >
+                <span class="server-main">
+                  <b>{row.name || row.addr}</b>
+                  <span class="dim small-text">
+                    {row.addr} · {row.peers !== null
+                      ? `${row.peers} участн.`
+                      : 'из недавних'} · {row.passwordProtected ? 'с паролем' : 'без пароля'}
+                  </span>
                 </span>
-              </span>
-              {#if server.password_protected}<Icon name="lock" size={15} />{/if}
-            </button>
+                {#if row.passwordProtected}<Icon name="lock" size={15} />{/if}
+              </button>
+              {#if row.recent}
+                <button
+                  class="icon-btn small recent-del"
+                  title="Убрать из недавних"
+                  onclick={(e) => removeRecent(e, row.addr)}
+                >
+                  <Icon name="close" size={13} />
+                </button>
+              {/if}
+            </div>
           {/each}
         </div>
       {:else if scanDone}
@@ -157,40 +218,16 @@
           />
         </label>
       {/if}
-
-      {#if $settings.recentServers.length > 0}
-        <div class="section-head">
-          <span class="dim">Недавние серверы</span>
-          <span class="dim small-text">удаляются по ✕</span>
-        </div>
-        <div class="server-list">
-          {#each $settings.recentServers as recent (recent.addr)}
-            <div class="recent-row">
-              <button
-                class="server-row"
-                class:selected={selectedAddr === recent.addr}
-                onclick={() => chooseServer(recent.addr)}
-              >
-                <span class="server-main">
-                  <b>{recent.addr}</b>
-                  <span class="dim small-text">
-                    {recent.passwordProtected ? 'с паролем' : 'без пароля или неизвестен'}
-                  </span>
-                </span>
-                {#if recent.passwordProtected}<Icon name="lock" size={15} />{/if}
-              </button>
-              <button
-                class="icon-btn small recent-del"
-                title="Убрать из недавних"
-                onclick={(e) => removeRecent(e, recent.addr)}
-              >
-                <Icon name="close" size={13} />
-              </button>
-            </div>
-          {/each}
-        </div>
-      {/if}
     {:else}
+      <label>
+        <span class="dim">Название комнаты</span>
+        <input
+          class="input"
+          bind:value={serverName}
+          maxlength="48"
+          placeholder="Например, Игровая (видно в поиске серверов)"
+        />
+      </label>
       <label>
         <span class="dim">Порт</span>
         <input class="input" type="number" min="1" max="65535" bind:value={port} />
@@ -233,12 +270,15 @@
 <style>
   .screen {
     height: 100%;
-    display: grid;
-    place-items: center;
+    display: flex;
+    justify-content: center;
     padding: 16px;
     overflow-y: auto;
   }
   .card {
+    /* margin:auto centers when it fits and scrolls from the top (no
+       clipped/overlapping content) when the window is too short. */
+    margin: auto 0;
     width: min(360px, 100%);
     max-height: 100%;
     overflow-y: auto;
@@ -339,12 +379,12 @@
   .small-text {
     font-size: 12px;
   }
-  .recent-row {
+  .server-wrap {
     display: flex;
     align-items: stretch;
     gap: 6px;
   }
-  .recent-row .server-row {
+  .server-wrap .server-row {
     flex: 1;
     min-width: 0;
   }
@@ -359,6 +399,11 @@
   .pw-field .input {
     padding-right: 40px;
     width: 100%;
+  }
+  /* Hide WebView2/Edge's built-in password reveal — ours is the toggle. */
+  .pw-field input::-ms-reveal,
+  .pw-field input::-webkit-credentials-auto-fill-button {
+    display: none !important;
   }
   .pw-toggle {
     position: absolute;

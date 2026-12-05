@@ -120,7 +120,7 @@
 <div class="tree">
   {#if $session.shareAddr}
     <button class="addr" onclick={copyAddr} title="Скопировать адрес">
-      <span class="dim">Адрес комнаты</span>
+      <span class="dim">{$session.serverName || 'Адрес комнаты'}</span>
       <span class="value">{copied ? 'Скопировано' : $session.shareAddr}<Icon name="copy" size={14} /></span>
     </button>
   {/if}

@@ -11,6 +11,7 @@ export interface Session {
   hosting: boolean;
   addr: string;
   shareAddr: string;
+  serverName: string;
   meId: string;
   meName: string;
   channel: string;
@@ -98,6 +99,7 @@ export const initialSession: Session = {
   hosting: false,
   addr: '',
   shareAddr: '',
+  serverName: '',
   meId: '',
   meName: '',
   channel: '',

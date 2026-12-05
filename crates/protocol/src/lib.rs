@@ -90,6 +90,9 @@ pub enum Message {
         peers: Vec<PeerInfo>,
         #[serde(default)]
         admin: bool,
+        /// Human-readable room name set by whoever hosts the server.
+        #[serde(default)]
+        server_name: String,
     },
     Denied {
         reason: String,

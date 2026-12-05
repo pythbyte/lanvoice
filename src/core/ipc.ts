@@ -25,6 +25,7 @@ export interface DownloadOutcome {
 
 export interface DiscoveredServer {
   addr: string;
+  name: string;
   password_protected: boolean;
   peers: number;
   version: number;
@@ -38,8 +39,8 @@ interface NetMsgPayload {
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
-  hostStart: (port: number, password: string | null) =>
-    invoke<number>('host_start', { port, password }),
+  hostStart: (port: number, password: string | null, name: string | null) =>
+    invoke<number>('host_start', { port, password, name }),
   hostStop: () => invoke<void>('host_stop'),
   connect: (
     addr: string,

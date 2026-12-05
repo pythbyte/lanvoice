@@ -69,6 +69,7 @@ interface ConnectParams {
   password: string;
   host: boolean;
   port: number;
+  serverName: string;
 }
 
 interface PeerPrefs {
@@ -546,6 +547,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     channel: p.channel,
     admin: p.admin,
     serverMuted: false,
+    serverName: p.server_name ?? '',
     reconnectAttempt: 0,
     reconnectDelayMs: 0
   }));
@@ -560,6 +562,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     void updateSettings({
       recentServers: rememberServer(settings.get().recentServers, {
         addr: sesNow.addr,
+        name: p.server_name ?? prior?.name ?? '',
         passwordProtected: !!lastConnectParams?.password || prior?.passwordProtected === true,
         lastSeen: Date.now()
       })
@@ -1171,7 +1174,7 @@ async function resolveConnectAddr(
     let startedHere = false;
     let port = o.port;
     try {
-      port = await ipc.hostStart(o.port, o.password || null);
+      port = await ipc.hostStart(o.port, o.password || null, o.serverName || null);
       startedHere = true;
     } catch (e) {
       if (!String(e).includes('Сервер уже запущен')) throw e;
@@ -1218,6 +1221,7 @@ export async function connect(o: {
   password: string;
   host: boolean;
   port: number;
+  serverName?: string;
 }): Promise<void> {
   if (session.get().status !== 'idle') return;
   cancelReconnect();
@@ -1226,7 +1230,7 @@ export async function connect(o: {
   activeGeneration = generation;
   const name = o.name.trim() || 'User';
   // Remembered verbatim so a later drop can re-open the same session.
-  lastConnectParams = { ...o, name };
+  lastConnectParams = { ...o, name, serverName: (o.serverName ?? '').trim().slice(0, 48) };
   // Mark connecting synchronously so a second click cannot start a rival
   // connection attempt while we await below.
   session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
