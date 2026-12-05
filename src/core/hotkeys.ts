@@ -55,8 +55,25 @@ export function onMouseButton(cb: (combo: string) => void): Promise<UnlistenFn> 
   });
 }
 
+// Serialize (un)registration: overlapping apply/clear calls would race on
+// unregisterAll() + register() and could drop each other's bindings.
+let bindingsQueue: Promise<void> = Promise.resolve();
+
+function serialized<T>(op: () => Promise<T>): Promise<T> {
+  const run = bindingsQueue.then(op);
+  bindingsQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
 export async function applyBindings(list: Binding[]): Promise<string[]> {
-  await clearBindings();
+  return serialized(() => applyBindingsLocked(list));
+}
+
+async function applyBindingsLocked(list: Binding[]): Promise<string[]> {
+  await clearBindingsLocked();
   const grouped = new Map<string, Binding[]>();
   for (const b of list) {
     if (!b.combo) continue;
@@ -84,6 +101,10 @@ export async function applyBindings(list: Binding[]): Promise<string[]> {
 }
 
 export async function clearBindings(): Promise<void> {
+  return serialized(clearBindingsLocked);
+}
+
+async function clearBindingsLocked(): Promise<void> {
   mouseBindings.clear();
   try {
     await unregisterAll();

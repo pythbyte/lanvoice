@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use futures_util::{stream::SplitStream, SinkExt, StreamExt};
-use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, LOBBY};
+use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, LOBBY, VERSION};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -35,6 +35,10 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(15);
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// Timeout for a single outbound write to a peer.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest relayed WebRTC signaling payload (SDP offers are a few KiB).
+pub const MAX_SIGNAL_DATA_BYTES: usize = 16 * 1024;
+/// Channels a non-admin peer may own at once (admins are exempt).
+pub const MAX_OWNED_CHANNELS: usize = 8;
 
 type Tx = mpsc::Sender<String>;
 
@@ -342,8 +346,9 @@ async fn session(socket: WebSocket, shared: Shared) {
     let mut stop = shared.stop.clone();
 
     let hello = tokio::time::timeout(Duration::from_secs(10), read_envelope(&mut stream)).await;
-    let (name, password, avatar, about, color) = match hello {
+    let (version, name, password, avatar, about, color) = match hello {
         Ok(Some(Envelope {
+            v,
             msg:
                 Message::Hello {
                     name,
@@ -352,8 +357,8 @@ async fn session(socket: WebSocket, shared: Shared) {
                     about,
                     color,
                 },
-            ..
         })) => (
+            v,
             clean(&name, 32),
             password,
             clean_avatar(avatar),
@@ -362,6 +367,14 @@ async fn session(socket: WebSocket, shared: Shared) {
         ),
         _ => return,
     };
+
+    if version != VERSION {
+        let denied = Message::Denied {
+            reason: "Неверная версия протокола".into(),
+        };
+        let _ = sink.send(Ws::Text(Envelope::encode(&denied))).await;
+        return;
+    }
 
     let allowed = {
         let hub = shared.hub.lock().unwrap();
@@ -478,6 +491,9 @@ async fn session(socket: WebSocket, shared: Shared) {
                 Ok(Some(Ok(Ws::Text(text)))) => {
                     last_seen = Instant::now();
                     if let Ok(envelope) = Envelope::decode(&text) {
+                        if envelope.v != VERSION {
+                            break;
+                        }
                         handle(&shared, &id, envelope.msg);
                     }
                 }
@@ -540,7 +556,9 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
         }
         Message::CreateChannel { name } => {
             let name = clean(&name, 32);
-            if !name.is_empty() && hub.channels.len() < 64 {
+            let own = hub.channels.iter().filter(|c| c.owner == id).count();
+            if !name.is_empty() && hub.channels.len() < 64 && (me.admin || own < MAX_OWNED_CHANNELS)
+            {
                 hub.channels.push(ChannelInfo {
                     id: uuid::Uuid::new_v4().simple().to_string(),
                     name,
@@ -636,6 +654,10 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
             }
         }
         Message::Signal { to, data, .. } => {
+            let data_len = data.to_string().len();
+            if data_len > MAX_SIGNAL_DATA_BYTES {
+                return;
+            }
             let same = hub.peers.get(&to).map(|p| p.info.channel == me.channel);
             if same == Some(true) {
                 hub.send_to(

@@ -36,6 +36,7 @@ import {
 type Payload<T extends Message['type']> = Extract<Message, { type: T }>['payload'];
 
 const SPEAK_THRESHOLD = 0.02;
+const SPEAK_OFF_THRESHOLD = 0.008;
 const DEFAULT_PORT = 7777;
 
 let engine: AudioEngine | null = null;
@@ -88,8 +89,13 @@ function uid(): string {
   return `${Date.now().toString(36)}-${counter}`;
 }
 
-function post(msg: Message): Promise<void> {
-  return ipc.send(msg).catch((e) => console.error('send failed', e));
+function post(msg: Message): Promise<boolean> {
+  return ipc.send(msg)
+    .then(() => true)
+    .catch((e) => {
+      console.error('send failed', e);
+      return false;
+    });
 }
 
 function notice(text: string): void {
@@ -144,7 +150,7 @@ function currentState(): MediaState {
   };
 }
 
-function broadcastState(): Promise<void> {
+function broadcastState(): Promise<boolean> {
   return post({ type: 'set_state', payload: { state: currentState() } });
 }
 
@@ -250,7 +256,10 @@ function startTicker(): void {
     const next = { ...current };
     for (const id of Object.keys(current)) {
       const p = current[id];
-      const active = !p.state.muted && !p.serverMuted && engine.level(id) > SPEAK_THRESHOLD;
+      // Hysteresis: once speaking, require a much lower level to stop, so
+      // the indicator does not flicker between syllables.
+      const threshold = p.speaking ? SPEAK_OFF_THRESHOLD : SPEAK_THRESHOLD;
+      const active = !p.state.muted && !p.serverMuted && engine.level(id) > threshold;
       if (active !== p.speaking) {
         next[id] = { ...p, speaking: active };
         changed = true;
@@ -309,7 +318,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   } catch {
     devices.set({ mics: [], speakers: [], cameras: [] });
   }
-  await engine?.setSink(settings.get().speakerId);
+  const sinkOk = await engine?.setSink(settings.get().speakerId);
+  if (sinkOk === false && settings.get().speakerId) {
+    notice('Не удалось переключить устройство вывода звука');
+  }
 
   rtc = new RtcManager(p.id, {
     signal: (to, data) => {
@@ -577,6 +589,20 @@ export async function init(): Promise<void> {
       void onDevicesChanged();
     });
   }
+  // An AudioContext suspended by system sleep does not recover on its own;
+  // resume it when the user returns. Regaining window focus also drops a
+  // possibly stuck PTT press (a lost key-up would leave the mic open).
+  const resumeAudio = (): void => {
+    void engine?.resume().catch(() => undefined);
+  };
+  window.addEventListener('pointerdown', resumeAudio);
+  window.addEventListener('focus', () => {
+    resumeAudio();
+    setPtt(false);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) resumeAudio();
+  });
   await ipc.onFileProgress((p) => {
     transfers.update((all) =>
       all.map((t) =>
@@ -784,14 +810,20 @@ export function serverMute(id: string, muted: boolean): void {
   void post({ type: 'server_mute', payload: { target: id, muted } });
 }
 
-export function sendChat(text: string): void {
+export async function sendChat(text: string): Promise<boolean> {
   const clean = text.trim();
-  if (clean) void post({ type: 'send_chat', payload: { text: clean } });
+  if (!clean) return false;
+  const ok = await post({ type: 'send_chat', payload: { text: clean } });
+  if (!ok) notice('Сообщение не отправлено: нет соединения');
+  return ok;
 }
 
-export function sendDirect(to: string, text: string): void {
+export async function sendDirect(to: string, text: string): Promise<boolean> {
   const clean = text.trim();
-  if (clean) void post({ type: 'send_direct', payload: { to, text: clean } });
+  if (!clean) return false;
+  const ok = await post({ type: 'send_direct', payload: { to, text: clean } });
+  if (!ok) notice('Сообщение не отправлено: нет соединения');
+  return ok;
 }
 
 async function sharePath(path: string, to: string | null): Promise<void> {
@@ -844,7 +876,13 @@ export function download(id: string): void {
   transfers.update((all) =>
     all.map((x) => (x.id === id ? { ...x, status: 'downloading', received: 0, error: '' } : x))
   );
-  ipc.downloadFile(t.id, t.url, t.name, t.fingerprint).catch(() => undefined);
+  ipc.downloadFile(t.id, t.url, t.name, t.fingerprint).catch((e) => {
+    transfers.update((all) =>
+      all.map((x) =>
+        x.id === id ? { ...x, status: 'error' as const, error: String(e) } : x
+      )
+    );
+  });
 }
 
 export function revealFile(path: string): void {
@@ -946,7 +984,13 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     prev.noiseSuppression !== next.noiseSuppression ||
     prev.autoGain !== next.autoGain;
   if (micChanged) await restartMic();
-  if (prev.speakerId !== next.speakerId) await engine?.setSink(next.speakerId);
+  if (prev.speakerId !== next.speakerId) {
+    const sinkOk = await engine?.setSink(next.speakerId);
+    if (sinkOk === false) {
+      settings.set({ ...settings.get(), speakerId: prev.speakerId });
+      notice('Не удалось переключить устройство вывода звука');
+    }
+  }
   if (
     prev.micMode !== next.micMode ||
     prev.pttKey !== next.pttKey ||

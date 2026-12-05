@@ -17,18 +17,19 @@
     <button
       class="icon-btn"
       class:danger={micOff}
+      aria-pressed={micOff}
       title={$session.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон'}
       onclick={toggleMute}
     >
       <Icon name={micOff ? 'mic-off' : 'mic'} size={20} />
     </button>
-    <button class="icon-btn" class:danger={$local.deafened} title="Звук" onclick={toggleDeafen}>
+    <button class="icon-btn" class:danger={$local.deafened} aria-pressed={$local.deafened} title="Звук" onclick={toggleDeafen}>
       <Icon name={$local.deafened ? 'headphones-off' : 'headphones'} size={20} />
     </button>
-    <button class="icon-btn" class:active={$local.cam !== null} title="Камера" onclick={toggleCamera}>
+    <button class="icon-btn" class:active={$local.cam !== null} aria-pressed={$local.cam !== null} title="Камера" onclick={toggleCamera}>
       <Icon name={$local.cam ? 'camera' : 'camera-off'} size={20} />
     </button>
-    <button class="icon-btn" class:active={$local.screen !== null} title="Демонстрация экрана" onclick={toggleScreen}>
+    <button class="icon-btn" class:active={$local.screen !== null} aria-pressed={$local.screen !== null} title="Демонстрация экрана" onclick={toggleScreen}>
       <Icon name={$local.screen ? 'monitor' : 'monitor-off'} size={20} />
     </button>
   </div>

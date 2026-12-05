@@ -167,11 +167,50 @@ pub fn revoke_file(state: State<'_, AppState>, id: String) {
     state.files.lock().unwrap().remove(&id);
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let clean = Path::new(name)
+/// Make a peer-supplied file name safe to create on this filesystem:
+/// strip path components, replace characters that are invalid or special
+/// on Windows (`:` would otherwise-address an NTFS alternate data stream),
+/// trim trailing dots/spaces, and defuse reserved device names.
+fn clean_filename(name: &str) -> String {
+    let base = Path::new(name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+                || (c as u32) < 0x20
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while cleaned.ends_with('.') || cleaned.ends_with(' ') {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
+        return "file".into();
+    }
+    if cleaned.len() > 200 {
+        cleaned.truncate(200);
+    }
+    let stem = cleaned.split('.').next().unwrap_or("");
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper[3..].chars().all(|c| ('1'..='9').contains(&c)));
+    if reserved {
+        cleaned = format!("_{cleaned}");
+    }
+    cleaned
+}
+
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let clean = clean_filename(name);
     let mut path = dir.join(&clean);
     let stem = Path::new(&clean)
         .file_stem()
@@ -367,15 +406,38 @@ async fn download_body(
     Ok(received)
 }
 
-#[tauri::command]
-pub async fn download_file(
-    app: AppHandle,
-    id: String,
-    url: String,
-    name: String,
-    fingerprint: String,
+/// Remove `.part` leftovers from downloads interrupted more than a day ago.
+/// (Fresh ones may belong to parallel downloads still in progress.)
+async fn cleanup_stale_parts(dir: &Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(".lanvoice-") || !name.ends_with(".part") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .await
+            .and_then(|m| m.modified())
+            .map(|t| t < cutoff)
+            .unwrap_or(false);
+        if stale {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+async fn download_inner(
+    app: &AppHandle,
+    id: &str,
+    url: &str,
+    name: &str,
+    fingerprint: &str,
 ) -> Result<String, String> {
-    let parsed = validate_download_url(&url, &fingerprint)?;
+    let parsed = validate_download_url(url, fingerprint)?;
     let dir = app
         .path()
         .download_dir()
@@ -384,9 +446,23 @@ pub async fn download_file(
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    match stream_to(&app, &id, &parsed, &dir, &name).await {
-        Ok(target) => {
-            let path = target.to_string_lossy().into_owned();
+    cleanup_stale_parts(&dir).await;
+    let target = stream_to(app, id, &parsed, &dir, name).await?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn download_file(
+    app: AppHandle,
+    id: String,
+    url: String,
+    name: String,
+    fingerprint: String,
+) -> Result<String, String> {
+    // Every failure path emits file-error so the UI transfer never sticks in
+    // the "downloading" state (validation and setup errors included).
+    match download_inner(&app, &id, &url, &name, &fingerprint).await {
+        Ok(path) => {
             let _ = app.emit(
                 "file-done",
                 Done {
@@ -597,5 +673,26 @@ mod tests {
         prune_expired(&mut files, now);
         assert!(!files.contains_key("old"));
         assert!(files.contains_key("fresh"));
+    }
+
+    #[test]
+    fn filename_sanitization() {
+        assert_eq!(clean_filename("normal.txt"), "normal.txt");
+        assert_eq!(clean_filename("файл (2).pdf"), "файл (2).pdf");
+        // ':' would create an NTFS alternate data stream on Windows; the
+        // cleaned name must never contain one (exact form varies by OS
+        // path semantics, safety does not).
+        assert!(!clean_filename("a:b.txt").contains(':'));
+        assert!(clean_filename("a:b.txt").ends_with("b.txt"));
+        assert_eq!(clean_filename("a<b>c.txt"), "a_b_c.txt");
+        assert_eq!(clean_filename("name."), "name");
+        assert_eq!(clean_filename("name "), "name");
+        assert_eq!(clean_filename("..."), "file");
+        assert_eq!(clean_filename(""), "file");
+        // Reserved device names, with and without extension.
+        assert_eq!(clean_filename("CON.txt"), "_CON.txt");
+        assert_eq!(clean_filename("con"), "_con");
+        assert_eq!(clean_filename("COM1.log"), "_COM1.log");
+        assert_eq!(clean_filename("console.txt"), "console.txt");
     }
 }

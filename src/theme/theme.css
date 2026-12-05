@@ -7,7 +7,7 @@
   --text: #e6e9ef;
   --text-dim: #8b93a3;
   --accent: #4c8dff;
-  --accent-text: #ffffff;
+  --accent-text: #0b0e13;
   --danger: #ef5350;
   --ok: #43c06b;
   --speaking: #43c06b;
@@ -67,7 +67,7 @@
   --text: #f7e9ef;
   --text-dim: #b690a0;
   --accent: #ff4f9a;
-  --accent-text: #ffffff;
+  --accent-text: #1c0710;
   --danger: #ff5c5c;
   --ok: #5ad39a;
   --speaking: #ff7ab8;
@@ -112,7 +112,7 @@
   --text: #ece8fa;
   --text-dim: #9a90bd;
   --accent: #8b6cff;
-  --accent-text: #ffffff;
+  --accent-text: #120a26;
   --danger: #ff5c7a;
   --ok: #4fd69c;
   --speaking: #b39dff;
@@ -268,6 +268,11 @@ textarea {
 
 .input:focus {
   border-color: var(--accent);
+}
+
+:where(button, input, select, textarea, a[href], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .panel {

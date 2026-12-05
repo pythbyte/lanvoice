@@ -42,6 +42,7 @@
     { field: 'pttKey', label: 'Push-to-talk' }
   ];
 
+  let modalEl = $state<HTMLDivElement>();
   let tab = $state<Tab>('profile');
   let capturingField = $state<KeyField | null>(null);
   let keyError = $state('');
@@ -49,10 +50,35 @@
 
   const quality = $derived(resolveScreenQuality($settings));
 
+  const FOCUSABLE =
+    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
   onMount(() => {
     void refreshDevices();
-    return () => capturing.set(false);
+    const prevFocus = document.activeElement;
+    modalEl?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    return () => {
+      capturing.set(false);
+      if (prevFocus instanceof HTMLElement) prevFocus.focus();
+    };
   });
+
+  function trapTab(e: KeyboardEvent): void {
+    if (e.key !== 'Tab' || !modalEl) return;
+    const items = [...modalEl.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+      (el) => el.getClientRects().length > 0
+    );
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 
   $effect(() => {
     if (tab !== 'audio') return;
@@ -107,7 +133,10 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (!capturingField) return;
+    if (!capturingField) {
+      if (e.key === 'Escape') onclose();
+      return;
+    }
     e.preventDefault();
     if (e.key === 'Escape') {
       capturingField = null;
@@ -154,9 +183,11 @@
   <div
     class="modal panel"
     role="dialog"
+    aria-modal="true"
     tabindex="-1"
+    bind:this={modalEl}
     onclick={(e) => e.stopPropagation()}
-    onkeydown={() => {}}
+    onkeydown={trapTab}
   >
     <div class="head">
       <h2>Настройки</h2>

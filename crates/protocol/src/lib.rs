@@ -170,7 +170,9 @@ impl Envelope {
             v: VERSION,
             msg: msg.clone(),
         };
-        serde_json::to_string(&env).unwrap_or_default()
+        // All protocol types are JSON-safe by construction; fail loudly
+        // instead of silently sending an empty frame.
+        serde_json::to_string(&env).expect("envelope serialization must not fail")
     }
 
     pub fn decode(text: &str) -> Result<Envelope, serde_json::Error> {

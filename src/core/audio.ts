@@ -206,13 +206,14 @@ export class AudioEngine {
     this.monitorGain.gain.value = on ? 1 : 0;
   }
 
-  async setSink(deviceId: string): Promise<void> {
+  async setSink(deviceId: string): Promise<boolean> {
     const ctx = this.ctx as SinkContext;
-    if (!ctx.setSinkId) return;
+    if (!ctx.setSinkId) return false;
     try {
       await ctx.setSinkId(deviceId);
+      return true;
     } catch {
-      return;
+      return false;
     }
   }
 

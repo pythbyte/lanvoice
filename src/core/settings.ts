@@ -82,9 +82,51 @@ const KEY = 'lanvoice.settings';
 
 function load(): Settings {
   try {
-    const merged = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') } as Settings;
-    if (!isThemeId(merged.theme)) merged.theme = defaults.theme;
-    if (!['ptt', 'open', 'voice'].includes(merged.micMode)) merged.micMode = defaults.micMode;
+    const raw = (JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {}) as Record<string, unknown>;
+    const str = (k: keyof Settings): string =>
+      typeof raw[k] === 'string' ? (raw[k] as string) : (defaults[k] as string);
+    const num = (k: keyof Settings, min: number, max: number): number => {
+      const v = raw[k];
+      return typeof v === 'number' && Number.isFinite(v)
+        ? Math.min(max, Math.max(min, v))
+        : (defaults[k] as number);
+    };
+    const bool = (k: keyof Settings): boolean =>
+      typeof raw[k] === 'boolean' ? (raw[k] as boolean) : (defaults[k] as boolean);
+    const merged: Settings = {
+      name: str('name'),
+      avatar:
+        typeof raw.avatar === 'string' && raw.avatar.length <= 262_144 ? raw.avatar : null,
+      about: str('about'),
+      color: str('color'),
+      lastAddr: str('lastAddr'),
+      hostPort: Math.round(num('hostPort', 1, 65_535)),
+      micId: str('micId'),
+      speakerId: str('speakerId'),
+      cameraId: str('cameraId'),
+      micMode: (['ptt', 'open', 'voice'] as const).includes(raw.micMode as MicMode)
+        ? (raw.micMode as MicMode)
+        : defaults.micMode,
+      pttKey: str('pttKey'),
+      muteKey: str('muteKey'),
+      deafenKey: str('deafenKey'),
+      voiceThresholdDb: num('voiceThresholdDb', -80, 0),
+      voiceHoldMs: num('voiceHoldMs', 0, 5_000),
+      micGain: num('micGain', 0, 4),
+      echoCancellation: bool('echoCancellation'),
+      noiseSuppression: bool('noiseSuppression'),
+      autoGain: bool('autoGain'),
+      theme: isThemeId(raw.theme) ? raw.theme : defaults.theme,
+      screenPreset: (['low', 'medium', 'high', 'ultra', 'custom'] as const).includes(
+        raw.screenPreset as QualityPreset
+      )
+        ? (raw.screenPreset as QualityPreset)
+        : defaults.screenPreset,
+      screenHeight: Math.round(num('screenHeight', 144, 4320)),
+      screenFps: Math.round(num('screenFps', 1, 240)),
+      screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
+      screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint
+    };
     return merged;
   } catch {
     return { ...defaults };

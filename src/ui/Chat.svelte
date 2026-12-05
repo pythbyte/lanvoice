@@ -28,7 +28,7 @@
   let box = $state<HTMLDivElement>();
   let root = $state<HTMLDivElement>();
   let dragging = $state(false);
-  let input = $state<HTMLInputElement>();
+  let input = $state<HTMLTextAreaElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
@@ -58,13 +58,38 @@
     return entries.sort((a, b) => a.ts - b.ts);
   });
 
+  // Stick to the bottom only while the reader is already there; otherwise
+  // count unseen messages and offer a jump button instead of yanking the
+  // scroll position away from history being read.
+  let stick = $state(true);
+  let unread = $state(0);
+
+  function onScroll(): void {
+    if (!box) return;
+    stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    if (stick) unread = 0;
+  }
+
+  function jumpToBottom(): void {
+    stick = true;
+    unread = 0;
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
   let shown = -1;
   $effect(() => {
     const count = feed.length;
     if (count === shown) return;
+    const added = shown < 0 ? 0 : count - shown;
     shown = count;
     void tick().then(() => {
-      if (box) box.scrollTop = box.scrollHeight;
+      if (!box) return;
+      if (stick) {
+        box.scrollTop = box.scrollHeight;
+        unread = 0;
+      } else if (added > 0) {
+        unread += added;
+      }
     });
   });
 
@@ -107,15 +132,15 @@
     };
   });
 
-  function submit() {
-    if ($dmTarget) sendDirect($dmTarget, text);
-    else sendChat(text);
-    text = '';
+  async function submit(): Promise<void> {
+    if (!text.trim()) return;
+    const ok = $dmTarget ? await sendDirect($dmTarget, text) : await sendChat(text);
+    if (ok) text = '';
   }
 </script>
 
 <div class="chat" bind:this={root}>
-  <div class="messages" bind:this={box}>
+  <div class="messages" bind:this={box} onscroll={onScroll}>
     {#each feed as entry (entry.key)}
       {#if entry.kind === 'chat'}
         {#if entry.item.system}
@@ -150,6 +175,10 @@
     {/each}
   </div>
 
+  {#if !stick && unread > 0}
+    <button class="jump btn small" onclick={jumpToBottom}>Новые сообщения ({unread}) ↓</button>
+  {/if}
+
   {#if target}
     <div class="dm-chip">
       <Icon name="message" size={14} />
@@ -164,14 +193,20 @@
     <button class="icon-btn attach" title="Отправить файлы в канал" onclick={pickFiles}>
       <Icon name="clip" />
     </button>
-    <input
+    <textarea
       class="input"
+      rows="1"
       placeholder={target ? `Сообщение для ${target.name}` : 'Сообщение в канал'}
       bind:this={input}
       bind:value={text}
-      onkeydown={(e) => e.key === 'Enter' && submit()}
-    />
-    <button class="icon-btn" title="Отправить" onclick={submit}><Icon name="send" /></button>
+      onkeydown={(e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          void submit();
+        }
+      }}
+    ></textarea>
+    <button class="icon-btn" title="Отправить" disabled={!text.trim()} onclick={() => void submit()}><Icon name="send" /></button>
   </div>
 
   {#if dragging}
@@ -275,6 +310,22 @@
   }
   .composer .icon-btn {
     flex: none;
+  }
+  .composer textarea.input {
+    resize: none;
+    field-sizing: content;
+    max-height: 120px;
+  }
+  .composer .icon-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .jump {
+    position: absolute;
+    right: 16px;
+    bottom: 88px;
+    z-index: 3;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
   }
   .attach {
     color: var(--accent);
