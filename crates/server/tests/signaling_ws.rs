@@ -24,6 +24,9 @@ async fn hello(addr: std::net::SocketAddr, password: Option<&str>) -> String {
     let hello = Envelope::encode(&Message::Hello {
         name: "Tester".into(),
         password: password.map(|p| p.to_string()),
+        avatar: None,
+        about: String::new(),
+        color: String::new(),
     });
     socket.send(Wire::Text(hello)).await.unwrap();
     match tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await {

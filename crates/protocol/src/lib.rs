@@ -21,6 +21,16 @@ pub struct PeerInfo {
     pub name: String,
     pub channel: String,
     pub state: MediaState,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub admin: bool,
+    #[serde(default)]
+    pub server_muted: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -28,6 +38,8 @@ pub struct PeerInfo {
 pub struct ChannelInfo {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub owner: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -52,12 +64,20 @@ pub enum Message {
     Hello {
         name: String,
         password: Option<String>,
+        #[serde(default)]
+        avatar: Option<String>,
+        #[serde(default)]
+        about: String,
+        #[serde(default)]
+        color: String,
     },
     Welcome {
         id: String,
         channel: String,
         channels: Vec<ChannelInfo>,
         peers: Vec<PeerInfo>,
+        #[serde(default)]
+        admin: bool,
     },
     Denied {
         reason: String,
@@ -79,6 +99,19 @@ pub enum Message {
     },
     CreateChannel {
         name: String,
+    },
+    DeleteChannel {
+        channel: String,
+    },
+    UpdateProfile {
+        name: String,
+        avatar: Option<String>,
+        about: String,
+        color: String,
+    },
+    ServerMute {
+        target: String,
+        muted: bool,
     },
     SetState {
         state: MediaState,
@@ -104,8 +137,22 @@ pub enum Message {
         #[ts(type = "number")]
         ts: u64,
     },
+    SendDirect {
+        to: String,
+        text: String,
+    },
+    Direct {
+        from: String,
+        to: String,
+        name: String,
+        text: String,
+        #[ts(type = "number")]
+        ts: u64,
+    },
     FileOffer {
         offer: FileOffer,
+        #[serde(default)]
+        to: Option<String>,
     },
 }
 
@@ -140,11 +187,28 @@ mod tests {
         let msg = Message::Hello {
             name: "a".into(),
             password: None,
+            avatar: None,
+            about: String::new(),
+            color: String::new(),
         };
         let text = Envelope::encode(&msg);
         assert!(text.contains("\"type\":\"hello\""));
         assert!(text.contains("\"v\":1"));
         let back = Envelope::decode(&text).unwrap();
         assert!(matches!(back.msg, Message::Hello { .. }));
+    }
+
+    #[test]
+    fn old_hello_still_decodes() {
+        let text = r#"{"v":1,"type":"hello","payload":{"name":"a","password":null}}"#;
+        let env = Envelope::decode(text).unwrap();
+        assert!(matches!(env.msg, Message::Hello { .. }));
+    }
+
+    #[test]
+    fn file_offer_without_target_decodes() {
+        let text = r#"{"v":1,"type":"file_offer","payload":{"offer":{"id":"x","from":"","name":"f","size":1,"url":"u"}}}"#;
+        let env = Envelope::decode(text).unwrap();
+        assert!(matches!(env.msg, Message::FileOffer { to: None, .. }));
     }
 }

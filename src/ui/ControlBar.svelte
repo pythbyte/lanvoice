@@ -1,17 +1,25 @@
 <script lang="ts">
   import { leave, toggleCamera, toggleDeafen, toggleMute, toggleScreen } from '../core/controller';
   import { settings } from '../core/settings';
-  import { local } from '../core/state';
+  import { local, session } from '../core/state';
+  import { formatCombo } from '../core/hotkeys';
   import Icon from './Icon.svelte';
 
   let { onsettings }: { onsettings: () => void } = $props();
 
-  const micOff = $derived($local.muted || $local.deafened || !$local.micAvailable);
+  const micOff = $derived(
+    $local.muted || $local.deafened || $session.serverMuted || !$local.micAvailable
+  );
 </script>
 
 <div class="bar">
   <div class="group">
-    <button class="icon-btn" class:danger={micOff} title="Микрофон" onclick={toggleMute}>
+    <button
+      class="icon-btn"
+      class:danger={micOff}
+      title={$session.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон'}
+      onclick={toggleMute}
+    >
       <Icon name={micOff ? 'mic-off' : 'mic'} size={20} />
     </button>
     <button class="icon-btn" class:danger={$local.deafened} title="Звук" onclick={toggleDeafen}>
@@ -26,8 +34,12 @@
   </div>
 
   <div class="status dim">
-    {#if $settings.micMode === 'ptt'}
-      <span class="ptt" class:on={$local.pttDown}>PTT: {$settings.pttKey}</span>
+    {#if $session.serverMuted}
+      <span class="forced">Отключён администратором</span>
+    {:else if $settings.micMode === 'ptt'}
+      <span class="ptt" class:on={$local.pttDown}>PTT: {formatCombo($settings.pttKey)}</span>
+    {:else if $settings.micMode === 'voice'}
+      <span class="ptt" class:on={$local.speaking}>По голосу · {$settings.voiceThresholdDb} дБ</span>
     {:else}
       Открытый микрофон
     {/if}
@@ -57,6 +69,9 @@
     padding: 4px 10px;
     border-radius: 999px;
     border: 1px solid var(--border);
+  }
+  .forced {
+    color: var(--danger);
   }
   .ptt.on {
     background: var(--ok);

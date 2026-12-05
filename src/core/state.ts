@@ -13,6 +13,8 @@ export interface Session {
   meId: string;
   meName: string;
   channel: string;
+  admin: boolean;
+  serverMuted: boolean;
 }
 
 export interface PeerView {
@@ -20,6 +22,12 @@ export interface PeerView {
   name: string;
   channel: string;
   state: MediaState;
+  avatar: string | null;
+  about: string;
+  color: string;
+  admin: boolean;
+  serverMuted: boolean;
+  localMuted: boolean;
   speaking: boolean;
   volume: number;
   watching: boolean;
@@ -45,6 +53,9 @@ export interface ChatItem {
   text: string;
   ts: number;
   system: boolean;
+  direct: boolean;
+  to: string;
+  toName: string;
 }
 
 export interface Transfer {
@@ -53,6 +64,8 @@ export interface Transfer {
   size: number;
   from: string;
   fromName: string;
+  to: string;
+  toName: string;
   direction: 'in' | 'out';
   url: string;
   fingerprint: string;
@@ -71,7 +84,9 @@ export const initialSession: Session = {
   shareAddr: '',
   meId: '',
   meName: '',
-  channel: ''
+  channel: '',
+  admin: false,
+  serverMuted: false
 };
 
 export const initialLocal: LocalView = {
@@ -91,3 +106,8 @@ export const local = writable<LocalView>({ ...initialLocal });
 export const chat = writable<ChatItem[]>([]);
 export const transfers = writable<Transfer[]>([]);
 export const devices = writable<Devices>({ mics: [], speakers: [], cameras: [] });
+export const meter = writable<{ db: number; open: boolean }>({ db: -100, open: false });
+export const monitor = writable<boolean>(false);
+export const capturing = writable<boolean>(false);
+export const dmTarget = writable<string | null>(null);
+export const menu = writable<{ id: string; x: number; y: number } | null>(null);

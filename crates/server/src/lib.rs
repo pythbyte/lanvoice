@@ -38,15 +38,24 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 type Tx = mpsc::Sender<String>;
 
+const MAX_AVATAR: usize = 60_000;
+const AVATAR_PREFIXES: [&str; 3] = [
+    "data:image/webp;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+];
+
 struct Peer {
     info: PeerInfo,
     tx: Tx,
+    seq: u64,
 }
 
 struct Hub {
     peers: HashMap<String, Peer>,
     channels: Vec<ChannelInfo>,
     password: Option<String>,
+    next_seq: u64,
 }
 
 #[derive(Clone)]
@@ -60,6 +69,7 @@ impl Hub {
         let channel = |id: &str, name: &str| ChannelInfo {
             id: id.into(),
             name: name.into(),
+            owner: String::new(),
         };
         Hub {
             peers: HashMap::new(),
@@ -69,6 +79,7 @@ impl Hub {
                 channel("music", "Музыка"),
             ],
             password: password.filter(|p| !p.is_empty()),
+            next_seq: 0,
         }
     }
 
@@ -113,6 +124,34 @@ fn now_ms() -> u64 {
 
 fn clean(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
+}
+
+fn clean_color(text: &str) -> String {
+    let t = text.trim();
+    let ok = t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if ok {
+        t.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+fn clean_avatar(avatar: Option<String>) -> Option<String> {
+    let avatar = avatar?;
+    if avatar.len() > MAX_AVATAR {
+        return None;
+    }
+    let prefix = AVATAR_PREFIXES.iter().find(|p| avatar.starts_with(**p))?;
+    let body = &avatar[prefix.len()..];
+    let valid = !body.is_empty()
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=');
+    if valid {
+        Some(avatar)
+    } else {
+        None
+    }
 }
 
 /// Hex-encoded SHA-256 of `bytes` (used for certificate fingerprints).
@@ -227,7 +266,7 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 }
 
 /// With several rustls crypto backends linked into one binary (ring,
-/// aws-lc-rs, …) rustls cannot pick a process-default provider by itself;
+/// aws-lc-rs, ���) rustls cannot pick a process-default provider by itself;
 /// axum-server then panics. Install the ring provider explicitly, once.
 fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -261,11 +300,6 @@ pub async fn serve_router_tls(
         .await
 }
 
-/// Serve the signaling server over plain `ws://` until `shutdown` completes.
-///
-/// Note: signaling (including the room password in Hello) is not encrypted;
-/// this is intended for trusted LANs only. Client-to-client file transfers
-/// still use HTTPS with certificate pinning (see `serve_router_tls`).
 pub async fn serve(
     listener: TcpListener,
     password: Option<String>,
@@ -308,22 +342,35 @@ async fn session(socket: WebSocket, shared: Shared) {
     let mut stop = shared.stop.clone();
 
     let hello = tokio::time::timeout(Duration::from_secs(10), read_envelope(&mut stream)).await;
-    let (name, password) = match hello {
+    let (name, password, avatar, about, color) = match hello {
         Ok(Some(Envelope {
-            msg: Message::Hello { name, password },
+            msg:
+                Message::Hello {
+                    name,
+                    password,
+                    avatar,
+                    about,
+                    color,
+                },
             ..
-        })) => (clean(&name, 32), password),
+        })) => (
+            clean(&name, 32),
+            password,
+            clean_avatar(avatar),
+            clean(&about, 120),
+            clean_color(&color),
+        ),
         _ => return,
     };
 
-    let wrong_password = {
+    let allowed = {
         let hub = shared.hub.lock().unwrap();
-        hub.password
-            .as_ref()
-            .map(|expected| !password_matches(expected, password.as_deref()))
-            .unwrap_or(false)
+        match &hub.password {
+            Some(expected) => password_matches(expected, password.as_deref()),
+            None => true,
+        }
     };
-    if wrong_password {
+    if !allowed {
         let denied = Message::Denied {
             reason: "Неверный пароль".into(),
         };
@@ -349,14 +396,22 @@ async fn session(socket: WebSocket, shared: Shared) {
                 name,
                 channel: LOBBY.into(),
                 state: MediaState::default(),
+                avatar,
+                about,
+                color,
+                admin: hub.peers.is_empty(),
+                server_muted: false,
             };
             let peers: Vec<PeerInfo> = hub.peers.values().map(|p| p.info.clone()).collect();
             hub.broadcast(&Message::PeerJoined { peer: info.clone() }, |_| true);
+            let seq = hub.next_seq;
+            hub.next_seq += 1;
             hub.peers.insert(
                 id.clone(),
                 Peer {
                     info,
                     tx: tx.clone(),
+                    seq,
                 },
             );
             Some(Message::Welcome {
@@ -364,6 +419,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                 channel: LOBBY.into(),
                 channels: hub.channels.clone(),
                 peers,
+                admin: hub.peers.get(&id).map(|p| p.info.admin).unwrap_or(false),
             })
         }
     };
@@ -442,8 +498,26 @@ async fn session(socket: WebSocket, shared: Shared) {
 
 fn remove(shared: &Shared, id: &str) {
     let mut hub = shared.hub.lock().unwrap();
-    if hub.peers.remove(id).is_some() {
-        hub.broadcast(&Message::PeerLeft { id: id.into() }, |_| true);
+    let Some(gone) = hub.peers.remove(id) else {
+        return;
+    };
+    hub.broadcast(&Message::PeerLeft { id: id.into() }, |_| true);
+    if !gone.info.admin {
+        return;
+    }
+    let next = hub
+        .peers
+        .values()
+        .min_by_key(|p| p.seq)
+        .map(|p| p.info.id.clone());
+    if let Some(next) = next {
+        let promoted = hub.peers.get_mut(&next).map(|p| {
+            p.info.admin = true;
+            p.info.clone()
+        });
+        if let Some(peer) = promoted {
+            hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+        }
     }
 }
 
@@ -470,10 +544,87 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 hub.channels.push(ChannelInfo {
                     id: uuid::Uuid::new_v4().simple().to_string(),
                     name,
+                    owner: id.into(),
                 });
                 let channels = hub.channels.clone();
                 hub.broadcast(&Message::ChannelList { channels }, |_| true);
             }
+        }
+        Message::DeleteChannel { channel } => {
+            if channel == LOBBY {
+                return;
+            }
+            let Some(target) = hub.channels.iter().find(|c| c.id == channel).cloned() else {
+                return;
+            };
+            if !(me.admin || target.owner == id) {
+                return;
+            }
+            hub.channels.retain(|c| c.id != channel);
+            let channels = hub.channels.clone();
+            hub.broadcast(&Message::ChannelList { channels }, |_| true);
+            let moved: Vec<PeerInfo> = hub
+                .peers
+                .values_mut()
+                .filter(|p| p.info.channel == channel)
+                .map(|p| {
+                    p.info.channel = LOBBY.into();
+                    p.info.clone()
+                })
+                .collect();
+            for peer in moved {
+                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            }
+        }
+        Message::UpdateProfile {
+            name,
+            avatar,
+            about,
+            color,
+        } => {
+            let name = clean(&name, 32);
+            let avatar = clean_avatar(avatar);
+            let about = clean(&about, 120);
+            let color = clean_color(&color);
+            let updated = hub.peers.get_mut(id).map(|p| {
+                if !name.is_empty() {
+                    p.info.name = name;
+                }
+                p.info.avatar = avatar;
+                p.info.about = about;
+                p.info.color = color;
+                p.info.clone()
+            });
+            if let Some(peer) = updated {
+                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            }
+        }
+        Message::ServerMute { target, muted } => {
+            if !me.admin || target == id {
+                return;
+            }
+            let updated = hub.peers.get_mut(&target).map(|p| {
+                p.info.server_muted = muted;
+                p.info.clone()
+            });
+            if let Some(peer) = updated {
+                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            }
+        }
+        Message::SendDirect { to, text } => {
+            let text = clean(&text, 2000);
+            if text.is_empty() || to == id || !hub.peers.contains_key(&to) {
+                return;
+            }
+            let direct = Message::Direct {
+                from: id.into(),
+                to: to.clone(),
+                name: me.name.clone(),
+                text,
+                ts: now_ms(),
+            };
+            hub.send_to(&to, &direct);
+            hub.send_to(id, &direct);
         }
         Message::SetState { state } => {
             let info = hub.peers.get_mut(id).map(|p| {
@@ -522,11 +673,24 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 hub.broadcast(&chat, |p| p.info.channel == me.channel);
             }
         }
-        Message::FileOffer { mut offer } => {
+        Message::FileOffer { mut offer, to } => {
             offer.from = id.into();
-            hub.broadcast(&Message::FileOffer { offer }, |p| {
-                p.info.channel == me.channel && p.info.id != me.id
-            });
+            match to {
+                Some(target) => {
+                    if target != id && hub.peers.contains_key(&target) {
+                        let message = Message::FileOffer {
+                            offer,
+                            to: Some(target.clone()),
+                        };
+                        hub.send_to(&target, &message);
+                    }
+                }
+                None => {
+                    hub.broadcast(&Message::FileOffer { offer, to: None }, |p| {
+                        p.info.channel == me.channel && p.info.id != me.id
+                    });
+                }
+            }
         }
         _ => {}
     }

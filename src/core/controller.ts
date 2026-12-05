@@ -1,25 +1,31 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import type { Envelope, MediaState, Message, PeerInfo } from './bindings';
-import { AudioEngine } from './audio';
-import { bindPtt, unbindPtt } from './hotkeys';
+import { AudioEngine, type GateConfig, type Meter } from './audio';
+import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
 import { ipc } from './ipc';
 import {
   acquireCamera,
   acquireMic,
   acquireScreen,
+  applyScreenQuality,
   errorText,
   listDevices,
   stopStream
 } from './media';
 import { RtcManager, type Role, type SignalData } from './rtc';
-import { settings, type Settings } from './settings';
+import { resolveScreenQuality, settings, type Settings } from './settings';
 import {
+  capturing,
   channels,
   chat,
   devices,
+  dmTarget,
   initialLocal,
   initialSession,
   local,
+  menu,
+  meter,
+  monitor,
   peers,
   session,
   transfers,
@@ -41,6 +47,7 @@ let queue: Promise<void> = Promise.resolve();
 let started = false;
 let ticker: number | undefined;
 let counter = 0;
+let micTesting = false;
 // Session generations: every connect attempt gets a fresh generation and
 // every network event is tagged with the generation that produced it.
 // Events from an older generation (late close, queued messages) are dropped.
@@ -63,6 +70,19 @@ function normalizeFingerprint(value: string): string {
   return value.replace(/[\s:_-]/g, '').toLowerCase();
 }
 
+function ensureEngine(): AudioEngine {
+  if (!engine) {
+    engine = new AudioEngine();
+    engine.onMeter(handleMeter);
+  }
+  return engine;
+}
+
+function handleMeter(m: Meter): void {
+  meter.set(m);
+  if (m.open !== local.get().speaking) local.update((l) => ({ ...l, speaking: m.open }));
+}
+
 function uid(): string {
   counter += 1;
   return `${Date.now().toString(36)}-${counter}`;
@@ -75,7 +95,17 @@ function post(msg: Message): Promise<void> {
 function notice(text: string): void {
   chat.update((items) => [
     ...items,
-    { id: uid(), from: '', name: '', text, ts: Date.now(), system: true }
+    {
+      id: uid(),
+      from: '',
+      name: '',
+      text,
+      ts: Date.now(),
+      system: true,
+      direct: false,
+      to: '',
+      toName: ''
+    }
   ]);
 }
 
@@ -85,6 +115,12 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     name: info.name,
     channel: info.channel,
     state: info.state,
+    avatar: info.avatar,
+    about: info.about,
+    color: info.color,
+    admin: info.admin,
+    serverMuted: info.server_muted,
+    localMuted: prev?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
     speaking: prev?.speaking ?? false,
     volume: prev?.volume ?? engine?.getVolume(info.id) ?? 1,
     watching: prev?.watching ?? false,
@@ -112,11 +148,23 @@ function broadcastState(): Promise<void> {
   return post({ type: 'set_state', payload: { state: currentState() } });
 }
 
-function applyGate(): void {
+function gateConfig(): GateConfig {
+  const s = settings.get();
   const l = local.get();
-  const track = micStream?.getAudioTracks()[0];
-  if (!track) return;
-  track.enabled = !l.muted && !l.deafened && (settings.get().micMode === 'open' || l.pttDown);
+  const ses = session.get();
+  const pttOk = s.micMode !== 'ptt' || l.pttDown;
+  const allowed = ses.status === 'online' ? !l.muted && !l.deafened && !ses.serverMuted && pttOk : true;
+  return {
+    allowed,
+    voice: s.micMode === 'voice',
+    threshold: s.voiceThresholdDb,
+    hold: s.voiceHoldMs / 1000,
+    gain: s.micGain
+  };
+}
+
+function applyGate(): void {
+  engine?.configureGate(gateConfig());
 }
 
 function setPtt(down: boolean): void {
@@ -124,18 +172,42 @@ function setPtt(down: boolean): void {
   applyGate();
 }
 
-async function registerPtt(): Promise<void> {
+async function registerBindings(): Promise<void> {
   const s = settings.get();
-  if (session.get().status !== 'online' || s.micMode !== 'ptt' || !s.pttKey) {
-    await unbindPtt();
+  if (session.get().status !== 'online') {
+    await clearBindings();
     setPtt(false);
     return;
   }
-  try {
-    await bindPtt(s.pttKey, () => setPtt(true), () => setPtt(false));
-  } catch (e) {
-    notice(`Не удалось назначить клавишу ${s.pttKey}: ${errorText(e)}`);
+  const list: Binding[] = [];
+  if (s.micMode === 'ptt' && s.pttKey) {
+    list.push({
+      combo: s.pttKey,
+      down: () => {
+        if (!capturing.get()) setPtt(true);
+      },
+      up: () => setPtt(false)
+    });
   }
+  if (s.muteKey) {
+    list.push({
+      combo: s.muteKey,
+      down: () => {
+        if (!capturing.get()) toggleMute();
+      }
+    });
+  }
+  if (s.deafenKey) {
+    list.push({
+      combo: s.deafenKey,
+      down: () => {
+        if (!capturing.get()) toggleDeafen();
+      }
+    });
+  }
+  const failed = await applyBindings(list);
+  failed.forEach((combo) => notice(`Не удалось назначить клавишу ${formatCombo(combo)}`));
+  if (s.micMode !== 'ptt') setPtt(false);
 }
 
 function sync(): void {
@@ -173,15 +245,12 @@ function startTicker(): void {
   stopTicker();
   ticker = window.setInterval(() => {
     if (!engine) return;
-    const track = micStream?.getAudioTracks()[0];
-    const speaking = !!track && track.enabled && engine.localLevel() > SPEAK_THRESHOLD;
-    if (speaking !== local.get().speaking) local.update((l) => ({ ...l, speaking }));
     const current = peers.get();
     let changed = false;
     const next = { ...current };
     for (const id of Object.keys(current)) {
       const p = current[id];
-      const active = !p.state.muted && engine.level(id) > SPEAK_THRESHOLD;
+      const active = !p.state.muted && !p.serverMuted && engine.level(id) > SPEAK_THRESHOLD;
       if (active !== p.speaking) {
         next[id] = { ...p, speaking: active };
         changed = true;
@@ -197,23 +266,42 @@ function stopTicker(): void {
 }
 
 async function startMic(): Promise<void> {
+  const eng = ensureEngine();
+  try {
+    await eng.initMic();
+  } catch (e) {
+    notice(`Обработка микрофона недоступна: ${errorText(e)}`);
+  }
+  stopStream(micStream);
   try {
     micStream = await acquireMic(settings.get());
   } catch (e) {
     micStream = null;
     notice(`Микрофон недоступен: ${errorText(e)}`);
   }
-  engine?.setLocal(micStream);
+  eng.setMic(micStream);
   local.update((l) => ({ ...l, micAvailable: micStream !== null }));
   applyGate();
 }
 
 async function onWelcome(p: Payload<'welcome'>): Promise<void> {
-  session.update((s) => ({ ...s, status: 'online', error: null, meId: p.id, channel: p.channel }));
+  session.update((s) => ({
+    ...s,
+    status: 'online',
+    error: null,
+    meId: p.id,
+    channel: p.channel,
+    admin: p.admin,
+    serverMuted: false
+  }));
   channels.set(p.channels);
+  const eng = ensureEngine();
+  p.peers.forEach((info) => eng.setForcedMuted(info.id, info.server_muted));
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
   chat.set([]);
   transfers.set([]);
+  dmTarget.set(null);
+  menu.set(null);
 
   await startMic();
   try {
@@ -233,16 +321,19 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     track: onTrack,
     state: (id, state) => patchPeer(id, { link: state })
   });
-  rtc.setMic(micStream?.getAudioTracks()[0] ?? null);
+  rtc.setMic(eng.micTrack);
+  const quality = resolveScreenQuality(settings.get());
+  rtc.setScreenQuality(quality.bitrate, quality.fps);
 
   await broadcastState();
   sync();
   startTicker();
-  await registerPtt();
+  await registerBindings();
   notice(`Вы подключены как ${session.get().meName}`);
 }
 
 function onPeerJoined(info: PeerInfo): void {
+  engine?.setForcedMuted(info.id, info.server_muted);
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   if (info.channel === session.get().channel) notice(`${info.name} подключился`);
   sync();
@@ -252,14 +343,30 @@ function onPeerUpdated(info: PeerInfo): void {
   const ses = session.get();
   if (info.id === ses.meId) {
     const moved = ses.channel !== info.channel;
-    session.update((s) => ({ ...s, channel: info.channel }));
+    session.update((s) => ({
+      ...s,
+      channel: info.channel,
+      meName: info.name,
+      admin: info.admin,
+      serverMuted: info.server_muted
+    }));
     if (moved) {
       const name = channels.get().find((c) => c.id === info.channel)?.name ?? info.channel;
       notice(`Вы перешли в канал «${name}»`);
     }
+    if (info.server_muted !== ses.serverMuted) {
+      notice(
+        info.server_muted
+          ? 'Администратор отключил вам микрофон'
+          : 'Администратор вернул вам микрофон'
+      );
+      applyGate();
+    }
+    if (info.admin && !ses.admin) notice('Вы стали администратором');
     sync();
     return;
   }
+  engine?.setForcedMuted(info.id, info.server_muted);
   const prev = peers.get()[info.id];
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   // Keep the received stream and the screen-audio attachment: tracks coming
@@ -274,6 +381,10 @@ function onPeerUpdated(info: PeerInfo): void {
 function onPeerLeft(id: string): void {
   const prev = peers.get()[id];
   dropLink(id);
+  engine?.setForcedMuted(id, false);
+  engine?.setLocalMuted(id, false);
+  if (dmTarget.get() === id) dmTarget.set(null);
+  if (menu.get()?.id === id) menu.set(null);
   peers.update((all) => {
     const { [id]: _removed, ...rest } = all;
     return rest;
@@ -284,17 +395,44 @@ function onPeerLeft(id: string): void {
 function onChat(p: Payload<'chat'>): void {
   chat.update((items) => [
     ...items,
-    { id: uid(), from: p.from, name: p.name, text: p.text, ts: p.ts, system: false }
+    {
+      id: uid(),
+      from: p.from,
+      name: p.name,
+      text: p.text,
+      ts: p.ts,
+      system: false,
+      direct: false,
+      to: '',
+      toName: ''
+    }
+  ]);
+}
+
+function onDirect(p: Payload<'direct'>): void {
+  const ses = session.get();
+  const mine = p.from === ses.meId;
+  const other = peers.get()[mine ? p.to : p.from];
+  chat.update((items) => [
+    ...items,
+    {
+      id: uid(),
+      from: p.from,
+      name: p.name,
+      text: p.text,
+      ts: p.ts,
+      system: false,
+      direct: true,
+      to: p.to,
+      toName: mine ? (other?.name ?? '?') : ses.meName
+    }
   ]);
 }
 
 function isLocalIpHost(host: string): boolean {
-  if (host.includes(':')) return true; // IPv6 literal (URL strips brackets)
+  if (host.includes(':')) return true; // IPv6 literal
   const parts = host.split('.');
-  return (
-    parts.length === 4 &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  );
+  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
 }
 
 function isPlausibleOfferUrl(raw: string): boolean {
@@ -310,7 +448,8 @@ function isPlausibleOfferUrl(raw: string): boolean {
   }
 }
 
-function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
+function onFileOffer(p: Payload<'file_offer'>): void {
+  const offer = p.offer;
   const from = peers.get()[offer.from];
   const fromName = from?.name ?? '?';
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
@@ -324,6 +463,8 @@ function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
     size: offer.size,
     from: offer.from,
     fromName,
+    to: p.to ?? '',
+    toName: p.to ? session.get().meName : '',
     direction: 'in',
     url: offer.url,
     fingerprint,
@@ -334,7 +475,11 @@ function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
     ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
-  notice(`${transfer.fromName} предлагает файл «${offer.name}»`);
+  notice(
+    p.to
+      ? `${transfer.fromName} отправляет вам файл «${offer.name}»`
+      : `${transfer.fromName} предлагает файл «${offer.name}»`
+  );
 }
 
 async function handle(env: Envelope): Promise<void> {
@@ -365,8 +510,10 @@ async function handle(env: Envelope): Promise<void> {
       return;
     case 'chat':
       return onChat(env.payload);
+    case 'direct':
+      return onDirect(env.payload);
     case 'file_offer':
-      return onFileOffer(env.payload.offer);
+      return onFileOffer(env.payload);
     default:
       return;
   }
@@ -384,7 +531,7 @@ async function teardown(
   if (before.status === 'idle') return;
   session.set({ ...initialSession, error });
   stopTicker();
-  await unbindPtt();
+  await clearBindings();
   rtc?.closeAll();
   rtc = null;
   engine?.reset();
@@ -397,8 +544,13 @@ async function teardown(
   local.set({ ...initialLocal });
   peers.set({});
   channels.set([]);
+  dmTarget.set(null);
+  menu.set(null);
+  monitor.set(false);
+  meter.set({ db: -100, open: false });
   await ipc.disconnect().catch(() => undefined);
   if (before.hosting) await ipc.hostStop().catch(() => undefined);
+  if (micTesting) await startMic();
 }
 
 export async function init(): Promise<void> {
@@ -460,15 +612,15 @@ export async function connect(o: {
   // Mark connecting synchronously so a second click cannot start a rival
   // connection attempt while we await below.
   session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
-  engine ??= new AudioEngine();
-  await engine.resume();
+  const eng = ensureEngine();
+  await eng.resume();
   if (generation !== activeGeneration) return;
   try {
     let addr = o.addr.trim();
     let shareAddr = '';
-    // Signaling is plain ws:// on the LAN; a pasted wss:// or ws:// prefix and
-    // a trailing /ws are tolerated, a `#fingerprint` suffix (older builds)
-    // is stripped and ignored.
+    // A pasted ws:// or wss:// prefix and a trailing /ws are tolerated, a
+    // `#fingerprint` suffix (older builds) is stripped and ignored: room
+    // signaling is plain ws://, only file transfers are pinned HTTPS.
     addr = addr
       .replace(/^wss?:\/\//i, '')
       .replace(/\/ws\/?$/, '')
@@ -487,7 +639,16 @@ export async function connect(o: {
       addr = `${addr}:${DEFAULT_PORT}`;
     }
     session.update((s) => ({ ...s, addr, shareAddr }));
-    await ipc.connect(addr, name, o.password || null, generation);
+    const profile = settings.get();
+    await ipc.connect(
+      addr,
+      name,
+      o.password || null,
+      profile.avatar,
+      profile.about,
+      profile.color,
+      generation
+    );
   } catch (e) {
     await teardown(String(e), generation);
   }
@@ -506,7 +667,15 @@ export function createChannel(name: string): void {
   if (clean) void post({ type: 'create_channel', payload: { name: clean } });
 }
 
+export function deleteChannel(id: string): void {
+  void post({ type: 'delete_channel', payload: { channel: id } });
+}
+
 export function toggleMute(): void {
+  if (session.get().serverMuted) {
+    notice('Администратор отключил вам микрофон');
+    return;
+  }
   local.update((l) => ({ ...l, muted: !l.muted }));
   applyGate();
   void broadcastState();
@@ -534,19 +703,17 @@ async function toggleCameraLocked(): Promise<void> {
     local.update((l) => ({ ...l, cam: null }));
     rtc?.setCamera(null);
   } else {
-    let stream: MediaStream;
     try {
-      stream = await acquireCamera(settings.get());
+      camStream = await acquireCamera(settings.get());
     } catch (e) {
       notice(`Камера недоступна: ${errorText(e)}`);
       return;
     }
-    camStream = stream;
-    const track = stream.getVideoTracks()[0];
+    const track = camStream.getVideoTracks()[0];
     track.onended = () => {
       if (local.get().cam) void toggleCamera();
     };
-    local.update((l) => ({ ...l, cam: stream }));
+    local.update((l) => ({ ...l, cam: camStream }));
     rtc?.setCamera(track);
   }
   await broadcastState();
@@ -577,22 +744,23 @@ async function toggleScreenLocked(): Promise<void> {
     await stopScreenLocked();
     return;
   }
-  let stream: MediaStream;
+  const quality = resolveScreenQuality(settings.get());
   try {
-    stream = await acquireScreen();
+    screenStream = await acquireScreen(quality);
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
       notice(`Не удалось начать демонстрацию экрана: ${errorText(e)}`);
     }
     return;
   }
-  screenStream = stream;
-  const video = stream.getVideoTracks()[0];
-  const audio = stream.getAudioTracks()[0] ?? null;
+  const video = screenStream.getVideoTracks()[0];
+  const audio = screenStream.getAudioTracks()[0] ?? null;
+  video.contentHint = quality.hint;
   video.onended = () => {
     void stopScreen();
   };
-  local.update((l) => ({ ...l, screen: stream }));
+  local.update((l) => ({ ...l, screen: screenStream }));
+  rtc?.setScreenQuality(quality.bitrate, quality.fps);
   rtc?.setScreen(video, audio);
   await broadcastState();
 }
@@ -607,12 +775,26 @@ export function setVolume(id: string, value: number): void {
   patchPeer(id, { volume: value });
 }
 
+export function setLocalMute(id: string, on: boolean): void {
+  engine?.setLocalMuted(id, on);
+  patchPeer(id, { localMuted: on });
+}
+
+export function serverMute(id: string, muted: boolean): void {
+  void post({ type: 'server_mute', payload: { target: id, muted } });
+}
+
 export function sendChat(text: string): void {
   const clean = text.trim();
   if (clean) void post({ type: 'send_chat', payload: { text: clean } });
 }
 
-async function sharePath(path: string): Promise<void> {
+export function sendDirect(to: string, text: string): void {
+  const clean = text.trim();
+  if (clean) void post({ type: 'send_direct', payload: { to, text: clean } });
+}
+
+async function sharePath(path: string, to: string | null): Promise<void> {
   const offer = await ipc.shareFile(path);
   const ses = session.get();
   const transfer: Transfer = {
@@ -621,6 +803,8 @@ async function sharePath(path: string): Promise<void> {
     size: offer.size,
     from: ses.meId,
     fromName: ses.meName,
+    to: to ?? '',
+    toName: to ? (peers.get()[to]?.name ?? '?') : '',
     direction: 'out',
     url: offer.url,
     fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
@@ -631,13 +815,13 @@ async function sharePath(path: string): Promise<void> {
     ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
-  await post({ type: 'file_offer', payload: { offer } });
+  await post({ type: 'file_offer', payload: { offer, to } });
 }
 
-export async function sendFiles(paths: string[]): Promise<void> {
+export async function sendFiles(paths: string[], to: string | null = null): Promise<void> {
   for (const path of paths) {
     try {
-      await sharePath(path);
+      await sharePath(path, to);
     } catch (e) {
       const name = path.split(/[\\/]/).pop() || path;
       notice(`Не удалось отправить «${name}»: ${errorText(e)}`);
@@ -645,9 +829,13 @@ export async function sendFiles(paths: string[]): Promise<void> {
   }
 }
 
-export async function pickFiles(): Promise<void> {
+export async function pickFilesFor(to: string | null): Promise<void> {
   const picked = await open({ multiple: true, directory: false });
-  if (picked && picked.length > 0) await sendFiles(picked);
+  if (picked && picked.length > 0) await sendFiles(picked, to);
+}
+
+export async function pickFiles(): Promise<void> {
+  await pickFilesFor(null);
 }
 
 export function download(id: string): void {
@@ -661,6 +849,38 @@ export function download(id: string): void {
 
 export function revealFile(path: string): void {
   void ipc.revealFile(path);
+}
+
+export async function revokeShare(id: string): Promise<void> {
+  try {
+    await ipc.revokeFile(id);
+  } catch (e) {
+    notice(`Не удалось закрыть доступ к файлу: ${errorText(e)}`);
+    return;
+  }
+  transfers.update((all) =>
+    all.map((t) =>
+      t.id === id && t.direction === 'out' ? { ...t, status: 'revoked' as const } : t
+    )
+  );
+}
+
+export async function refreshDevices(): Promise<void> {
+  try {
+    devices.set(await listDevices());
+  } catch {
+    return;
+  }
+}
+
+async function restartMic(): Promise<void> {
+  return serializeMedia(restartMicLocked);
+}
+
+async function restartMicLocked(): Promise<void> {
+  if (session.get().status !== 'online' && !micTesting) return;
+  await startMic();
+  await refreshDevices();
 }
 
 async function onDevicesChanged(): Promise<void> {
@@ -684,36 +904,36 @@ async function onDevicesChanged(): Promise<void> {
   }
 }
 
-export async function refreshDevices(): Promise<void> {
-  try {
-    devices.set(await listDevices());
-  } catch {
-    return;
-  }
-}
-
-async function restartMic(): Promise<void> {
-  return serializeMedia(restartMicLocked);
-}
-
-async function restartMicLocked(): Promise<void> {
-  if (session.get().status !== 'online') return;
-  stopStream(micStream);
+export async function startMicTest(): Promise<void> {
+  micTesting = true;
+  if (session.get().status === 'online') return;
+  await ensureEngine().resume();
   await startMic();
-  rtc?.setMic(micStream?.getAudioTracks()[0] ?? null);
-  await refreshDevices();
 }
 
-export async function revokeShare(id: string): Promise<void> {
-  try {
-    await ipc.revokeFile(id);
-  } catch (e) {
-    notice(`Не удалось закрыть доступ к файлу: ${errorText(e)}`);
-    return;
-  }
-  transfers.update((all) =>
-    all.map((t) => (t.id === id && t.direction === 'out' ? { ...t, status: 'revoked' as const } : t))
-  );
+export async function stopMicTest(): Promise<void> {
+  micTesting = false;
+  engine?.setMonitor(false);
+  monitor.set(false);
+  if (session.get().status === 'online') return;
+  stopStream(micStream);
+  micStream = null;
+  engine?.setMic(null);
+  local.update((l) => ({ ...l, micAvailable: false, speaking: false }));
+  meter.set({ db: -100, open: false });
+}
+
+export function setMonitor(on: boolean): void {
+  engine?.setMonitor(on);
+  monitor.set(on);
+}
+
+function pushProfile(): void {
+  const s = settings.get();
+  void post({
+    type: 'update_profile',
+    payload: { name: s.name.trim() || 'User', avatar: s.avatar, about: s.about, color: s.color }
+  });
 }
 
 export async function updateSettings(patch: Partial<Settings>): Promise<void> {
@@ -727,9 +947,42 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     prev.autoGain !== next.autoGain;
   if (micChanged) await restartMic();
   if (prev.speakerId !== next.speakerId) await engine?.setSink(next.speakerId);
-  if (prev.micMode !== next.micMode || prev.pttKey !== next.pttKey) {
-    await registerPtt();
+  if (
+    prev.micMode !== next.micMode ||
+    prev.pttKey !== next.pttKey ||
+    prev.muteKey !== next.muteKey ||
+    prev.deafenKey !== next.deafenKey
+  ) {
+    await registerBindings();
+  }
+  if (
+    prev.micMode !== next.micMode ||
+    prev.voiceThresholdDb !== next.voiceThresholdDb ||
+    prev.voiceHoldMs !== next.voiceHoldMs ||
+    prev.micGain !== next.micGain
+  ) {
     applyGate();
+  }
+  const qualityBefore = resolveScreenQuality(prev);
+  const qualityAfter = resolveScreenQuality(next);
+  if (
+    qualityBefore.height !== qualityAfter.height ||
+    qualityBefore.fps !== qualityAfter.fps ||
+    qualityBefore.bitrate !== qualityAfter.bitrate ||
+    qualityBefore.hint !== qualityAfter.hint
+  ) {
+    rtc?.setScreenQuality(qualityAfter.bitrate, qualityAfter.fps);
+    const video = screenStream?.getVideoTracks()[0];
+    if (video) await applyScreenQuality(video, qualityAfter);
+  }
+  if (
+    session.get().status === 'online' &&
+    (prev.name !== next.name ||
+      prev.avatar !== next.avatar ||
+      prev.about !== next.about ||
+      prev.color !== next.color)
+  ) {
+    pushProfile();
   }
   if (prev.cameraId !== next.cameraId && local.get().cam) {
     await toggleCamera();

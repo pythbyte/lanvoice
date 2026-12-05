@@ -28,8 +28,15 @@ export const ipc = {
   hostStart: (port: number, password: string | null) =>
     invoke<number>('host_start', { port, password }),
   hostStop: () => invoke<void>('host_stop'),
-  connect: (addr: string, name: string, password: string | null, generation: number) =>
-    invoke<void>('connect', { addr, name, password, generation }),
+  connect: (
+    addr: string,
+    name: string,
+    password: string | null,
+    avatar: string | null,
+    about: string,
+    color: string,
+    generation: number
+  ) => invoke<void>('connect', { addr, name, password, avatar, about, color, generation }),
   disconnect: () => invoke<void>('disconnect'),
   send: (msg: Message) => invoke<void>('send', { msg: JSON.stringify({ v: 1, ...msg }) }),
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),

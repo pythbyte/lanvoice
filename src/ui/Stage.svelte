@@ -30,10 +30,10 @@
       {#if $local.cam}<VideoTile stream={$local.cam} label="Вы" mirror />{/if}
       {#each here as p (p.id)}
         {#if p.state.screen && p.watching && p.screen}
-          <VideoTile stream={p.screen} label={`${p.name} — экран`} wide />
+          <VideoTile stream={p.screen} label={`${p.name} — экран`} wide peerId={p.id} />
         {/if}
         {#if p.state.camera && p.cam}
-          <VideoTile stream={p.cam} label={p.name} />
+          <VideoTile stream={p.cam} label={p.name} peerId={p.id} />
         {/if}
       {/each}
     </div>

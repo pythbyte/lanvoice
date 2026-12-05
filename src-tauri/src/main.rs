@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+mod mouse;
 mod net;
 mod state;
 mod tls;
 mod tray;
+
+use tauri::Emitter;
 
 fn main() {
     tauri::Builder::default()
@@ -13,6 +16,10 @@ fn main() {
         .manage(state::AppState::default())
         .setup(|app| {
             tray::init(app)?;
+            let handle = app.handle().clone();
+            mouse::start(Box::new(move |event| {
+                let _ = handle.emit("mouse-button", event);
+            }));
             Ok(())
         })
         .on_window_event(|window, event| {

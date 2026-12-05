@@ -1,4 +1,4 @@
-import type { Settings } from './settings';
+import type { ScreenQuality, Settings } from './settings';
 
 export interface Devices {
   mics: MediaDeviceInfo[];
@@ -54,11 +54,56 @@ export async function acquireCamera(s: Settings): Promise<MediaStream> {
   }
 }
 
-export function acquireScreen(): Promise<MediaStream> {
+function screenConstraints(q: ScreenQuality): MediaTrackConstraints {
+  const video: MediaTrackConstraints = { frameRate: { ideal: q.fps, max: q.fps } };
+  if (q.height > 0) video.height = { ideal: q.height, max: q.height };
+  return video;
+}
+
+export function acquireScreen(q: ScreenQuality): Promise<MediaStream> {
   return navigator.mediaDevices.getDisplayMedia({
-    video: { frameRate: { ideal: 30 } },
+    video: screenConstraints(q),
     audio: true
   });
+}
+
+export async function applyScreenQuality(track: MediaStreamTrack, q: ScreenQuality): Promise<void> {
+  track.contentHint = q.hint === 'detail' ? 'detail' : 'motion';
+  try {
+    await track.applyConstraints(screenConstraints(q));
+  } catch {
+    return;
+  }
+}
+
+export async function prepareAvatar(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const size = 128;
+  const side = Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas недоступен');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(
+    bitmap,
+    (bitmap.width - side) / 2,
+    (bitmap.height - side) / 2,
+    side,
+    side,
+    0,
+    0,
+    size,
+    size
+  );
+  bitmap.close();
+  for (const quality of [0.85, 0.7, 0.5, 0.35]) {
+    let data = canvas.toDataURL('image/webp', quality);
+    if (!data.startsWith('data:image/webp')) data = canvas.toDataURL('image/jpeg', quality);
+    if (data.length <= 55_000) return data;
+  }
+  throw new Error('Изображение слишком сложное, выберите другое');
 }
 
 export async function listDevices(): Promise<Devices> {

@@ -3,8 +3,19 @@
   import { isTauri } from '@tauri-apps/api/core';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
-  import { pickFiles, sendChat, sendFiles } from '../core/controller';
-  import { chat, transfers, type ChatItem, type Transfer } from '../core/state';
+  import { pickFiles, sendChat, sendDirect, sendFiles } from '../core/controller';
+  import { settings } from '../core/settings';
+  import {
+    chat,
+    dmTarget,
+    menu,
+    peers,
+    session,
+    transfers,
+    type ChatItem,
+    type Transfer
+  } from '../core/state';
+  import Avatar from './Avatar.svelte';
   import FileCard from './FileCard.svelte';
   import Icon from './Icon.svelte';
   import { formatTime } from './format';
@@ -17,6 +28,25 @@
   let box = $state<HTMLDivElement>();
   let root = $state<HTMLDivElement>();
   let dragging = $state(false);
+  let input = $state<HTMLInputElement>();
+
+  const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
+
+  $effect(() => {
+    if ($dmTarget) input?.focus();
+  });
+
+  function who(id: string): { avatar: string | null; color: string } {
+    if (id === $session.meId) return { avatar: $settings.avatar, color: $settings.color };
+    const p = $peers[id];
+    return { avatar: p?.avatar ?? null, color: p?.color ?? '' };
+  }
+
+  function openMenu(e: MouseEvent, id: string) {
+    if (id === $session.meId || !$peers[id]) return;
+    e.preventDefault();
+    menu.set({ id, x: e.clientX, y: e.clientY });
+  }
 
   const feed = $derived.by(() => {
     const entries: FeedEntry[] = [
@@ -78,7 +108,8 @@
   });
 
   function submit() {
-    sendChat(text);
+    if ($dmTarget) sendDirect($dmTarget, text);
+    else sendChat(text);
     text = '';
   }
 </script>
@@ -90,12 +121,27 @@
         {#if entry.item.system}
           <div class="system dim">{entry.item.text}</div>
         {:else}
-          <div class="msg">
-            <div class="meta">
-              <b>{entry.item.name}</b>
-              <span class="dim">{formatTime(entry.item.ts)}</span>
+          {@const w = who(entry.item.from)}
+          <div class="msg" class:direct={entry.item.direct}>
+            <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={30} />
+            <div class="body">
+              <div class="meta">
+                <b
+                  class="author"
+                  role="presentation"
+                  oncontextmenu={(e) => openMenu(e, entry.item.from)}>{entry.item.name}</b
+                >
+                {#if entry.item.direct}
+                  <span class="tag">
+                    {entry.item.from === $session.meId
+                      ? `ЛС → ${entry.item.toName}`
+                      : 'ЛС → вам'}
+                  </span>
+                {/if}
+                <span class="dim">{formatTime(entry.item.ts)}</span>
+              </div>
+              <div class="text">{entry.item.text}</div>
             </div>
-            <div class="text">{entry.item.text}</div>
           </div>
         {/if}
       {:else}
@@ -104,13 +150,24 @@
     {/each}
   </div>
 
-  <div class="composer">
-    <button class="icon-btn attach" title="Отправить файлы" onclick={pickFiles}>
+  {#if target}
+    <div class="dm-chip">
+      <Icon name="message" size={14} />
+      <span>Личное сообщение: <b>{target.name}</b></span>
+      <button class="x" title="Отменить" onclick={() => dmTarget.set(null)}>
+        <Icon name="close" size={13} />
+      </button>
+    </div>
+  {/if}
+
+  <div class="composer" class:dm={!!target}>
+    <button class="icon-btn attach" title="Отправить файлы в канал" onclick={pickFiles}>
       <Icon name="clip" />
     </button>
     <input
       class="input"
-      placeholder="Сообщение в канал"
+      placeholder={target ? `Сообщение для ${target.name}` : 'Сообщение в канал'}
+      bind:this={input}
       bind:value={text}
       onkeydown={(e) => e.key === 'Enter' && submit()}
     />
@@ -145,8 +202,62 @@
     font-size: 12px;
     text-align: center;
   }
+  .msg {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .msg.direct {
+    padding: 6px 8px;
+    border-left: 3px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-radius: 0 8px 8px 0;
+  }
+  .body {
+    min-width: 0;
+    flex: 1;
+  }
   .meta {
     font-size: 12px;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .tag {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .dm-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--accent);
+    font-size: 12px;
+  }
+  .dm-chip span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dm-chip .x {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    border-radius: 6px;
+    cursor: pointer;
+    color: inherit;
+  }
+  .dm-chip .x:hover {
+    background: var(--bg-hover);
   }
   .text {
     white-space: pre-wrap;
@@ -158,6 +269,9 @@
     gap: 8px;
     padding: 12px;
     border-top: 1px solid var(--border);
+  }
+  .composer.dm {
+    border-top: 0;
   }
   .composer .icon-btn {
     flex: none;

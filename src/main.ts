@@ -5,17 +5,19 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import App from './ui/App.svelte';
 import { settings } from './core/settings';
 import { init } from './core/controller';
+import { themeScheme, type ThemeId } from './theme/themes';
 
 const appWindow = isTauri() ? getCurrentWindow() : null;
-let appliedTheme: 'dark' | 'light' | null = null;
+let appliedTheme: ThemeId | null = null;
 
 settings.subscribe((s) => {
   document.documentElement.dataset.theme = s.theme;
   if (s.theme === appliedTheme) return;
   appliedTheme = s.theme;
+  const scheme = themeScheme(s.theme);
   // Keep the WebView2 color scheme in sync with the app theme so that
   // native UI (like the screen-share picker) matches light/dark mode.
-  void appWindow?.setTheme(s.theme).catch(() => undefined);
+  void appWindow?.setTheme(scheme).catch(() => undefined);
 });
 
 // Suppress the WebView's built-in menu (video controls, reload, etc.),

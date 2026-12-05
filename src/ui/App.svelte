@@ -5,6 +5,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { session } from '../core/state';
   import ConnectScreen from './ConnectScreen.svelte';
+  import ContextMenu from './ContextMenu.svelte';
   import Room from './Room.svelte';
   import Settings from './Settings.svelte';
   import TitleBar from './TitleBar.svelte';
@@ -60,6 +61,8 @@
     {/if}
   </div>
 </div>
+
+<ContextMenu />
 
 {#if showSettings}
   <Settings onclose={() => (showSettings = false)} />

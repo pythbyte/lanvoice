@@ -12,14 +12,14 @@ export interface RtcEvents {
 }
 
 const CAM_BITRATE = 2_500_000;
-const SCREEN_BITRATE = 6_000_000;
 const AUDIO_BITRATE = 64_000;
 
-async function cap(sender: RTCRtpSender, bitrate: number): Promise<void> {
+async function cap(sender: RTCRtpSender, bitrate: number, fps?: number): Promise<void> {
   try {
     const params = sender.getParameters();
     if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
     params.encodings[0].maxBitrate = bitrate;
+    if (fps) params.encodings[0].maxFramerate = fps;
     await sender.setParameters(params);
   } catch {
     return;
@@ -137,7 +137,13 @@ class PeerLink {
   private async tune(): Promise<void> {
     if (this.mic) await cap(this.mic.sender, AUDIO_BITRATE);
     if (this.cam) await cap(this.cam.sender, CAM_BITRATE);
-    if (this.screenV) await cap(this.screenV.sender, SCREEN_BITRATE);
+    await this.retuneScreen();
+  }
+
+  async retuneScreen(): Promise<void> {
+    if (this.screenV && this.tuned) {
+      await cap(this.screenV.sender, this.manager.screenBitrate, this.manager.screenFps);
+    }
   }
 
   private replace(sender: RTCRtpSender, track: MediaStreamTrack | null, label: string): void {
@@ -267,6 +273,8 @@ export class RtcManager {
   camTrack: MediaStreamTrack | null = null;
   screenVideo: MediaStreamTrack | null = null;
   screenAudio: MediaStreamTrack | null = null;
+  screenBitrate = 6_000_000;
+  screenFps = 30;
   private links = new Map<string, PeerLink>();
   private viewers = new Set<string>();
 
@@ -317,6 +325,12 @@ export class RtcManager {
     this.screenAudio = audio;
     if (!video) this.viewers.clear();
     this.links.forEach((l) => l.applyScreen());
+  }
+
+  setScreenQuality(bitrate: number, fps: number): void {
+    this.screenBitrate = bitrate;
+    this.screenFps = fps;
+    this.links.forEach((l) => void l.retuneScreen());
   }
 
   setViewer(id: string, watch: boolean): void {

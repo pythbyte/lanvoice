@@ -97,6 +97,9 @@ pub async fn connect(
     addr: String,
     name: String,
     password: Option<String>,
+    avatar: Option<String>,
+    about: Option<String>,
+    color: Option<String>,
     generation: u64,
 ) -> Result<(), String> {
     drop_connection(&state);
@@ -144,7 +147,13 @@ pub async fn connect(
     *state.lan_ip.lock().unwrap() = Some(ip);
 
     let (mut sink, mut stream) = socket.split();
-    let hello = Envelope::encode(&Message::Hello { name, password });
+    let hello = Envelope::encode(&Message::Hello {
+        name,
+        password,
+        avatar,
+        about: about.unwrap_or_default(),
+        color: color.unwrap_or_default(),
+    });
     sink.send(Wire::Text(hello))
         .await
         .map_err(|e| e.to_string())?;

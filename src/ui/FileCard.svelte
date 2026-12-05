@@ -13,7 +13,7 @@
     <div class="info">
       <div class="title" title={transfer.name}>{transfer.name}</div>
       <div class="dim sub">
-        {#if transfer.direction === 'out'}Вы раздаёте{:else}{transfer.fromName}{/if}
+        {#if transfer.direction === 'out'}{transfer.to ? `Вы → ${transfer.toName}` : 'Вы раздаёте'}{:else}{transfer.fromName}{transfer.to ? ' · лично вам' : ''}{/if}
         · {formatSize(transfer.size)} · {formatTime(transfer.ts)}
       </div>
     </div>

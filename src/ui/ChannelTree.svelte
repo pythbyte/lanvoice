@@ -1,12 +1,21 @@
 <script lang="ts">
-  import { createChannel, joinChannel, setVolume, watch } from '../core/controller';
-  import { channels, local, peers, session } from '../core/state';
+  import {
+    createChannel,
+    deleteChannel,
+    joinChannel,
+    setVolume,
+    watch
+  } from '../core/controller';
+  import { settings } from '../core/settings';
+  import { channels, local, menu, peers, session } from '../core/state';
+  import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
   let creating = $state(false);
   let newName = $state('');
   let expanded = $state<string | null>(null);
   let copied = $state(false);
+  let confirmId = $state<string | null>(null);
 
   const me = $derived({
     id: $session.meId,
@@ -16,7 +25,13 @@
     deafened: $local.deafened,
     camera: $local.cam !== null,
     screen: $local.screen !== null,
-    speaking: $local.speaking
+    speaking: $local.speaking,
+    avatar: $settings.avatar,
+    about: $settings.about,
+    color: $settings.color,
+    admin: $session.admin,
+    serverMuted: $session.serverMuted,
+    localMuted: false
   });
 
   const groups = $derived(
@@ -37,7 +52,13 @@
             speaking: p.speaking,
             isMe: false,
             volume: p.volume,
-            watching: p.watching
+            watching: p.watching,
+            avatar: p.avatar,
+            about: p.about,
+            color: p.color,
+            admin: p.admin,
+            serverMuted: p.serverMuted,
+            localMuted: p.localMuted
           }))
       ]
     }))
@@ -47,6 +68,20 @@
     createChannel(newName);
     newName = '';
     creating = false;
+  }
+
+  function canDelete(id: string, owner: string): boolean {
+    return id !== 'lobby' && ($session.admin || owner === $session.meId);
+  }
+
+  function remove(id: string) {
+    confirmId = null;
+    deleteChannel(id);
+  }
+
+  function openMenu(e: MouseEvent, id: string, isMe: boolean) {
+    e.preventDefault();
+    if (!isMe) menu.set({ id, x: e.clientX, y: e.clientY });
   }
 
   async function copyAddr() {
@@ -71,27 +106,49 @@
   <div class="list">
     {#each groups as ch (ch.id)}
       <div class="channel" class:current={ch.id === $session.channel}>
-        <button class="ch-head" ondblclick={() => joinChannel(ch.id)} onclick={() => joinChannel(ch.id)}>
-          <Icon name="hash" size={15} />
-          <span>{ch.name}</span>
-          <span class="dim count">{ch.members.length || ''}</span>
-        </button>
+        <div class="ch-row">
+          <button class="ch-head" ondblclick={() => joinChannel(ch.id)} onclick={() => joinChannel(ch.id)}>
+            <Icon name="hash" size={15} />
+            <span class="ch-name">{ch.name}</span>
+            <span class="dim count">{ch.members.length || ''}</span>
+          </button>
+          {#if canDelete(ch.id, ch.owner)}
+            {#if confirmId === ch.id}
+              <span class="confirm">
+                <button class="mini danger" title="Удалить канал" onclick={() => remove(ch.id)}>
+                  <Icon name="check" size={13} />
+                </button>
+                <button class="mini" title="Отмена" onclick={() => (confirmId = null)}>
+                  <Icon name="close" size={13} />
+                </button>
+              </span>
+            {:else}
+              <button class="mini del" title="Удалить канал" onclick={() => (confirmId = ch.id)}>
+                <Icon name="trash" size={13} />
+              </button>
+            {/if}
+          {/if}
+        </div>
         {#each ch.members as m (m.id)}
           <div class="member" class:speaking={m.speaking}>
             <button
               class="m-row"
               onclick={() => !m.isMe && (expanded = expanded === m.id ? null : m.id)}
+              oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
             >
-              <span class="dot"></span>
+              <Avatar name={m.name} src={m.avatar} color={m.color} size={24} speaking={m.speaking} />
               <span class="name">{m.name}{m.isMe ? ' (вы)' : ''}</span>
               <span class="badges">
+                {#if m.admin}<span class="crown" title="Администратор"><Icon name="crown" size={14} /></span>{/if}
                 {#if m.screen}<Icon name="monitor" size={14} />{/if}
                 {#if m.camera}<Icon name="camera" size={14} />{/if}
-                {#if m.deafened}<Icon name="headphones-off" size={14} />{:else if m.muted}<Icon name="mic-off" size={14} />{/if}
+                {#if m.localMuted}<Icon name="volume-off" size={14} />{/if}
+                {#if m.deafened}<Icon name="headphones-off" size={14} />{:else if m.serverMuted}<span class="forced" title="Замучен администратором"><Icon name="mic-off" size={14} /></span>{:else if m.muted}<Icon name="mic-off" size={14} />{/if}
               </span>
             </button>
             {#if expanded === m.id && !m.isMe}
               <div class="controls">
+                {#if m.about}<div class="about dim">{m.about}</div>{/if}
                 <label>
                   <span class="dim">Громкость {Math.round(m.volume * 100)}%</span>
                   <input
@@ -171,8 +228,14 @@
   .channel {
     margin-bottom: 6px;
   }
+  .ch-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
   .ch-head {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -190,6 +253,43 @@
     color: var(--accent);
     font-weight: 600;
   }
+  .ch-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mini {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--border);
+    background: var(--bg-hover);
+    border-radius: 6px;
+    cursor: pointer;
+    color: var(--text-dim);
+  }
+  .mini:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+  .mini.danger {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #fff;
+  }
+  .confirm {
+    display: flex;
+    gap: 4px;
+  }
+  .del {
+    opacity: 0;
+  }
+  .ch-row:hover .del {
+    opacity: 1;
+  }
   .count {
     margin-left: auto;
   }
@@ -198,7 +298,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 8px 6px 26px;
+    padding: 5px 8px 5px 18px;
     border: 0;
     background: transparent;
     border-radius: 8px;
@@ -208,16 +308,17 @@
   .m-row:hover {
     background: var(--bg-hover);
   }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--border);
-    flex: none;
+  .crown {
+    color: var(--accent);
+    display: inline-flex;
   }
-  .member.speaking .dot {
-    background: var(--speaking);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--speaking) 30%, transparent);
+  .forced {
+    color: var(--danger);
+    display: inline-flex;
+  }
+  .about {
+    font-size: 12px;
+    word-break: break-word;
   }
   .name {
     flex: 1;
@@ -231,7 +332,7 @@
     color: var(--text-dim);
   }
   .controls {
-    margin: 0 8px 6px 26px;
+    margin: 0 8px 6px 18px;
     padding: 8px;
     display: flex;
     flex-direction: column;
