@@ -154,6 +154,126 @@
   background-size: 16px 16px;
 }
 
+/* «Бумага»: разлиновка тетрадного листа и лёгкая зернистость волокон. */
+:root[data-theme='paper'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(133, 102, 52, 0.1) 1px, transparent 1.3px),
+    linear-gradient(rgba(133, 102, 52, 0.055) 1px, transparent 1px);
+  background-size: 9px 9px, 100% 28px;
+}
+
+/* «Мята»: диагональное переплетение листьев и редкие точки. */
+:root[data-theme='mint'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(14, 124, 102, 0.08) 1.6px, transparent 2.2px),
+    repeating-linear-gradient(45deg, transparent 0 10px, rgba(14, 124, 102, 0.035) 10px 11px);
+  background-size: 18px 18px, auto;
+}
+
+/* «Небо»: мягкие облака и редкое мерцание. */
+:root[data-theme='sky'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 380px 170px at 16% 18%, rgba(255, 255, 255, 0.75), transparent 70%),
+    radial-gradient(ellipse 460px 210px at 78% 32%, rgba(255, 255, 255, 0.55), transparent 70%),
+    radial-gradient(ellipse 320px 150px at 55% 84%, rgba(255, 255, 255, 0.5), transparent 70%),
+    radial-gradient(rgba(2, 132, 199, 0.1) 1px, transparent 1.4px);
+  background-size: auto, auto, auto, 90px 90px;
+}
+
+/* «Пудра»: горошек в шахматном порядке. */
+:root[data-theme='blush'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle, rgba(219, 39, 119, 0.09) 2.2px, transparent 2.8px),
+    radial-gradient(circle, rgba(219, 39, 119, 0.06) 1.4px, transparent 2px);
+  background-size: 26px 26px, 26px 26px;
+  background-position: 0 0, 13px 13px;
+}
+
+/* «Лимон»: лучи солнца из правого верхнего угла и цедра-точками. */
+:root[data-theme='lemon'] body {
+  background-color: var(--bg);
+  background-image:
+    repeating-conic-gradient(from 0deg at 88% 0%, rgba(217, 164, 6, 0.1) 0deg 5deg, transparent 5deg 11deg),
+    radial-gradient(rgba(180, 83, 9, 0.08) 1.4px, transparent 2px);
+  background-size: auto, 18px 18px;
+}
+
+/* «Лаванда»: точечные веточки в колонках со сдвигом. */
+:root[data-theme='lavender'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle, rgba(124, 58, 237, 0.1) 2px, transparent 2.6px),
+    radial-gradient(circle, rgba(124, 58, 237, 0.07) 1.5px, transparent 2px);
+  background-size: 22px 34px, 22px 34px;
+  background-position: 0 0, 11px 17px;
+}
+
+/* «Розовая»: лепестки — мягкие розовые эллипсы и пыльца. */
+:root[data-theme='rose'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 90px 56px at 18% 24%, rgba(255, 79, 154, 0.12), transparent 70%),
+    radial-gradient(ellipse 120px 70px at 82% 62%, rgba(255, 122, 184, 0.09), transparent 70%),
+    radial-gradient(ellipse 70px 44px at 62% 12%, rgba(219, 39, 119, 0.1), transparent 70%),
+    radial-gradient(rgba(255, 79, 154, 0.07) 1.3px, transparent 1.8px);
+  background-size: auto, auto, auto, 24px 24px;
+}
+
+/* «Тёмно-зелёная»: полог леса — пятна света сквозь листву. */
+:root[data-theme='forest'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 190px 115px at 14% 20%, rgba(61, 220, 132, 0.1), transparent 70%),
+    radial-gradient(ellipse 240px 130px at 86% 38%, rgba(61, 220, 132, 0.07), transparent 70%),
+    radial-gradient(ellipse 170px 100px at 58% 86%, rgba(125, 255, 159, 0.06), transparent 70%),
+    radial-gradient(rgba(125, 255, 159, 0.06) 1.2px, transparent 1.7px);
+  background-size: auto, auto, auto, 26px 26px;
+}
+
+/* «Океан»: ряды волн-гребешков. */
+:root[data-theme='ocean'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 50% 0, transparent 58%, rgba(30, 200, 216, 0.1) 62%, transparent 69%),
+    radial-gradient(circle at 50% 0, transparent 58%, rgba(56, 189, 248, 0.08) 62%, transparent 69%);
+  background-size: 42px 22px, 42px 22px;
+  background-position: 0 0, 21px 11px;
+}
+
+/* «Ультрафиолет»: туманность и звёздная пыль. */
+:root[data-theme='violet'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 320px 190px at 22% 28%, rgba(140, 108, 255, 0.16), transparent 70%),
+    radial-gradient(ellipse 280px 170px at 80% 66%, rgba(255, 92, 168, 0.1), transparent 70%),
+    radial-gradient(ellipse 200px 130px at 62% 10%, rgba(108, 92, 255, 0.12), transparent 70%),
+    radial-gradient(rgba(255, 255, 255, 0.22) 1px, transparent 1.5px);
+  background-size: auto, auto, auto, 52px 52px;
+}
+
+/* «Закат»: солнце у горизонта и полосы сумерек. */
+:root[data-theme='sunset'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle 170px at 50% 108%, rgba(255, 122, 61, 0.35), rgba(255, 122, 61, 0.1) 55%, transparent 72%),
+    repeating-linear-gradient(to bottom, transparent 0 26px, rgba(255, 122, 61, 0.03) 26px 27px);
+}
+
+/* «Неон»: светящаяся сетка и звёзды. */
+:root[data-theme='neon'] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 46, 230, 0.06) 1px, transparent 1px),
+    radial-gradient(rgba(0, 240, 255, 0.2) 1px, transparent 1.6px);
+  background-size: 34px 34px, 34px 34px, 58px 58px;
+  background-position: 0 0, 0 0, 17px 17px;
+}
+
 :root[data-theme='rose'] {
   --bg: #1a0f14;
   --bg-elev: #24141c;

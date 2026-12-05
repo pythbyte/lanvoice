@@ -912,6 +912,7 @@
   .composer textarea.input {
     resize: none;
     field-sizing: content;
+    min-width: 0;
     max-height: 120px;
     overflow-y: auto;
     line-height: 1.35;

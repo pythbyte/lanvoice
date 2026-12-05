@@ -3,6 +3,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { LogicalSize } from '@tauri-apps/api/dpi';
   import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { settings } from '../core/settings';
   import { session } from '../core/state';
   import ConnectScreen from './ConnectScreen.svelte';
   import ContextMenu from './ContextMenu.svelte';
@@ -22,18 +23,23 @@
   // Window commands need matching ACL permissions in
   // src-tauri/capabilities/default.json (allow-set-size etc.).
   let appliedOnline: boolean | null = null;
+  let appliedScale: number | null = null;
+
+  const scaled = (w: number, h: number, scale: number) =>
+    new LogicalSize(Math.round(w * scale), Math.round(h * scale));
 
   async function applyWindowSize(inRoom: boolean): Promise<void> {
     if (!isTauri()) return;
     const appWindow = getCurrentWindow();
+    const scale = settings.get().uiScale;
     try {
       if (await appWindow.isMaximized()) await appWindow.unmaximize();
       if (inRoom) {
-        await appWindow.setSize(new LogicalSize(1180, 740));
-        await appWindow.setMinSize(new LogicalSize(860, 560));
+        await appWindow.setSize(scaled(1180, 740, scale));
+        await appWindow.setMinSize(scaled(860, 560, scale));
       } else {
-        await appWindow.setMinSize(new LogicalSize(420, 480));
-        await appWindow.setSize(new LogicalSize(480, 560));
+        await appWindow.setMinSize(scaled(420, 480, scale));
+        await appWindow.setSize(scaled(480, 560, scale));
       }
       await appWindow.center();
     } catch (e) {
@@ -41,16 +47,51 @@
     }
   }
 
-  onMount(() =>
-    session.subscribe((s) => {
+  /** After a scale increase the window's minimum grows with it; if the
+   * current window is below the new minimum, enlarge it to fit — the
+   * layout must never be squeezed below its designed CSS size. */
+  async function ensureWindowFitsScale(): Promise<void> {
+    if (!isTauri()) return;
+    const appWindow = getCurrentWindow();
+    const scale = settings.get().uiScale;
+    const inRoom =
+      session.get().status === 'online' || session.get().status === 'reconnecting';
+    const minW = Math.round((inRoom ? 860 : 420) * scale);
+    const minH = Math.round((inRoom ? 560 : 480) * scale);
+    try {
+      await appWindow.setMinSize(new LogicalSize(minW, minH));
+      const factor = await appWindow.scaleFactor();
+      const logical = (await appWindow.innerSize()).toLogical(factor);
+      if (logical.width < minW || logical.height < minH) {
+        await appWindow.setSize(
+          new LogicalSize(Math.max(Math.round(logical.width), minW), Math.max(Math.round(logical.height), minH))
+        );
+      }
+    } catch (e) {
+      console.error('window scale fit failed', e);
+    }
+  }
+
+  onMount(() => {
+    const unsubSession = session.subscribe((s) => {
       // 'reconnecting' stays in the room layout: the session is being
       // restored, not left.
       const inRoom = s.status === 'online' || s.status === 'reconnecting';
       if (appliedOnline === inRoom) return;
       appliedOnline = inRoom;
       void applyWindowSize(inRoom);
-    })
-  );
+    });
+    const unsubSettings = settings.subscribe((s) => {
+      if (appliedScale === s.uiScale) return;
+      const first = appliedScale === null;
+      appliedScale = s.uiScale;
+      if (!first) void ensureWindowFitsScale();
+    });
+    return () => {
+      unsubSession();
+      unsubSettings();
+    };
+  });
 </script>
 
 <div class="app">

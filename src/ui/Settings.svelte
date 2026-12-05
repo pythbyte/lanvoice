@@ -476,6 +476,29 @@
           {#if $localStats.adaptLevel > 0}При плохой сети включена адаптация (уровень {$localStats.adaptLevel}): битрейт и разрешение снижены автоматически.{/if}
         </div>
       {:else}
+        <label>
+          <span class="dim">Масштаб интерфейса</span>
+          <select
+            class="input"
+            value={String($settings.uiScale)}
+            onchange={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) })}
+          >
+            <option value="0.75">75%</option>
+            <option value="0.8">80%</option>
+            <option value="0.85">85%</option>
+            <option value="0.9">90%</option>
+            <option value="0.95">95%</option>
+            <option value="1">100%</option>
+            <option value="1.05">105%</option>
+            <option value="1.1">110%</option>
+            <option value="1.15">115%</option>
+            <option value="1.2">120%</option>
+            <option value="1.25">125%</option>
+          </select>
+        </label>
+        <div class="dim small-text">
+          Масштаб применяется пропорционально ко всему интерфейсу. Минимальный размер окна растёт вместе с масштабом, чтобы элементы не сжимались и не перекрывались.
+        </div>
         <div class="themes">
           {#each themes as t (t.id)}
             <button class="theme" class:sel={$settings.theme === t.id} onclick={() => updateSettings({ theme: t.id })}>

@@ -39,6 +39,8 @@ export interface Settings {
   soundsEnabled: boolean;
   /** 0..1 UI sound volume. */
   soundVolume: number;
+  /** Interface scale factor (CSS zoom), 0.75..1.25 in 5% steps. */
+  uiScale: number;
 }
 
 export interface ScreenQuality {
@@ -87,7 +89,8 @@ const defaults: Settings = {
   screenAudio: true,
   serverName: '',
   soundsEnabled: true,
-  soundVolume: 0.6
+  soundVolume: 0.6,
+  uiScale: 1
 };
 
 const KEY = 'lanvoice.settings';
@@ -141,7 +144,8 @@ function load(): Settings {
       screenAudio: bool('screenAudio'),
       serverName: str('serverName').trim().slice(0, 48),
       soundsEnabled: bool('soundsEnabled'),
-      soundVolume: num('soundVolume', 0, 1)
+      soundVolume: num('soundVolume', 0, 1),
+      uiScale: Math.round(num('uiScale', 0.75, 1.25) * 20) / 20
     };
     return merged;
   } catch {

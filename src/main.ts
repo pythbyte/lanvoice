@@ -12,6 +12,9 @@ let appliedTheme: ThemeId | null = null;
 
 settings.subscribe((s) => {
   document.documentElement.dataset.theme = s.theme;
+  // Whole-interface scaling via CSS zoom: every px size (fonts, paddings,
+  // icon attributes) scales proportionally, nothing reflows squeezed.
+  document.documentElement.style.zoom = String(s.uiScale);
   if (s.theme === appliedTheme) return;
   appliedTheme = s.theme;
   const scheme = themeScheme(s.theme);
