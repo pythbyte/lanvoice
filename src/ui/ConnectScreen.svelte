@@ -7,6 +7,7 @@
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
+  import P2pDebug from './P2pDebug.svelte';
 
   let mode = $state<'join' | 'host' | 'code'>('join');
   let addr = $state($settings.lastAddr);
@@ -20,6 +21,7 @@
   let answerForCode = $state('');
   let codeStatus = $state('');
   let codeBusy = $state(false);
+  let showDebug = $state(false);
 
   let discovered = $state<DiscoveredServer[]>([]);
   let scanning = $state(false);
@@ -209,6 +211,7 @@
         >
           Создать ответный код
         </button>
+        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
       </div>
       {#if answerCode}
         <label>
@@ -276,6 +279,10 @@
       </button>
     {/if}
   </div>
+
+  {#if showDebug}
+    <P2pDebug onclose={() => (showDebug = false)} />
+  {/if}
 </div>
 
 <style>

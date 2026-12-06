@@ -1,0 +1,127 @@
+<script lang="ts">
+  import { clearP2pDebugLog, getP2pDebugSnapshot } from '../core/p2p';
+  import Icon from './Icon.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
+
+  let text = $state('Собираем диагностику…');
+  let busy = $state(false);
+  let copied = $state('');
+
+  async function refresh() {
+    busy = true;
+    try {
+      text = await getP2pDebugSnapshot();
+    } catch (e) {
+      text = `Ошибка сбора диагностики: ${String(e)}`;
+    }
+    busy = false;
+  }
+
+  $effect(() => {
+    void refresh();
+  });
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = 'Скопировано — вставьте этот текст в сообщение';
+    } catch {
+      copied = 'Не удалось скопировать — выделите текст и скопируйте вручную';
+    }
+  }
+
+  function clearLog() {
+    clearP2pDebugLog();
+    copied = '';
+    void refresh();
+  }
+</script>
+
+<div class="backdrop" role="presentation" onclick={onclose}>
+  <div
+    class="modal panel"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Диагностика P2P"
+    onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => e.key === 'Escape' && onclose()}
+    tabindex="-1"
+  >
+    <div class="head">
+      <h2>Диагностика P2P</h2>
+      <button class="icon-btn small" title="Закрыть" onclick={onclose}>
+        <Icon name="close" size={16} />
+      </button>
+    </div>
+
+    <p class="dim small-text">
+      Журнал событий ICE/DTLS этой стороны и живой снимок getStats() по соединениям.
+      После неудачной попытки нажмите «Обновить», затем «Копировать» и пришлите текст
+      разработчику. Снимок нужен с обеих машин (хоста и гостя).
+    </p>
+
+    <textarea class="input code-box" readonly rows="18" value={text}></textarea>
+
+    <div class="btn-row">
+      <button class="btn small primary" disabled={busy} onclick={() => void refresh()}>
+        {busy ? 'Собираем…' : 'Обновить'}
+      </button>
+      <button class="btn small" onclick={() => void copy()}>Копировать</button>
+      <button class="btn small" onclick={clearLog}>Очистить журнал</button>
+      <button class="btn small" onclick={onclose}>Закрыть</button>
+      {#if copied}
+        <span class="dim small-text">{copied}</span>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: grid;
+    place-items: center;
+    z-index: 120;
+    padding: 16px;
+  }
+  .modal {
+    width: min(720px, 100%);
+    max-height: 92vh;
+    overflow-y: auto;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  h2 {
+    margin: 0;
+    font-size: 17px;
+  }
+  .small-text {
+    font-size: 13px;
+    margin: 0;
+  }
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .code-box {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text);
+    word-break: break-all;
+    resize: vertical;
+    white-space: pre;
+  }
+</style>

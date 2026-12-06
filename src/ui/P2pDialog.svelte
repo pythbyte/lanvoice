@@ -2,6 +2,7 @@
   import { acceptAnswerCode, closeHostPairing, createHostOfferCode } from '../core/p2p';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
+  import P2pDebug from './P2pDebug.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -16,6 +17,7 @@
 
   let pairings = $state<Pairing[]>([]);
   let creating = $state(false);
+  let showDebug = $state(false);
 
   function setStatus(pairId: string, status: string) {
     const p = pairings.find((x) => x.pairId === pairId);
@@ -113,9 +115,12 @@
       в комнате одновременно.
     </p>
 
-    <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
-      {creating ? 'Создание кода…' : 'Создать код приглашения'}
-    </button>
+    <div class="btn-row">
+      <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
+        {creating ? 'Создание кода…' : 'Создать код приглашения'}
+      </button>
+      <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+    </div>
 
     {#each pairings as p, i (p.pairId)}
       <div class="pairing">
@@ -156,6 +161,10 @@
       </div>
     {/each}
   </div>
+
+  {#if showDebug}
+    <P2pDebug onclose={() => (showDebug = false)} />
+  {/if}
 </div>
 
 <style>
@@ -200,9 +209,6 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-  }
-  .modal > .btn {
-    align-self: flex-start;
   }
   .btn-row {
     display: flex;

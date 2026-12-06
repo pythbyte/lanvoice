@@ -15,6 +15,132 @@ interface CodePayload {
   pair?: string;
 }
 
+// --- P2P diagnostics -------------------------------------------------------
+// Timestamped ring buffer of pairing events (gathering, state changes,
+// code encode/decode, failures) shown in the P2pDebug dialog so a failed
+// manual handshake can be diagnosed from the text the user copies out of
+// the app. The snapshot also embeds a live getStats() dump per pairing PC.
+
+interface P2pDebugEntry {
+  at: number;
+  scope: string;
+  msg: string;
+}
+
+const p2pDebugEntries: P2pDebugEntry[] = [];
+const p2pDebugStart = Date.now();
+const P2P_DEBUG_MAX = 400;
+
+function dbg(scope: string, msg: string): void {
+  p2pDebugEntries.push({ at: Date.now(), scope, msg });
+  if (p2pDebugEntries.length > P2P_DEBUG_MAX) {
+    p2pDebugEntries.splice(0, p2pDebugEntries.length - P2P_DEBUG_MAX);
+  }
+}
+
+export function clearP2pDebugLog(): void {
+  p2pDebugEntries.length = 0;
+}
+
+function candidateSummary(sdp: string | null | undefined): string {
+  if (!sdp) return '(no sdp)';
+  const cands = sdp
+    .split(/\r?\n/)
+    .filter((l) => l.startsWith('a=candidate:'))
+    .map((l) => {
+      const p = l.slice('a=candidate:'.length).split(/\s+/);
+      const typ = p[p.indexOf('typ') + 1] ?? '?';
+      return `${typ} ${p[4]}:${p[5]}`;
+    });
+  return cands.length ? cands.join(', ') : '(no candidates)';
+}
+
+function sdpFieldsSummary(sdp: string | null | undefined): string {
+  if (!sdp) return '(no sdp)';
+  const lines = sdp.split(/\r?\n/);
+  const get = (prefix: string): string =>
+    (lines.find((l) => l.startsWith(prefix)) ?? '').slice(prefix.length).trim();
+  const ufrag = get('a=ice-ufrag:');
+  const pwd = get('a=ice-pwd:');
+  const fp = get('a=fingerprint:');
+  const setup = get('a=setup:');
+  return `ufrag=${ufrag || '?'} pwd=[${pwd.slice(0, 2)}… len ${pwd.length}] fp=${fp.slice(0, 11)}… setup=${setup || '?'} cands=[${candidateSummary(sdp)}]`;
+}
+
+function statStr(v: unknown): string {
+  return v === undefined || v === null ? '-' : String(v);
+}
+
+async function statsSnapshot(pc: RTCPeerConnection): Promise<string> {
+  const head = `iceGathering=${pc.iceGatheringState} ice=${pc.iceConnectionState} conn=${pc.connectionState} sig=${pc.signalingState}`;
+  try {
+    const report = await pc.getStats();
+    const byId = new Map<string, Record<string, unknown>>();
+    report.forEach((entry) => {
+      byId.set(entry.id, entry as unknown as Record<string, unknown>);
+    });
+    const addrOf = (id: unknown): string => {
+      const e = typeof id === 'string' ? byId.get(id) : undefined;
+      return e ? `${statStr(e.candidateType)} ${statStr(e.address)}:${statStr(e.port)}` : statStr(id);
+    };
+    const lines = [head];
+    report.forEach((entry) => {
+      const s = entry as unknown as Record<string, unknown>;
+      switch (s.type) {
+        case 'candidate-pair':
+          lines.push(
+            `pair state=${statStr(s.state)} nominated=${statStr(s.nominated)} local=[${addrOf(s.localCandidateId)}] remote=[${addrOf(s.remoteCandidateId)}] sent=${statStr(s.bytesSent)} recv=${statStr(s.bytesReceived)} checks=${statStr(s.requestsSent)}/${statStr(s.responsesReceived)} consent=${statStr(s.consentRequestsSent)}/${statStr(s.consentResponsesReceived)}`
+          );
+          break;
+        case 'local-candidate':
+        case 'remote-candidate':
+          lines.push(
+            `${String(s.type)} ${statStr(s.candidateType)} ${statStr(s.address)}:${statStr(s.port)} ${statStr(s.protocol)}${s.relayProtocol ? ` via ${statStr(s.relayProtocol)}` : ''}`
+          );
+          break;
+        case 'transport':
+          lines.push(
+            `transport dtls=${statStr(s.dtlsState)} packets=${statStr(s.packetsSent)}/${statStr(s.packetsReceived)} bytes=${statStr(s.bytesSent)}/${statStr(s.bytesReceived)}`
+          );
+          break;
+        case 'data-channel':
+          lines.push(
+            `data-channel ${statStr(s.label)} state=${statStr(s.state)} sent=${statStr(s.messagesSent)} recv=${statStr(s.messagesReceived)}`
+          );
+          break;
+      }
+    });
+    return lines.join('\n');
+  } catch (e) {
+    return `${head}\ngetStats failed: ${String(e)}`;
+  }
+}
+
+/** Full diagnostic text for the P2pDebug dialog: event log plus a live
+ * getStats() dump for the guest PC and every host pairing. */
+export async function getP2pDebugSnapshot(): Promise<string> {
+  const sections: string[] = [
+    'LanVoice P2P diagnostics',
+    `time: ${new Date().toISOString()}`,
+    `ua: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'n/a'}`,
+    '',
+    '--- events (oldest first) ---'
+  ];
+  if (p2pDebugEntries.length === 0) sections.push('(empty)');
+  for (const e of p2pDebugEntries) {
+    sections.push(`[+${e.at - p2pDebugStart}ms] ${e.scope}: ${e.msg}`);
+  }
+  sections.push('', '--- guest pc stats ---');
+  sections.push(guestPc ? await statsSnapshot(guestPc) : '(no guest pairing created)');
+  sections.push('', '--- host pairings stats ---');
+  if (hostPairings.size === 0) sections.push('(no host pairings)');
+  for (const [pairId, pairing] of hostPairings) {
+    sections.push(`pair ${pairId}:`);
+    sections.push(await statsSnapshot(pairing.pc));
+  }
+  return sections.join('\n');
+}
+
 /** Strip a datachannel-only SDP to the lines signaling actually needs
  * and keep only the best UDP candidates (srflx first, then host, max 8):
  * the full SDP with every gathered candidate is several KB of codes. */
@@ -544,6 +670,7 @@ async function decodeCode(code: string, expected: CodePayload['kind']): Promise<
     }
     return parsed as CodePayload;
   } catch (e) {
+    dbg('decode', `failed (expected ${expected}): ${e instanceof Error ? e.message : String(e)}`);
     if (e instanceof Error && (e.message.includes('Не похоже') || e.message.includes('Код подключения'))) {
       throw e;
     }
@@ -554,12 +681,26 @@ async function decodeCode(code: string, expected: CodePayload['kind']): Promise<
 /** Wait until ICE gathering finishes (or a timeout), so the code carries
  * srflx candidates already and no trickle phase is needed afterwards. */
 function waitIceGathered(pc: RTCPeerConnection, timeoutMs = 10000): Promise<void> {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  if (pc.iceGatheringState === 'complete') {
+    dbg('ice', 'gathering already complete');
+    return Promise.resolve();
+  }
+  const started = Date.now();
   return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, timeoutMs);
+    const timer = window.setTimeout(() => {
+      dbg(
+        'ice',
+        `gathering TIMEOUT after ${Date.now() - started}ms state=${pc.iceGatheringState} cands=[${candidateSummary(pc.localDescription?.sdp)}]`
+      );
+      resolve();
+    }, timeoutMs);
     pc.onicecandidate = (e) => {
-      if (!e.candidate) {
+      if (e.candidate) {
+        const c = e.candidate;
+        dbg('ice', `candidate ${c.type ?? '?'} ${c.address ?? '?'}:${c.port} ${c.protocol}`);
+      } else {
         window.clearTimeout(timer);
+        dbg('ice', `gathering complete in ${Date.now() - started}ms`);
         resolve();
       }
     };
@@ -595,6 +736,7 @@ export async function acceptOfferCode(
   code: string
 ): Promise<{ answerCode: string; opened: Promise<void> }> {
   const payload = await decodeCode(code, 'offer');
+  dbg('guest', `offer code decoded pair=${payload.pair ?? '-'} ${sdpFieldsSummary(payload.sdp.sdp)}`);
   closeGuest();
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
   guestPc = pc;
@@ -608,24 +750,44 @@ export async function acceptOfferCode(
   opened.catch(() => undefined);
   pc.ondatachannel = (e) => {
     guestDc = e.channel;
-    guestDc.onopen = () => resolveOpen();
-    guestDc.onclose = () => rejectOpen(new Error('P2P-канал закрыт'));
+    dbg('guest', `datachannel received label=${e.channel.label}`);
+    guestDc.onopen = () => {
+      dbg('guest', 'datachannel OPEN');
+      resolveOpen();
+    };
+    guestDc.onclose = () => {
+      dbg('guest', 'datachannel closed');
+      rejectOpen(new Error('P2P-канал закрыт'));
+    };
   };
   pc.onconnectionstatechange = () => {
+    dbg('guest', `connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
       rejectOpen(new Error('Не удалось установить P2P-соединение (ICE)'));
     }
   };
-  await pc.setRemoteDescription(payload.sdp);
+  pc.oniceconnectionstatechange = () => {
+    dbg('guest', `iceConnectionState=${pc.iceConnectionState} conn=${pc.connectionState}`);
+  };
+  try {
+    await pc.setRemoteDescription(payload.sdp);
+    dbg('guest', 'setRemoteDescription(offer) OK');
+  } catch (e) {
+    dbg('guest', `setRemoteDescription(offer) FAILED: ${String(e)}`);
+    throw e;
+  }
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
   await waitIceGathered(pc);
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать ответный код');
+  dbg('guest', `local description gathered: ${sdpFieldsSummary(local.sdp)}`);
   let answerCode: string;
   try {
     answerCode = await encodeCode({ kind: 'answer', sdp: local.toJSON(), pair: payload.pair });
+    dbg('guest', `answer code created len=${answerCode.length} prefix=${answerCode.slice(0, 2)} pair=${payload.pair ?? '-'}`);
   } catch (e) {
+    dbg('guest', `answer code encode FAILED: ${String(e)}`);
     closeGuest();
     throw e;
   }
@@ -694,8 +856,10 @@ export async function createHostOfferCode(
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
   const pairing: HostPairing = { pc, ws: null };
   hostPairings.set(pairId, pairing);
+  dbg('host', `creating invitation pair=${pairId}`);
   const dc = pc.createDataChannel('lanvoice-signaling', { ordered: true });
   dc.onopen = () => {
+    dbg('host', `pair ${pairId}: datachannel OPEN`);
     onState?.('Друг подключился, канал открыт');
     const ws = new WebSocket(localWsUrl);
     pairing.ws = ws;
@@ -710,6 +874,7 @@ export async function createHostOfferCode(
     }
   };
   dc.onclose = () => {
+    dbg('host', `pair ${pairId}: datachannel closed`);
     try {
       pairing.ws?.close();
     } catch {
@@ -719,18 +884,25 @@ export async function createHostOfferCode(
     onState?.('Отключён');
   };
   pc.onconnectionstatechange = () => {
+    dbg('host', `pair ${pairId}: connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
     if (pc.connectionState === 'failed') onState?.('ICE-подключение не удалось');
     else if (pc.connectionState === 'connected') onState?.('ICE соединён, ждём канал…');
+  };
+  pc.oniceconnectionstatechange = () => {
+    dbg('host', `pair ${pairId}: iceConnectionState=${pc.iceConnectionState} conn=${pc.connectionState}`);
   };
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   await waitIceGathered(pc);
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать код приглашения');
+  dbg('host', `pair ${pairId}: local description gathered: ${sdpFieldsSummary(local.sdp)}`);
   let code: string;
   try {
     code = await encodeCode({ kind: 'offer', sdp: local.toJSON(), pair: pairId });
+    dbg('host', `pair ${pairId}: offer code created len=${code.length} prefix=${code.slice(0, 2)}`);
   } catch (e) {
+    dbg('host', `pair ${pairId}: offer code encode FAILED: ${String(e)}`);
     closeHostPairing(pairId);
     throw e;
   }
@@ -741,10 +913,12 @@ export async function createHostOfferCode(
 export async function acceptAnswerCode(code: string): Promise<void> {
   if (hostPairings.size === 0) throw new Error('Сначала создайте код приглашения');
   const payload = await decodeCode(code, 'answer');
+  dbg('host', `answer code decoded pair=${payload.pair ?? '-'} ${sdpFieldsSummary(payload.sdp.sdp)}`);
   let pairing: HostPairing | undefined;
   if (payload.pair) {
     pairing = hostPairings.get(payload.pair);
     if (!pairing) {
+      dbg('host', `answer pair=${payload.pair} matches no active invitation (active: ${[...hostPairings.keys()].join(', ') || 'none'})`);
       throw new Error('Ответный код не соответствует ни одному активному приглашению');
     }
   } else if (hostPairings.size === 1) {
@@ -759,5 +933,11 @@ export async function acceptAnswerCode(code: string): Promise<void> {
     if (pairing.pc.remoteDescription) return;
     throw new Error('Приглашение больше не активно: локальное предложение не установлено');
   }
-  await pairing.pc.setRemoteDescription(payload.sdp);
+  try {
+    await pairing.pc.setRemoteDescription(payload.sdp);
+    dbg('host', `setRemoteDescription(answer) OK sig=${pairing.pc.signalingState}`);
+  } catch (e) {
+    dbg('host', `setRemoteDescription(answer) FAILED: ${String(e)}`);
+    throw e;
+  }
 }
