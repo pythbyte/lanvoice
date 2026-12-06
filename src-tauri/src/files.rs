@@ -26,7 +26,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     time::timeout,
 };
 use tokio_util::io::ReaderStream;
@@ -235,8 +235,29 @@ async fn ensure_server(state: &AppState) -> Result<(u16, String), String> {
                 .with_state(state.files.clone());
             let tls = generated.tls;
             tauri::async_runtime::spawn(async move {
-                let _ = server::serve_router_tls(listener, app, &tls).await;
+                if let Err(e) = server::serve_router_tls(listener, app, &tls).await {
+                    eprintln!("lanvoice file server stopped: {e}");
+                }
             });
+            // Self-check: the listener is already bound above, so the kernel
+            // completes handshakes into its backlog even before the accept
+            // loop runs — a failed connect here means the socket died with
+            // the serve task (TLS setup error, into_std failure, ...).
+            // Fail the share loudly instead of handing clients a dead URL.
+            match timeout(
+                Duration::from_secs(2),
+                TcpStream::connect(("127.0.0.1", port)),
+            )
+            .await
+            {
+                Ok(Ok(_)) => {}
+                _ => {
+                    return Err(
+                        "Файловый сервер недоступен (локальная проверка не прошла)"
+                            .to_string(),
+                    )
+                }
+            }
             Ok::<FileServerInfo, String>(FileServerInfo {
                 port,
                 fingerprint: generated.fingerprint,
@@ -244,6 +265,66 @@ async fn ensure_server(state: &AppState) -> Result<(u16, String), String> {
         })
         .await?;
     Ok((info.port, info.fingerprint.clone()))
+}
+
+/// Preference between a sharer's interface addresses in an offer:
+/// private IPv4 first, then CGNAT, then link-local / IPv6 unique-local,
+/// global IPv6 last (the downloader cannot even dial those today — its
+/// URL validator only accepts private-range literals).
+fn share_addr_score(ip: &IpAddr) -> u8 {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            if o[0] == 10
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+            {
+                0
+            } else if o[0] == 100 && (64..=127).contains(&o[1]) {
+                1
+            } else if o[0] == 169 && o[1] == 254 {
+                3
+            } else {
+                2
+            }
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_unique_local() {
+                1
+            } else if v6.is_unicast_link_local() {
+                3
+            } else {
+                4
+            }
+        }
+    }
+}
+
+/// All equivalent download URLs for one offer: the primary address (the
+/// one `lan_ip` resolved for this session) first, then the sharer's other
+/// interface addresses, best-scored first, capped. Every URL differs only
+/// in the dialed address — same port, token and pinned certificate — so
+/// a downloader can simply try the next one when connecting fails.
+fn build_share_urls(primary: IpAddr, others: &[IpAddr], port: u16, token: &str) -> Vec<String> {
+    let mut rest: Vec<IpAddr> = others
+        .iter()
+        .copied()
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && *ip != primary)
+        .collect();
+    rest.sort_by_key(|ip| share_addr_score(ip));
+    rest.dedup();
+    let mut ips: Vec<IpAddr> = vec![primary];
+    ips.extend(rest);
+    ips.truncate(8);
+    ips.iter()
+        .map(|ip| {
+            if ip.is_ipv6() {
+                format!("https://[{ip}]:{port}/f/{token}")
+            } else {
+                format!("https://{ip}:{port}/f/{token}")
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -290,16 +371,19 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
             },
         );
     }
+    let other_ips: Vec<IpAddr> = local_ip_address::list_afinet_netifas()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, addr)| addr)
+        .collect();
+    let urls = build_share_urls(ip, &other_ips, port, &token);
     Ok(FileOffer {
         id: token.clone(),
         from: String::new(),
         name,
         size: meta.len(),
-        url: if ip.is_ipv6() {
-            format!("https://[{ip}]:{port}/f/{token}")
-        } else {
-            format!("https://{ip}:{port}/f/{token}")
-        },
+        url: urls.first().cloned().unwrap_or_default(),
+        urls,
         fingerprint,
         hash,
     })
@@ -496,23 +580,46 @@ async fn finish_download(
     Err("Не удалось сохранить файл".into())
 }
 
-async fn stream_to(
+/// Flatten an error with its source chain ("error sending request for
+/// url (...): client error (Connect): tcp connect error: Connection
+/// refused (os error 10061)") — reqwest's Display alone hides whether the
+/// peer refused, timed out, or failed the TLS handshake.
+fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = err.to_string();
+    let mut source = err.source();
+    while let Some(s) = source {
+        out.push_str(": ");
+        out.push_str(&s.to_string());
+        source = s.source();
+    }
+    out
+}
+
+/// Why one candidate address failed: `Transport` errors happen before any
+/// response headers (connect refused/timeout, TLS handshake) and are
+/// worth retrying on the sharer's next address; `Fatal` errors mean that
+/// address answered and spoke to us — retrying elsewhere cannot help.
+enum AttemptError {
+    Transport(String),
+    Fatal(String),
+}
+
+impl From<String> for AttemptError {
+    fn from(message: String) -> Self {
+        AttemptError::Fatal(message)
+    }
+}
+
+async fn stream_to_candidate(
     app: &AppHandle,
     id: &str,
+    client: &reqwest::Client,
     parsed: &ParsedDownload,
     dir: &Path,
     name: &str,
     hash: &str,
     ctl: &Arc<DownloadCtl>,
-) -> Result<DownloadOutcome, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .use_preconfigured_tls((*crate::tls::client_config(&parsed.fingerprint)?).clone())
-        .build()
-        .map_err(|e| e.to_string())?;
-
+) -> Result<DownloadOutcome, AttemptError> {
     // Download into a deterministic `.part` first; the destination is only
     // replaced after the body is complete and verified. An existing part
     // (paused / interrupted earlier) resumes via a Range request.
@@ -533,8 +640,10 @@ async fn stream_to(
         }
         let response = timeout(HEADER_TIMEOUT, request.send())
             .await
-            .map_err(|_| "Таймаут подключения к пиру".to_string())?
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| {
+                AttemptError::Transport("Таймаут подключения к пиру".to_string())
+            })?
+            .map_err(|e| AttemptError::Transport(error_chain(&e)))?;
 
         if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && use_range {
             // The part already covers the whole file, or it is garbage.
@@ -542,7 +651,9 @@ async fn stream_to(
             if !hash.is_empty()
                 && sha256_file(&temp).await.ok().as_deref() == Some(hash)
             {
-                return finish_download(&temp, dir, name, hash, offset, offset).await;
+                return finish_download(&temp, dir, name, hash, offset, offset)
+                    .await
+                    .map_err(AttemptError::Fatal);
             }
             let _ = tokio::fs::remove_file(&temp).await;
             offset = 0;
@@ -550,19 +661,26 @@ async fn stream_to(
             continue;
         }
         if !response.status().is_success() {
-            return Err(format!("Сервер ответил {}", response.status()));
+            return Err(AttemptError::Fatal(format!(
+                "Сервер ответил {}",
+                response.status()
+            )));
         }
         let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let base = if partial { offset } else { 0 };
         let total = base + response.content_length().unwrap_or(0);
         if total > MAX_DOWNLOAD_BYTES {
             let _ = tokio::fs::remove_file(&temp).await;
-            return Err("Файл превышает допустимый размер".into());
+            return Err(AttemptError::Fatal(
+                "Файл превышает допустимый размер".into(),
+            ));
         }
 
         match download_body(app, id, response, &temp, base, total, partial, ctl).await {
             Ok(BodyOutcome::Complete(received)) => {
-                return finish_download(&temp, dir, name, hash, received, total).await
+                return finish_download(&temp, dir, name, hash, received, total)
+                    .await
+                    .map_err(AttemptError::Fatal)
             }
             Ok(BodyOutcome::Paused) => {
                 return Ok(DownloadOutcome {
@@ -578,9 +696,43 @@ async fn stream_to(
                 })
             }
             // Transport errors keep the `.part` so a retry resumes.
-            Err(message) => return Err(message),
+            Err(message) => return Err(AttemptError::Fatal(message)),
         }
     }
+}
+
+async fn stream_to(
+    app: &AppHandle,
+    id: &str,
+    candidates: &[ParsedDownload],
+    dir: &Path,
+    name: &str,
+    hash: &str,
+    ctl: &Arc<DownloadCtl>,
+) -> Result<DownloadOutcome, String> {
+    let first = candidates
+        .first()
+        .ok_or_else(|| "Нет адресов для загрузки".to_string())?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .use_preconfigured_tls((*crate::tls::client_config(&first.fingerprint)?).clone())
+        .build()
+        .map_err(|e| error_chain(&e))?;
+
+    // Candidates are the same server on different interface addresses:
+    // connection-level failures fall through to the next address, anything
+    // past response headers is final for this attempt.
+    let mut last_transport = String::new();
+    for parsed in candidates {
+        match stream_to_candidate(app, id, &client, parsed, dir, name, hash, ctl).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(AttemptError::Transport(message)) => last_transport = message,
+            Err(AttemptError::Fatal(message)) => return Err(message),
+        }
+    }
+    Err(last_transport)
 }
 
 enum BodyOutcome {
@@ -624,7 +776,7 @@ async fn download_body(
             Err(_) => return Err("Таймаут: пир перестал отвечать".into()),
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => break,
-            Ok(Err(e)) => return Err(e.to_string()),
+            Ok(Err(e)) => return Err(error_chain(&e)),
         };
         received += chunk.len() as u64;
         if received > MAX_DOWNLOAD_BYTES {
@@ -685,6 +837,7 @@ async fn download_inner(
     state: &AppState,
     id: &str,
     url: &str,
+    urls: &[String],
     name: &str,
     fingerprint: &str,
     hash: &str,
@@ -693,7 +846,18 @@ async fn download_inner(
         return Err("Некорректный идентификатор загрузки".into());
     }
     let hash = normalize_hash(hash)?;
-    let parsed = validate_download_url(url, fingerprint)?;
+    // The primary URL is validated strictly (as before); alternate
+    // addresses from multi-homed offers are validated too but silently
+    // dropped when malformed — they are only fallbacks.
+    let primary = validate_download_url(url, fingerprint)?;
+    let mut candidates = vec![primary];
+    for alt in urls {
+        if let Ok(parsed) = validate_download_url(alt, fingerprint) {
+            if !candidates.iter().any(|c| c.url == parsed.url) {
+                candidates.push(parsed);
+            }
+        }
+    }
     let dir = download_dir(app)?;
     tokio::fs::create_dir_all(&dir)
         .await
@@ -705,7 +869,7 @@ async fn download_inner(
         .lock()
         .unwrap()
         .insert(id.to_string(), ctl.clone());
-    let result = stream_to(app, id, &parsed, &dir, name, &hash, &ctl).await;
+    let result = stream_to(app, id, &candidates, &dir, name, &hash, &ctl).await;
     state.downloads.lock().unwrap().remove(id);
     result
 }
@@ -716,6 +880,7 @@ pub async fn download_file(
     state: State<'_, AppState>,
     id: String,
     url: String,
+    urls: Vec<String>,
     name: String,
     fingerprint: String,
     hash: String,
@@ -724,7 +889,7 @@ pub async fn download_file(
     // the "downloading" state (validation and setup errors included).
     // Paused/cancelled outcomes resolve normally — the return value tells
     // the UI which one happened, no error event is emitted for them.
-    match download_inner(&app, &state, &id, &url, &name, &fingerprint, &hash).await {
+    match download_inner(&app, &state, &id, &url, &urls, &name, &fingerprint, &hash).await {
         Ok(outcome) => {
             if outcome.status == "done" {
                 let _ = app.emit(
@@ -1111,6 +1276,28 @@ mod tests {
         prune_expired(&mut files, now);
         assert!(!files.contains_key("old"));
         assert!(files.contains_key("fresh"));
+    }
+
+    #[test]
+    fn share_urls_put_primary_first_and_dedupe() {
+        let primary: IpAddr = "192.168.10.8".parse().unwrap();
+        let others: Vec<IpAddr> = vec![
+            "192.168.10.8".parse().unwrap(), // duplicate of primary
+            "169.254.83.107".parse().unwrap(), // link-local: scored last
+            "100.64.0.5".parse().unwrap(),     // CGNAT range
+            "192.168.56.1".parse().unwrap(),   // private
+            "127.0.0.1".parse().unwrap(),      // loopback: dropped
+        ];
+        let urls = build_share_urls(primary, &others, 58550, "abc123");
+        assert_eq!(
+            urls,
+            vec![
+                "https://192.168.10.8:58550/f/abc123",
+                "https://192.168.56.1:58550/f/abc123",
+                "https://100.64.0.5:58550/f/abc123",
+                "https://169.254.83.107:58550/f/abc123",
+            ]
+        );
     }
 
     #[test]

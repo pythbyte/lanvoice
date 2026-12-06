@@ -64,6 +64,16 @@ pub struct FileOffer {
     #[ts(type = "number")]
     pub size: u64,
     pub url: String,
+    /// Every equivalent download URL for this offer (same port, token and
+    /// certificate on each of the sharer's interface addresses), best
+    /// guess first. A multi-homed sharer (physical LAN + VPN/overlay +
+    /// hotspot adapters) cannot know which of its addresses a given peer
+    /// can route to — the host's primary LAN IP is unreachable for peers
+    /// who joined over an overlay — so downloaders try each in order.
+    /// `url` duplicates the first entry for older clients. Empty for
+    /// offers from older builds.
+    #[serde(default)]
+    pub urls: Vec<String>,
     /// SHA-256 fingerprint (hex) of the peer's file-server TLS certificate.
     /// The URL is `https://…`; the downloader must pin this certificate.
     #[serde(default)]

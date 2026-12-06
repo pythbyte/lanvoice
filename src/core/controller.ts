@@ -956,6 +956,15 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     toName: p.to ? session.get().meName : '',
     direction: 'in',
     url: offer.url,
+    // Alternate sharer addresses (same port/token/cert): primary first,
+    // then any plausible-looking extras newer builds attach. Older offers
+    // carry none — the single `url` is all we get.
+    urls: [
+      offer.url,
+      ...(Array.isArray(offer.urls)
+        ? offer.urls.filter((u) => u !== offer.url && isPlausibleOfferUrl(u))
+        : [])
+    ],
     fingerprint,
     hash,
     status: 'offered',
@@ -1699,6 +1708,7 @@ function pendingTransfer(path: string, to: string | null): Transfer {
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
     direction: 'out',
     url: '',
+    urls: [],
     fingerprint: '',
     hash: '',
     status: 'preparing',
@@ -1718,6 +1728,7 @@ async function sharePending(pending: Transfer, to: string | null): Promise<void>
       name: offer.name,
       size: offer.size,
       url: offer.url,
+      urls: Array.isArray(offer.urls) ? offer.urls : [],
       fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
       hash: normalizeFingerprint(offer.hash ?? ''),
       status: 'offered'
@@ -1787,7 +1798,7 @@ function startDownload(t: Transfer): void {
   activeDownloads.add(t.id);
   patchTransfer(t.id, { status: 'downloading', error: '' });
   ipc
-    .downloadFile(t.id, t.url, t.name, t.fingerprint, t.hash)
+    .downloadFile(t.id, t.url, t.urls, t.name, t.fingerprint, t.hash)
     .then((outcome) => {
       if (outcome.status === 'done') {
         patchTransfer(t.id, { status: 'done', path: outcome.path, received: t.size });

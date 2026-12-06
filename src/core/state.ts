@@ -90,6 +90,9 @@ export interface Transfer {
   toName: string;
   direction: 'in' | 'out';
   url: string;
+  /** Alternate sharer addresses for the same download (single-URL offers
+   * from older builds have just `url`). */
+  urls: string[];
   fingerprint: string;
   /** SHA-256 hex of the contents ('' for offers from older builds). */
   hash: string;

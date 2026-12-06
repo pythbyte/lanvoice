@@ -127,8 +127,14 @@ export const ipc = {
   },
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
-  downloadFile: (id: string, url: string, name: string, fingerprint: string, hash: string) =>
-    invoke<DownloadOutcome>('download_file', { id, url, name, fingerprint, hash }),
+  downloadFile: (
+    id: string,
+    url: string,
+    urls: string[],
+    name: string,
+    fingerprint: string,
+    hash: string
+  ) => invoke<DownloadOutcome>('download_file', { id, url, urls, name, fingerprint, hash }),
   pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
