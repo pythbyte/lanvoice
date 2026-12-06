@@ -184,7 +184,7 @@ function closeGuest(): void {
  * and ICE connected), rejects if it closes beforehand. */
 export async function acceptOfferCode(
   code: string
-): Promise<{ answerCode: string; opened: Promise<void>; pairId?: string }> {
+): Promise<{ answerCode: string; opened: Promise<void> }> {
   const payload = await decodeCode(code, 'offer');
   closeGuest();
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
@@ -215,8 +215,7 @@ export async function acceptOfferCode(
   if (!local) throw new Error('Не удалось сформировать ответный код');
   return {
     answerCode: await encodeCode({ kind: 'answer', sdp: local.toJSON(), pair: payload.pair }),
-    opened,
-    pairId: payload.pair
+    opened
   };
 }
 
@@ -316,8 +315,8 @@ export async function acceptAnswerCode(code: string): Promise<void> {
   } else {
     throw new Error('Неопределённость: код без метки приглашения, а приглашений несколько');
   }
-  // Applying an answer twice (file opened, then the connect button
-  // clicked again) lands here with signalingState 'stable' and throws
+  // Applying an answer twice (e.g. the connect button clicked again
+  // after a successful apply) lands here with signalingState 'stable' and throws
   // InvalidStateError. Treat an already-applied answer as success.
   if (pairing.pc.signalingState === 'stable') {
     if (pairing.pc.remoteDescription) return;
