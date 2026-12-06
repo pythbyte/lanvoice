@@ -2,16 +2,14 @@
   let {
     name,
     src = null,
-    color = '',
     size = 28,
     speaking = false
-  }: { name: string; src?: string | null; color?: string; size?: number; speaking?: boolean } =
-    $props();
+  }: { name: string; src?: string | null; size?: number; speaking?: boolean } = $props();
 
   const initial = $derived((name.trim()[0] ?? '?').toUpperCase());
 
+  // No custom color anymore: the fallback hue is derived from the name.
   const fallback = $derived.by(() => {
-    if (color) return color;
     let hash = 0;
     for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
     return `hsl(${hash} 55% 42%)`;

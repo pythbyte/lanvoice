@@ -133,6 +133,7 @@ export const ipc = {
   cacheImage: (path: string) => invoke<string>('cache_chat_image', { path }),
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
+  setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),
 
   // Messages and close events carry the session generation that produced
   // them, so events from a previous session can be ignored safely.

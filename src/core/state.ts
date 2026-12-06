@@ -30,7 +30,6 @@ export interface PeerView {
   state: MediaState;
   avatar: string | null;
   about: string;
-  color: string;
   admin: boolean;
   serverMuted: boolean;
   localMuted: boolean;

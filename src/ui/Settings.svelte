@@ -35,8 +35,6 @@
     { id: 'look', label: 'Оформление' }
   ];
 
-  const swatches = ['#4c8dff', '#ff4f9a', '#3ddc84', '#ffc800', '#ff7a3d', '#8b6cff', '#1ec8d8', '#ef5350'];
-
   const keyRows: { field: KeyField; label: string }[] = [
     { field: 'muteKey', label: 'Микрофон вкл/выкл' },
     { field: 'deafenKey', label: 'Звук вкл/выкл' },
@@ -204,7 +202,7 @@
     <div class="content">
       {#if tab === 'profile'}
         <div class="profile">
-          <Avatar name={$settings.name} src={$settings.avatar} color={$settings.color} size={84} />
+          <Avatar name={$settings.name} src={$settings.avatar} size={84} />
           <div class="avatar-actions">
             <label class="btn small upload">
               <Icon name="image" size={14} />Загрузить
@@ -227,30 +225,6 @@
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
 
-        <div class="field">
-          <span class="dim">Цвет профиля (если нет аватара)</span>
-          <div class="colors">
-            <button class="swatch none" class:sel={!$settings.color} title="Авто" onclick={() => updateSettings({ color: '' })}>
-              <Icon name="close" size={12} />
-            </button>
-            {#each swatches as c (c)}
-              <button
-                class="swatch"
-                class:sel={$settings.color === c}
-                style:background={c}
-                title={c}
-                aria-label={c}
-                onclick={() => updateSettings({ color: c })}
-              ></button>
-            {/each}
-            <input
-              type="color"
-              class="picker"
-              value={$settings.color || '#4c8dff'}
-              onchange={(e) => updateSettings({ color: e.currentTarget.value })}
-            />
-          </div>
-        </div>
       {:else if tab === 'audio'}
         <label>
           <span class="dim">Микрофон</span>
@@ -573,8 +547,7 @@
     gap: 14px;
     padding-right: 4px;
   }
-  label,
-  .field {
+  label {
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -603,39 +576,6 @@
     gap: 8px;
   }
   .upload {
-    cursor: pointer;
-  }
-  .colors {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .swatch {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border-radius: 50%;
-    border: 2px solid transparent;
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-  }
-  .swatch.none {
-    background: var(--bg-input);
-    border-color: var(--border);
-    color: var(--text-dim);
-  }
-  .swatch.sel {
-    border-color: var(--text);
-  }
-  .picker {
-    width: 32px;
-    height: 28px;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: transparent;
     cursor: pointer;
   }
   .box {

@@ -94,10 +94,10 @@
     }
   });
 
-  function who(id: string): { avatar: string | null; color: string } {
-    if (id === $session.meId) return { avatar: $settings.avatar, color: $settings.color };
+  function who(id: string): { avatar: string | null } {
+    if (id === $session.meId) return { avatar: $settings.avatar };
     const p = $peers[id];
-    return { avatar: p?.avatar ?? null, color: p?.color ?? '' };
+    return { avatar: p?.avatar ?? null };
   }
 
   function openMenu(e: MouseEvent, id: string) {
@@ -389,7 +389,7 @@
       <div class="search-users">
         {#each userResults as u (u.id)}
           <button class="user-hit" onclick={() => pickUser(u.id)}>
-            <Avatar name={u.name} src={u.avatar} color={u.color} size={27} />
+            <Avatar name={u.name} src={u.avatar} size={27} />
             <span class="user-name">{u.name}</span>
             <span class="dim small-text">личное сообщение</span>
           </button>
@@ -451,7 +451,7 @@
                 entry.item.from !== $session.meId && mentionUser(entry.item.name)}
               oncontextmenu={(e) => openMenu(e, entry.item.from)}
             >
-              <Avatar name={entry.item.name} src={w.avatar} color={w.color} size={34} />
+              <Avatar name={entry.item.name} src={w.avatar} size={34} />
             </span>
             <div class="body">
               <div class="meta">

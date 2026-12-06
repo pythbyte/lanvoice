@@ -25,3 +25,8 @@ export function isThemeId(value: unknown): value is ThemeId {
 export function themeScheme(id: ThemeId): 'dark' | 'light' {
   return themes.find((t) => t.id === id)?.scheme ?? 'dark';
 }
+
+/** The theme's accent color (preview[2]), used e.g. to tint the tray icon. */
+export function themeAccent(id: ThemeId): string {
+  return themes.find((t) => t.id === id)?.preview[2] ?? '#4c8dff';
+}

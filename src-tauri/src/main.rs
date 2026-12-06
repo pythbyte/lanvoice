@@ -56,7 +56,8 @@ fn main() {
             files::reveal_file,
             files::save_pasted_image,
             files::cache_chat_image,
-            tray::set_tray_state
+            tray::set_tray_state,
+            tray::set_tray_icon_color
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

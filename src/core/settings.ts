@@ -9,7 +9,6 @@ export interface Settings {
   name: string;
   avatar: string | null;
   about: string;
-  color: string;
   lastAddr: string;
   hostPort: number;
   micId: string;
@@ -64,7 +63,6 @@ const defaults: Settings = {
   name: 'User',
   avatar: null,
   about: '',
-  color: '',
   lastAddr: '',
   hostPort: 7777,
   micId: '',
@@ -113,7 +111,6 @@ function load(): Settings {
       avatar:
         typeof raw.avatar === 'string' && raw.avatar.length <= 262_144 ? raw.avatar : null,
       about: str('about'),
-      color: str('color'),
       lastAddr: str('lastAddr'),
       hostPort: Math.round(num('hostPort', 1, 65_535)),
       micId: str('micId'),

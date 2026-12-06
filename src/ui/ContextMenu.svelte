@@ -90,7 +90,7 @@
     oncontextmenu={(e) => e.preventDefault()}
   >
     <div class="head">
-      <Avatar name={peer.name} src={peer.avatar} color={peer.color} size={32} />
+      <Avatar name={peer.name} src={peer.avatar} size={32} />
       <div class="who">
         <div class="name">
           {peer.name}

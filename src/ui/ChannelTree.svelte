@@ -36,7 +36,6 @@
     speaking: $local.speaking,
     avatar: $settings.avatar,
     about: $settings.about,
-    color: $settings.color,
     admin: $session.admin,
     serverMuted: $session.serverMuted,
     localMuted: false
@@ -63,7 +62,6 @@
             watching: p.watching,
             avatar: p.avatar,
             about: p.about,
-            color: p.color,
             admin: p.admin,
             serverMuted: p.serverMuted,
             localMuted: p.localMuted
@@ -165,7 +163,7 @@
                 onclick={() => !m.isMe && mentionUser(m.name)}
                 oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
               >
-                <Avatar name={m.name} src={m.avatar} color={m.color} size={24} speaking={m.speaking} />
+                <Avatar name={m.name} src={m.avatar} size={24} speaking={m.speaking} />
                 <span class="name">{m.name}{m.isMe ? ' (вы)' : ''}</span>
                 <span class="badges">
                   {#if m.admin}<span class="crown" title="Администратор"><Icon name="crown" size={14} /></span>{/if}

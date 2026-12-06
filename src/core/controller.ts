@@ -239,7 +239,6 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     state: info.state,
     avatar: info.avatar,
     about: info.about,
-    color: info.color,
     admin: info.admin,
     serverMuted: info.server_muted,
     localMuted: prev?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
@@ -1325,7 +1324,7 @@ async function openSocket(o: ConnectParams, generation: number): Promise<boolean
     o.password || null,
     profile.avatar,
     profile.about,
-    profile.color,
+    '',
     generation
   );
   return generation === activeGeneration;
@@ -1402,7 +1401,7 @@ export async function connectP2p(nameRaw: string, password: string): Promise<voi
         password: password || null,
         avatar: profile.avatar,
         about: profile.about,
-        color: profile.color
+        color: ''
       }
     });
   } catch (e) {
@@ -1911,7 +1910,7 @@ function pushProfile(): void {
   const s = settings.get();
   void post({
     type: 'update_profile',
-    payload: { name: s.name.trim() || 'User', avatar: s.avatar, about: s.about, color: s.color }
+    payload: { name: s.name.trim() || 'User', avatar: s.avatar, about: s.about, color: '' }
   });
 }
 
@@ -1971,10 +1970,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
   }
   if (
     session.get().status === 'online' &&
-    (prev.name !== next.name ||
-      prev.avatar !== next.avatar ||
-      prev.about !== next.about ||
-      prev.color !== next.color)
+    (prev.name !== next.name || prev.avatar !== next.avatar || prev.about !== next.about)
   ) {
     pushProfile();
   }
