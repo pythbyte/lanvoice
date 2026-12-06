@@ -3,7 +3,7 @@ import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import type { Envelope, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
-import { ipc } from './ipc';
+import { ipc, setP2pTransport } from './ipc';
 import {
   acquireCamera,
   acquireMic,
@@ -14,6 +14,7 @@ import {
   stopStream
 } from './media';
 import { historyKeyFor, loadHistory, saveHistory } from './history';
+import { getActiveP2pChannel } from './p2p';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { playSound, unlockSounds } from './sounds';
 import {
@@ -1119,7 +1120,9 @@ async function reconnectLoop(token: number): Promise<void> {
 async function beginReconnect(generation: number): Promise<void> {
   if (generation !== activeGeneration) return;
   const before = session.get();
-  if (before.status !== 'online' || !lastConnectParams) {
+  // A P2P code session cannot re-pair by itself (codes are one-shot):
+  // a closed channel is terminal, not a reconnect attempt.
+  if (before.status !== 'online' || !lastConnectParams || before.addr === 'p2p') {
     await teardown('Соединение закрыто', generation);
     return;
   }
@@ -1350,6 +1353,55 @@ export async function connect(o: {
     await eng.resume();
     if (generation !== activeGeneration) return;
     await openSocket(lastConnectParams, generation);
+  } catch (e) {
+    await teardown(String(e), generation);
+  }
+}
+
+/** Guest side of a P2P code pairing: the DataChannel (already open) is
+ * attached as the transport and we Hello through it to the host's
+ * embedded room server, exactly like a LAN WebSocket session. */
+export async function connectP2p(nameRaw: string, password: string): Promise<void> {
+  if (session.get().status !== 'idle') return;
+  const dc = getActiveP2pChannel();
+  if (!dc) return;
+  cancelReconnect();
+  clearRestoreState();
+  const generation = ++sessionGeneration;
+  activeGeneration = generation;
+  const name = nameRaw.trim() || 'User';
+  lastConnectParams = {
+    addr: 'p2p',
+    name,
+    password,
+    host: false,
+    port: 7777,
+    serverName: ''
+  };
+  session.set({
+    ...initialSession,
+    status: 'connecting',
+    hosting: false,
+    meName: name,
+    addr: 'p2p'
+  });
+  setP2pTransport(dc, generation);
+  const eng = ensureEngine();
+  unlockSounds();
+  try {
+    await eng.resume();
+    if (generation !== activeGeneration) return;
+    const profile = settings.get();
+    await post({
+      type: 'hello',
+      payload: {
+        name,
+        password: password || null,
+        avatar: profile.avatar,
+        about: profile.about,
+        color: profile.color
+      }
+    });
   } catch (e) {
     await teardown(String(e), generation);
   }

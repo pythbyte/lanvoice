@@ -1,20 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { connect, updateSettings } from '../core/controller';
+  import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
+  import { acceptOfferCode } from '../core/p2p';
   import { settings } from '../core/settings';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
 
   let { onsettings }: { onsettings: () => void } = $props();
 
-  let mode = $state<'join' | 'host'>('join');
+  let mode = $state<'join' | 'host' | 'code'>('join');
   let name = $state($settings.name);
   let addr = $state($settings.lastAddr);
   let port = $state($settings.hostPort);
   let password = $state('');
   let showPassword = $state(false);
   let serverName = $state($settings.serverName);
+
+  let offerInput = $state('');
+  let answerCode = $state('');
+  let codeStatus = $state('');
+  let codeBusy = $state(false);
 
   let discovered = $state<DiscoveredServer[]>([]);
   let scanning = $state(false);
@@ -72,8 +78,29 @@
     addr = serverAddr;
   }
 
+  async function makeAnswer() {
+    if (!offerInput.trim() || codeBusy) return;
+    await updateSettings({ name: name.trim() });
+    codeBusy = true;
+    codeStatus = 'Создание ответного кода… (сбор ICE-кандидатов через STUN)';
+    try {
+      const { answerCode: code, opened } = await acceptOfferCode(offerInput);
+      answerCode = code;
+      codeStatus = 'Отправьте ответный код другу и дождитесь подключения…';
+      void opened
+        .then(() => connectP2p(name, password))
+        .catch(() => {
+          codeStatus = 'P2P-соединение закрыто, подключиться не удалось (NAT?)';
+        });
+    } catch (e) {
+      codeStatus = `Ошибка: ${String(e)}`;
+    } finally {
+      codeBusy = false;
+    }
+  }
+
   async function go() {
-    if (!canGo) return;
+    if (mode === 'code' || !canGo) return;
     const target = mode === 'host' ? addr.trim() : targetAddr.trim();
     addr = target;
     await updateSettings({
@@ -103,6 +130,7 @@
     <div class="tabs">
       <button class:active={mode === 'join'} onclick={() => (mode = 'join')}>Подключиться</button>
       <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать комнату</button>
+      <button class:active={mode === 'code'} onclick={() => (mode = 'code')}>По коду</button>
     </div>
 
     <label>
@@ -163,6 +191,42 @@
           />
         </label>
       {/if}
+    {:else if mode === 'code'}
+      <label>
+        <span class="dim">Код приглашения от друга</span>
+        <textarea
+          class="input code-box"
+          bind:value={offerInput}
+          rows="4"
+          placeholder="Вставьте код от хоста сюда"
+        ></textarea>
+      </label>
+      <div>
+        <button
+          class="btn small primary"
+          disabled={codeBusy || !offerInput.trim()}
+          onclick={() => void makeAnswer()}
+        >
+          Создать ответный код
+        </button>
+      </div>
+      {#if answerCode}
+        <label>
+          <span class="dim">Ответный код (отправьте другу)</span>
+          <textarea class="input code-box" readonly rows="4" value={answerCode}></textarea>
+        </label>
+        <div>
+          <button
+            class="btn small"
+            onclick={() => void navigator.clipboard.writeText(answerCode).catch(() => undefined)}
+          >
+            Копировать ответный код
+          </button>
+        </div>
+      {/if}
+      {#if codeStatus}
+        <div class="dim small-text">{codeStatus}</div>
+      {/if}
     {:else}
       <label>
         <span class="dim">Название комнаты</span>
@@ -206,9 +270,11 @@
       <div class="error">{$session.error}</div>
     {/if}
 
-    <button class="btn primary" disabled={!canGo} onclick={go}>
-      {busy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
-    </button>
+    {#if mode !== 'code'}
+      <button class="btn primary" disabled={!canGo} onclick={go}>
+        {busy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
+      </button>
+    {/if}
   </div>
 </div>
 
@@ -250,9 +316,15 @@
     flex-direction: column;
     gap: 5px;
   }
+  .code-box {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    word-break: break-all;
+    resize: vertical;
+  }
   .tabs {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, 1fr);
     gap: 6px;
     background: var(--bg-input);
     padding: 4px;

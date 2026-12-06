@@ -14,6 +14,14 @@ export interface RtcEvents {
 export const CAMERA_BITRATE = 2_500_000;
 const AUDIO_BITRATE = 64_000;
 
+/** Public STUN servers: let ICE discover srflx candidates so media can
+ * go direct peer-to-peer outside the LAN (UDP hole punching). On a LAN
+ * these are simply unused extra candidates. */
+export const STUN_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' }
+];
+
 /** Per-track numbers from the last `getStats()` poll. Bitrates/loss are
  * deltas since the previous poll; `sent*` mirrors are our outbound side. */
 export interface TrackStats {
@@ -94,7 +102,7 @@ class PeerLink {
     private events: RtcEvents
   ) {
     this.polite = manager.selfId > id;
-    this.pc = new RTCPeerConnection({ iceServers: [] });
+    this.pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
 
     // Transceivers are created by one side only. If both peers add their own
     // transceivers and offer at the same time, the answerer cannot associate

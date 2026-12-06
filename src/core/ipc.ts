@@ -36,6 +36,58 @@ interface NetMsgPayload {
   text: string;
 }
 
+// Transport abstraction: normally messages ride the Rust WebSocket
+// (invoke/listen), but a P2P DataChannel can take over both directions
+// transparently — the controller cannot tell the difference.
+type MsgCb = (env: Envelope, generation: number) => void;
+type ClosedCb = (generation: number) => void;
+const msgCallbacks = new Set<MsgCb>();
+const closedCallbacks = new Set<ClosedCb>();
+let rustListenersAttached = false;
+let p2pDc: RTCDataChannel | null = null;
+
+function dispatchMessage(text: string, generation: number): void {
+  let env: Envelope;
+  try {
+    env = JSON.parse(text) as Envelope;
+  } catch {
+    return;
+  }
+  for (const cb of msgCallbacks) cb(env, generation);
+}
+
+function dispatchClosed(generation: number): void {
+  for (const cb of closedCallbacks) cb(generation);
+}
+
+function ensureRustListeners(): void {
+  if (rustListenersAttached) return;
+  rustListenersAttached = true;
+  void listen<NetMsgPayload>('net-msg', (e) => dispatchMessage(e.payload.text, e.payload.generation));
+  void listen<number>('net-closed', (e) => dispatchClosed(e.payload));
+}
+
+export function setP2pTransport(dc: RTCDataChannel, generation: number): void {
+  p2pDc = dc;
+  dc.onmessage = (e) => {
+    if (typeof e.data === 'string') dispatchMessage(e.data, generation);
+  };
+  dc.onclose = () => {
+    if (p2pDc === dc) p2pDc = null;
+    dispatchClosed(generation);
+  };
+}
+
+export function clearP2pTransport(): void {
+  const dc = p2pDc;
+  p2pDc = null;
+  try {
+    dc?.close();
+  } catch {
+    // already closed
+  }
+}
+
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
@@ -51,8 +103,24 @@ export const ipc = {
     color: string,
     generation: number
   ) => invoke<void>('connect', { addr, name, password, avatar, about, color, generation }),
-  disconnect: () => invoke<void>('disconnect'),
-  send: (msg: Message) => invoke<void>('send', { msg: JSON.stringify({ v: 1, ...msg }) }),
+  disconnect: () => {
+    if (p2pDc) {
+      clearP2pTransport();
+      return Promise.resolve();
+    }
+    return invoke<void>('disconnect');
+  },
+  send: (msg: Message) => {
+    const text = JSON.stringify({ v: 1, ...msg });
+    if (p2pDc) {
+      if (p2pDc.readyState !== 'open') {
+        return Promise.reject(new Error('P2P-канал закрыт'));
+      }
+      p2pDc.send(text);
+      return Promise.resolve();
+    }
+    return invoke<void>('send', { msg: text });
+  },
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
   downloadFile: (id: string, url: string, name: string, fingerprint: string, hash: string) =>
@@ -68,16 +136,20 @@ export const ipc = {
 
   // Messages and close events carry the session generation that produced
   // them, so events from a previous session can be ignored safely.
-  onMessage: (cb: (env: Envelope, generation: number) => void): Promise<UnlistenFn> =>
-    listen<NetMsgPayload>('net-msg', (e) => {
-      try {
-        cb(JSON.parse(e.payload.text) as Envelope, e.payload.generation);
-      } catch {
-        return;
-      }
-    }),
-  onClosed: (cb: (generation: number) => void): Promise<UnlistenFn> =>
-    listen<number>('net-closed', (e) => cb(e.payload)),
+  onMessage: (cb: (env: Envelope, generation: number) => void): Promise<UnlistenFn> => {
+    ensureRustListeners();
+    msgCallbacks.add(cb);
+    return Promise.resolve(() => {
+      msgCallbacks.delete(cb);
+    });
+  },
+  onClosed: (cb: (generation: number) => void): Promise<UnlistenFn> => {
+    ensureRustListeners();
+    closedCallbacks.add(cb);
+    return Promise.resolve(() => {
+      closedCallbacks.delete(cb);
+    });
+  },
   onFileProgress: (cb: (p: FileProgress) => void): Promise<UnlistenFn> =>
     listen<FileProgress>('file-progress', (e) => cb(e.payload)),
   onFileDone: (cb: (p: FileDone) => void): Promise<UnlistenFn> =>

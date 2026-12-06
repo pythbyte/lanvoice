@@ -21,7 +21,10 @@ export function historyKeyFor(s: {
   addr: string;
   shareAddr: string;
   hosting: boolean;
+  serverName?: string;
 }): string {
+  // P2P sessions have no address; key them by the room name instead.
+  if (s.addr === 'p2p') return `p2p:${s.serverName || 'LanVoice'}`;
   return s.hosting ? s.shareAddr || s.addr : s.addr;
 }
 

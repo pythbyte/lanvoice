@@ -10,6 +10,7 @@
   import { channels, local, menu, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import P2pDialog from './P2pDialog.svelte';
 
   let creating = $state(false);
   let newName = $state('');
@@ -21,6 +22,7 @@
     if (editingSelf) renameInput?.focus();
   });
   let copied = $state(false);
+  let showP2p = $state(false);
   let confirmId = $state<string | null>(null);
 
   const me = $derived({
@@ -121,6 +123,11 @@
       <span class="dim">{$session.serverName || 'Адрес комнаты'}</span>
       <span class="value">{copied ? 'Скопировано' : $session.shareAddr}<Icon name="copy" size={14} /></span>
     </button>
+    {#if $session.hosting}
+      <button class="btn small p2p-btn" onclick={() => (showP2p = true)}>
+        <Icon name="send" size={13} />Код для друга вне сети (P2P)
+      </button>
+    {/if}
   {/if}
 
   <div class="list">
@@ -216,6 +223,10 @@
   </div>
 </div>
 
+{#if showP2p}
+  <P2pDialog onclose={() => (showP2p = false)} />
+{/if}
+
 <style>
   .tree {
     display: flex;
@@ -234,6 +245,10 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+  .p2p-btn {
+    margin: 0 12px 4px;
+    align-self: flex-start;
   }
   .addr .value {
     display: flex;
