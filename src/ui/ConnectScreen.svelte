@@ -19,6 +19,7 @@
   let offerInput = $state('');
   let answerCode = $state('');
   let answerPairId = $state('');
+  let answerForCode = $state('');
   let codeStatus = $state('');
   let codeBusy = $state(false);
 
@@ -83,12 +84,19 @@
 
   async function makeAnswerFrom(rawCode: string) {
     if (!rawCode.trim() || codeBusy) return;
+    // Regenerating an answer for the same offer closes the previous guest
+    // PC, which would strand the answer the host already applied.
+    if (answerCode && rawCode.trim() === answerForCode) {
+      codeStatus = 'Ответный код для этого приглашения уже создан — отправьте его хосту';
+      return;
+    }
     offerInput = rawCode;
     codeBusy = true;
     codeStatus = 'Создание ответного кода… (сбор ICE-кандидатов через STUN)';
     try {
       const { answerCode: code, opened, pairId } = await acceptOfferCode(rawCode);
       answerCode = code;
+      answerForCode = rawCode.trim();
       answerPairId = pairId ?? '';
       codeStatus = 'Отправьте ответный код другу и дождитесь подключения…';
       void opened
@@ -230,7 +238,7 @@
       <div class="btn-row">
         <button
           class="btn small primary"
-          disabled={codeBusy || !offerInput.trim()}
+          disabled={codeBusy || !offerInput.trim() || (!!answerCode && offerInput === answerForCode)}
           onclick={() => void makeAnswer()}
         >
           Создать ответный код

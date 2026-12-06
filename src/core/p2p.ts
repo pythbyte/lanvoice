@@ -316,5 +316,12 @@ export async function acceptAnswerCode(code: string): Promise<void> {
   } else {
     throw new Error('Неопределённость: код без метки приглашения, а приглашений несколько');
   }
+  // Applying an answer twice (file opened, then the connect button
+  // clicked again) lands here with signalingState 'stable' and throws
+  // InvalidStateError. Treat an already-applied answer as success.
+  if (pairing.pc.signalingState === 'stable') {
+    if (pairing.pc.remoteDescription) return;
+    throw new Error('Приглашение больше не активно: локальное предложение не установлено');
+  }
   await pairing.pc.setRemoteDescription(payload.sdp);
 }

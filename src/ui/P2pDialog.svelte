@@ -12,6 +12,7 @@
     answerInput: string;
     status: string;
     busy: boolean;
+    applied: boolean;
     createdAt: number;
   }
 
@@ -39,6 +40,7 @@
           answerInput: '',
           status: 'Код готов — отправьте его другу',
           busy: false,
+          applied: false,
           createdAt: Date.now()
         }
       ];
@@ -51,6 +53,7 @@
           answerInput: '',
           status: `Ошибка создания кода: ${String(e)}`,
           busy: false,
+          applied: false,
           createdAt: Date.now()
         }
       ];
@@ -60,10 +63,12 @@
   }
 
   async function connectFriend(p: Pairing) {
+    if (p.busy || p.applied) return;
     p.busy = true;
     p.status = 'Применение ответного кода…';
     try {
       await acceptAnswerCode(p.answerInput);
+      p.applied = true;
       p.status = 'Ответ принят, ожидаем подключения друга…';
     } catch (e) {
       p.status = `Ошибка: ${String(e)}`;
@@ -97,6 +102,10 @@
     const file = e.currentTarget.files?.[0];
     e.currentTarget.value = '';
     if (!file) return;
+    if (p.applied) {
+      p.status = 'Ответ уже применён — ожидаем подключения друга';
+      return;
+    }
     try {
       const parsed = parseAnswerFile(await file.text());
       if (parsed.pairId && parsed.pairId !== p.pairId) {
@@ -185,13 +194,14 @@
             <input
               type="file"
               accept=".lvinvite,.json,.txt"
+              disabled={p.busy || p.applied}
               onchange={(e) => void openAnswerFile(e, p)}
               hidden
             />
           </label>
           <button
             class="btn small primary"
-            disabled={p.busy || !p.answerInput.trim()}
+            disabled={p.busy || p.applied || !p.answerInput.trim()}
             onclick={() => void connectFriend(p)}
           >
             Подключить друга
