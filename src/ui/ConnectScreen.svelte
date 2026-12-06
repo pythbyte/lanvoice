@@ -355,9 +355,12 @@
     justify-content: space-between;
     gap: 8px;
   }
-  .small {
+  /* Only the rescan icon button in the section head: a bare `.small`
+     here would also crush every `.btn.small` in this component. */
+  .section-head .icon-btn {
     width: 28px;
     height: 28px;
+    flex: none;
   }
   .spinning {
     animation: spin 1s linear infinite;
