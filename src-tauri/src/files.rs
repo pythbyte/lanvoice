@@ -835,6 +835,45 @@ pub async fn save_pasted_image(data: Vec<u8>, ext: String) -> Result<String, Str
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Copy a locally picked/shared image into the app cache so chat history
+/// can keep rendering it after restarts (picked files may live in scoped
+/// folders that the asset protocol cannot later serve or that move).
+#[tauri::command]
+pub async fn cache_chat_image(app: AppHandle, path: String) -> Result<String, String> {
+    const MAX_CACHED_BYTES: u64 = 25 * 1024 * 1024;
+    let src = PathBuf::from(&path);
+    let meta = tokio::fs::metadata(&src).await.map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Это не файл".into());
+    }
+    if meta.len() > MAX_CACHED_BYTES {
+        return Err("Файл слишком большой для кэша чата".into());
+    }
+    let ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ext = match ext.as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        "gif" => "gif",
+        "bmp" => "bmp",
+        "avif" => "avif",
+        _ => "png",
+    };
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("chat-images");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::copy(&src, &dest).await.map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn reveal_file(path: String) {
     #[cfg(windows)]

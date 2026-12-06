@@ -13,6 +13,7 @@ import {
   listDevices,
   stopStream
 } from './media';
+import { historyKeyFor, loadHistory, saveHistory } from './history';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { playSound, unlockSounds } from './sounds';
 import {
@@ -51,6 +52,7 @@ import {
   session,
   transfers,
   unread,
+  type ChatItem,
   type PeerView,
   type Transfer
 } from './state';
@@ -586,7 +588,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   });
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
   if (!returning) {
-    chat.set([]);
+    // Fresh join: restore this server's persisted history (messages and
+    // images only) from local storage instead of starting from an
+    // empty chat — search then spans previous visits too.
+    chat.set(loadHistory(historyKeyFor(session.get())) ?? []);
     transfers.set([]);
     dmTarget.set(null);
     unread.set(0);
@@ -723,6 +728,65 @@ function onPeerLeft(id: string): void {
     notice(`${prev.name} отключился`);
     playSound('leave');
   }
+}
+
+// --- Persistent per-server history (messages + images only) ---
+let historySaveTimer: number | undefined;
+const cachedImagePaths = new Map<string, string>();
+
+async function persistHistory(): Promise<void> {
+  const ses = session.get();
+  if (ses.status !== 'online' && ses.status !== 'reconnecting') return;
+  const key = historyKeyFor(ses);
+  if (!key) return;
+  const items: ChatItem[] = chat
+    .get()
+    .filter((i) => !i.system)
+    .map((i) => ({ ...i }));
+  for (const t of transfers.get()) {
+    if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(t.name) || !t.path) continue;
+    let path = t.path;
+    if (t.direction === 'in') {
+      if (t.status !== 'done') continue;
+    } else {
+      if (t.status === 'preparing' || t.status === 'error') continue;
+      // Cache our own picked/pasted images so history previews keep
+      // working after restarts (originals may move or be temp files).
+      let cached = cachedImagePaths.get(t.id);
+      if (!cached) {
+        try {
+          cached = await ipc.cacheImage(path);
+          cachedImagePaths.set(t.id, cached);
+        } catch {
+          cached = undefined;
+        }
+      }
+      path = cached ?? path;
+    }
+    items.push({
+      id: t.id,
+      from: t.from,
+      name: t.fromName,
+      text: '',
+      ts: t.ts,
+      system: false,
+      direct: !!t.to,
+      to: t.to,
+      toName: t.toName,
+      image: { path, name: t.name, size: t.size }
+    });
+  }
+  if (historyKeyFor(session.get()) !== key) return;
+  items.sort((a, b) => a.ts - b.ts);
+  saveHistory(key, ses.serverName, items);
+}
+
+function queueHistorySave(): void {
+  if (historySaveTimer !== undefined) window.clearTimeout(historySaveTimer);
+  historySaveTimer = window.setTimeout(() => {
+    historySaveTimer = undefined;
+    void persistHistory();
+  }, 600);
 }
 
 function onChat(p: Payload<'chat'>): void {
@@ -1167,6 +1231,8 @@ export async function init(): Promise<void> {
     syncTrayState();
     document.title = n > 0 ? `(${n > 99 ? '99+' : n}) LanVoice` : 'LanVoice';
   });
+  chat.subscribe(queueHistorySave);
+  transfers.subscribe(queueHistorySave);
   await ipc.onTrayToggle((kind) => {
     const status = session.get().status;
     if (status !== 'online' && status !== 'reconnecting') return;

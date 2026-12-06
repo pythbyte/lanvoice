@@ -10,6 +10,7 @@
   } from '../core/controller';
   import type { Transfer } from '../core/state';
   import Icon from './Icon.svelte';
+  import ImageMessage from './ImageMessage.svelte';
   import { formatSize, formatTime } from './format';
 
   let { transfer }: { transfer: Transfer } = $props();
@@ -27,11 +28,8 @@
     if (transfer.direction === 'in' && transfer.status !== 'done') return null;
     return convertFileSrc(transfer.path);
   });
-  let previewBroken = $state(false);
-
   // Images render as photo messages, not file cards.
   const isImage = $derived(/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(transfer.name));
-  let lightboxOpen = $state(false);
   const statusText = $derived(
     transfer.status === 'cancelled'
       ? 'Отменено'
@@ -45,28 +43,10 @@
   );
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (lightboxOpen && e.key === 'Escape') lightboxOpen = false;
-  }}
-/>
-
 {#if isImage}
   <div class="image-msg">
-    {#if previewSrc && !previewBroken}
-      <button
-        class="preview-btn"
-        title="На весь экран"
-        onclick={() => (lightboxOpen = true)}
-      >
-        <img
-          class="preview"
-          src={previewSrc}
-          alt={transfer.name}
-          loading="lazy"
-          onerror={() => (previewBroken = true)}
-        />
-      </button>
+    {#if previewSrc}
+      <ImageMessage path={transfer.path} name={transfer.name} />
     {:else}
       <div class="image-placeholder">
         <Icon name="image" size={28} />
@@ -116,27 +96,6 @@
       {#if transfer.direction === 'out'}{transfer.to ? `Вы → ${transfer.toName}` : 'Вы'}{:else}{transfer.fromName}{transfer.to ? ' · лично вам' : ''}{/if}
       · {formatTime(transfer.ts)}{#if statusText} · {statusText}{/if}
     </div>
-
-    {#if lightboxOpen && previewSrc && !previewBroken}
-      <div
-        class="lightbox"
-        role="dialog"
-        aria-modal="true"
-        aria-label={transfer.name}
-        tabindex="-1"
-        title="Закрыть"
-        onclick={() => (lightboxOpen = false)}
-        onkeydown={(e) => {
-          if (e.key === 'Escape') lightboxOpen = false;
-        }}
-      >
-        <img class="lightbox-img" src={previewSrc} alt={transfer.name} />
-        <span class="lightbox-caption">{transfer.name}</span>
-        <button class="lightbox-close" title="Закрыть" onclick={() => (lightboxOpen = false)}>
-          <Icon name="close" size={18} />
-        </button>
-      </div>
-    {/if}
   </div>
 {:else}
 <div class="file panel">
@@ -251,22 +210,6 @@
   progress {
     width: 100%;
   }
-  .preview-btn {
-    display: block;
-    width: 100%;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    cursor: zoom-in;
-  }
-  .preview {
-    display: block;
-    width: 100%;
-    max-height: 320px;
-    object-fit: contain;
-    border-radius: 8px;
-    background: #000;
-  }
   .image-msg {
     display: flex;
     flex-direction: column;
@@ -296,52 +239,6 @@
   }
   .image-meta {
     font-size: 12px;
-  }
-  .lightbox {
-    position: fixed;
-    inset: 0;
-    z-index: 120;
-    background: rgba(0, 0, 0, 0.92);
-    display: grid;
-    place-items: center;
-    cursor: zoom-out;
-  }
-  .lightbox-img {
-    max-width: 100vw;
-    max-height: 100vh;
-    object-fit: contain;
-  }
-  .lightbox-caption {
-    position: absolute;
-    left: 12px;
-    bottom: 12px;
-    padding: 4px 10px;
-    border-radius: 8px;
-    background: rgba(0, 0, 0, 0.65);
-    color: #fff;
-    font-size: 13px;
-    max-width: calc(100vw - 24px);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .lightbox-close {
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 36px;
-    height: 36px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.14);
-    color: #fff;
-    cursor: pointer;
-  }
-  .lightbox-close:hover {
-    background: rgba(255, 255, 255, 0.28);
   }
   .actions {
     display: flex;

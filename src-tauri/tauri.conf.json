@@ -29,6 +29,7 @@
         "scope": [
           "$DOWNLOAD/LanVoice/**",
           "$TEMP/lanvoice-pastes/**",
+          "$APPCACHE/chat-images/**",
           "$PICTURE/**",
           "$DESKTOP/**"
         ]

@@ -29,6 +29,7 @@
   } from '../core/state';
   import Avatar from './Avatar.svelte';
   import FileCard from './FileCard.svelte';
+  import ImageMessage from './ImageMessage.svelte';
   import Icon from './Icon.svelte';
   import { formatDay, formatTime } from './format';
 
@@ -121,7 +122,7 @@
     if (!queryLower) return feed;
     return feed.filter((e) =>
       e.kind === 'chat'
-        ? `${e.item.name} ${e.item.text} ${e.item.reply?.text ?? ''}`
+        ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.reply?.text ?? ''}`
             .toLowerCase()
             .includes(queryLower)
         : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
@@ -492,7 +493,11 @@
                   <span>{entry.item.reply.text}</span>
                 </button>
               {/if}
-              <div class="text">{@render richText(entry.item.text)}</div>
+              {#if entry.item.image}
+                <ImageMessage path={entry.item.image.path} name={entry.item.image.name} />
+              {:else}
+                <div class="text">{@render richText(entry.item.text)}</div>
+              {/if}
             </div>
           </div>
         {/if}

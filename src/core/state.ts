@@ -64,6 +64,9 @@ export interface ChatItem {
   to: string;
   toName: string;
   reply?: ReplyInfo;
+  /** Persisted image message (from a past file transfer): local path to
+   * render inline, kept in per-server history across restarts. */
+  image?: { path: string; name: string; size: number };
 }
 
 export interface Transfer {

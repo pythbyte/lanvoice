@@ -55,6 +55,7 @@ fn main() {
             files::cancel_download,
             files::reveal_file,
             files::save_pasted_image,
+            files::cache_chat_image,
             tray::set_tray_state
         ])
         .run(tauri::generate_context!())
