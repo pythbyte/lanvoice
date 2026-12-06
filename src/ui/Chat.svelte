@@ -219,6 +219,14 @@
 
   function startReply(item: ChatItem) {
     replyTo = item;
+    // The composer must be in the same mode as the quoted message: a
+    // reply to a DM belongs in that DM (and vice versa), never wherever
+    // the DM chip happens to point right now.
+    if (item.direct) {
+      dmTarget.set(item.from === $session.meId ? item.to : item.from);
+    } else {
+      dmTarget.set(null);
+    }
     input?.focus();
   }
 
@@ -318,9 +326,21 @@
     const reply = replyTo
       ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: replyTo.text }
       : null;
-    const ok = $dmTarget
-      ? await sendDirect($dmTarget, text, reply)
-      : await sendChat(text, reply);
+    // Route by the quoted message, not the current composer mode: a
+    // reply to a DM must stay in that DM even if the chip was cleared
+    // (e.g. by an @mention click) in between.
+    const ok =
+      replyTo?.direct
+        ? await sendDirect(
+            replyTo.from === $session.meId ? replyTo.to : replyTo.from,
+            text,
+            reply
+          )
+        : replyTo
+          ? await sendChat(text, reply)
+          : $dmTarget
+            ? await sendDirect($dmTarget, text, reply)
+            : await sendChat(text, reply);
     if (ok) {
       text = '';
       replyTo = null;
@@ -559,6 +579,9 @@
   }
   .head-btn {
     margin-left: auto;
+    width: 28px;
+    height: 28px;
+    flex: none;
   }
   .head-btn.active {
     background: var(--bg-hover);
@@ -583,12 +606,19 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 12px;
+    padding: 6px 10px;
     border-bottom: 1px solid var(--border);
   }
   .search-row .input {
     flex: 1;
     min-width: 0;
+    padding: 5px 9px;
+    font-size: 13px;
+  }
+  .search-row .icon-btn {
+    width: 28px;
+    height: 28px;
+    flex: none;
   }
   .search-users {
     flex: none;
