@@ -1,3 +1,5 @@
+import { settings } from './settings';
+
 export type Role = 'mic' | 'cam' | 'screen';
 
 export type SignalData = {
@@ -22,24 +24,35 @@ const AUDIO_BITRATE = 64_000;
  * Xiaomi). ICE tries every configured server; unreachable ones just
  * time out and are skipped.
  *
- * The TURN entries are a last-resort relay for NAT topologies where hole
- * punching cannot work at all — carrier CGNAT behind a mobile hotspot
- * (double NAT with endpoint-dependent mapping): the srflx candidate then
- * exists only as a mapping toward the STUN server, and the peer's checks
- * to it are dropped. Relay candidates have the lowest ICE priority, so
- * direct paths are always tried first; media is still DTLS-encrypted
- * end-to-end (the relay only forwards ciphertext). These are Metered's
- * public demo TURN servers; if they are unreachable or rate-limited,
- * gathering simply yields no relay candidates and direct paths are
- * unaffected. A self-hosted coturn can be substituted here. */
-export const ICE_SERVERS: RTCIceServer[] = [
+ * TURN is optional and off by default: it is a last-resort relay for NAT
+ * topologies where hole punching cannot work at all — carrier CGNAT
+ * behind a mobile hotspot (double NAT with endpoint-dependent mapping):
+ * the srflx candidate then exists only as a mapping toward the STUN
+ * server, and the peer's checks to it are dropped. Relay candidates have
+ * the lowest ICE priority, so direct paths are always tried first; media
+ * is still DTLS-encrypted end-to-end (the relay only forwards
+ * ciphertext). A TURN server is used only when the user configured their
+ * own in settings (e.g. a self-hosted coturn). */
+const STUN_ONLY_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.qq.com:3478' },
-  { urls: 'stun:stun.miwifi.com:3478' },
-  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelaym78', credential: 'openrelaym78' },
-  { urls: 'turns:openrelay.metered.ca:443', username: 'openrelaym78', credential: 'openrelaym78' }
+  { urls: 'stun:stun.miwifi.com:3478' }
 ];
+
+/** ICE servers for a new PeerConnection: STUN, plus the user's TURN
+ * server if one is configured in settings. Read at connection creation
+ * time, so changing the setting applies to the next connection. */
+export function getIceServers(): RTCIceServer[] {
+  const s = settings.get();
+  const url = s.turnUrl.trim();
+  if (!url) return [...STUN_ONLY_SERVERS];
+  const server: RTCIceServer = { urls: url };
+  const username = s.turnUsername.trim();
+  if (username) server.username = username;
+  if (s.turnPassword) server.credential = s.turnPassword;
+  return [...STUN_ONLY_SERVERS, server];
+}
 
 /** Per-track numbers from the last `getStats()` poll. Bitrates/loss are
  * deltas since the previous poll; `sent*` mirrors are our outbound side. */
@@ -121,7 +134,7 @@ class PeerLink {
     private events: RtcEvents
   ) {
     this.polite = manager.selfId > id;
-    this.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    this.pc = new RTCPeerConnection({ iceServers: getIceServers() });
 
     // Transceivers are created by one side only. If both peers add their own
     // transceivers and offer at the same time, the answerer cannot associate

@@ -1,4 +1,4 @@
-import { ICE_SERVERS } from './rtc';
+import { getIceServers } from './rtc';
 
 // Manual-signaling P2P pairing for connections outside the LAN:
 // the host creates an offer code (SDP with gathered ICE/STUN candidates),
@@ -199,6 +199,9 @@ export async function getP2pDebugSnapshot(): Promise<string> {
     `time: ${new Date().toISOString()}`,
     `log base: ${new Date(p2pDebugStart).toISOString()} (event offsets are ms since this moment; add it to align logs from two machines)`,
     `ua: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'n/a'}`,
+    `ice servers: ${getIceServers()
+      .map((s) => (Array.isArray(s.urls) ? s.urls.join('|') : s.urls))
+      .join(', ')}`,
     '',
     '--- events (oldest first) ---'
   ];
@@ -866,7 +869,7 @@ export async function acceptOfferCode(
   const payload = await decodeCode(code, 'offer');
   dbg('guest', `offer code decoded pair=${payload.pair ?? '-'} ${sdpFieldsSummary(payload.sdp.sdp)}`);
   closeGuest();
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers: getIceServers() });
   guestPc = pc;
   let resolveOpen!: () => void;
   let rejectOpen!: (e: Error) => void;
@@ -982,7 +985,7 @@ export async function createHostOfferCode(
   onState?: (status: string) => void
 ): Promise<{ code: string; pairId: string }> {
   const pairId = allocatePairId();
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers: getIceServers() });
   const pairing: HostPairing = { pc, ws: null };
   hostPairings.set(pairId, pairing);
   dbg('host', `creating invitation pair=${pairId}`);

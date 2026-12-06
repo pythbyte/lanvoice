@@ -48,6 +48,12 @@ export interface Settings {
   clientId: string;
   /** Post-first-join appearance sheet already shown/dismissed. */
   themePromptSeen: boolean;
+  /** Optional user-configured TURN server for relaying connections where
+   * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = built-in
+   * public demo TURN servers. */
+  turnUrl: string;
+  turnUsername: string;
+  turnPassword: string;
 }
 
 export interface ScreenQuality {
@@ -99,6 +105,9 @@ const defaults: Settings = {
   uiScale: 1,
   onboardingDone: false,
   themePromptSeen: false,
+  turnUrl: '',
+  turnUsername: '',
+  turnPassword: '',
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -172,7 +181,10 @@ function load(): Settings {
       onboardingDone: typeof raw.onboardingDone === 'boolean' ? raw.onboardingDone : migrated,
       clientId: validClientId(raw.clientId) ? raw.clientId : makeClientId(),
       themePromptSeen:
-        typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated
+        typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
+      turnUrl: str('turnUrl').trim(),
+      turnUsername: str('turnUsername'),
+      turnPassword: str('turnPassword')
     };
     return merged;
   } catch {

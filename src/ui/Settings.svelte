@@ -21,7 +21,7 @@
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
 
-  type Tab = 'profile' | 'audio' | 'keys' | 'stream' | 'look';
+  type Tab = 'profile' | 'audio' | 'keys' | 'stream' | 'look' | 'net';
 
   let { onclose, ondebugfirstrun }: { onclose: () => void; ondebugfirstrun?: () => void } =
     $props();
@@ -31,7 +31,8 @@
     { id: 'audio', label: 'Звук' },
     { id: 'keys', label: 'Клавиши' },
     { id: 'stream', label: 'Трансляция' },
-    { id: 'look', label: 'Оформление' }
+    { id: 'look', label: 'Оформление' },
+    { id: 'net', label: 'Сеть' }
   ];
 
   let modalEl = $state<HTMLDivElement>();
@@ -364,6 +365,48 @@
         <div class="dim small-text">
           Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с на зрителя. Изменения применяются сразу, в том числе во время трансляции.
           {#if $localStats.adaptLevel > 0}При плохой сети включена адаптация (уровень {$localStats.adaptLevel}): битрейт и разрешение снижены автоматически.{/if}
+        </div>
+      {:else if tab === 'net'}
+        <div class="dim small-text">
+          TURN-релей нужен для подключений вне локальной сети, где прямой путь
+          невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео
+          и P2P-сигналинг пойдут через релей, но останутся зашифрованы DTLS.
+          Если поля пустые, TURN не используется — только прямые соединения.
+          Свой сервер можно поднять на coturn, например:
+          <code>turn:ваш.сервер:3478</code>
+        </div>
+        <label>
+          <span class="dim">URL TURN-сервера</span>
+          <input
+            class="input"
+            value={$settings.turnUrl}
+            placeholder="turn:turn.example.com:3478"
+            onchange={(e) => updateSettings({ turnUrl: e.currentTarget.value })}
+          />
+        </label>
+        <label>
+          <span class="dim">Логин TURN</span>
+          <input
+            class="input"
+            value={$settings.turnUsername}
+            placeholder="необязательно"
+            onchange={(e) => updateSettings({ turnUsername: e.currentTarget.value })}
+          />
+        </label>
+        <label>
+          <span class="dim">Пароль TURN</span>
+          <input
+            class="input"
+            type="password"
+            value={$settings.turnPassword}
+            placeholder="необязательно"
+            onchange={(e) => updateSettings({ turnPassword: e.currentTarget.value })}
+          />
+        </label>
+        <div class="dim small-text">
+          Применяется к новым соединениям. Для P2P-кодов relay-кандидат кладётся
+          в код, поэтому свой TURN должен быть указан на обеих машинах, когда обе
+          стороны за жёстким NAT.
         </div>
       {:else}
         <label>
