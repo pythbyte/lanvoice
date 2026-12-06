@@ -21,6 +21,11 @@
   let answerForCode = $state('');
   let codeStatus = $state('');
   let codeBusy = $state(false);
+  // True when the guest ICE died before the channel opened: the answer
+  // code became useless, so regenerating for the same offer is allowed
+  // again (a fresh guest PC + fresh credentials; the host must use the
+  // newest answer code).
+  let answerDead = $state(false);
   let showDebug = $state(false);
 
   let discovered = $state<DiscoveredServer[]>([]);
@@ -81,24 +86,28 @@
   async function makeAnswer() {
     if (!offerInput.trim() || codeBusy) return;
     // Regenerating an answer for the same offer closes the previous guest
-    // PC, which would strand the answer the host already applied.
-    if (answerCode && offerInput.trim() === answerForCode) {
+    // PC, which would strand the answer the host already applied — unless
+    // that ICE already died (answerDead), in which case a fresh answer is
+    // the only way forward and the host must use the newest code.
+    if (answerCode && offerInput.trim() === answerForCode && !answerDead) {
       codeStatus = 'Ответный код для этого приглашения уже создан — отправьте его хосту';
       return;
     }
     codeBusy = true;
+    answerDead = false;
     codeStatus = 'Создание ответного кода… (сбор ICE-кандидатов через STUN)';
     try {
       const { answerCode: code, opened } = await acceptOfferCode(offerInput);
       answerCode = code;
       answerForCode = offerInput.trim();
       codeStatus =
-        'Отправьте ответный код другу и попросите сразу принять его: ICE даёт на это лишь ~15 секунд, потом соединение упадёт и придётся выпускать новый код…';
+        'Отправьте ответный код другу и попросите сразу принять его: ICE даёт на это лишь ~15 секунд, потом соединение упадёт — тогда нажмите «Создать ответный код» ещё раз и пришлите хосту новый код…';
       void opened
         .then(() => connectP2p($settings.name, password))
         .catch(() => {
+          answerDead = true;
           codeStatus =
-            'P2P-соединение не состоялось (ICE-таймаут): попросите хоста создать новый код приглашения и попробуйте ещё раз';
+            'P2P-соединение не состоялось (ICE-таймаут): нажмите «Создать ответный код» ещё раз и пришлите хосту новый код (или попросите хоста выпустить новое приглашение)';
         });
     } catch (e) {
       codeStatus = `Ошибка: ${String(e)}`;
@@ -208,7 +217,7 @@
       <div>
         <button
           class="btn small primary"
-          disabled={codeBusy || !offerInput.trim() || (!!answerCode && offerInput === answerForCode)}
+          disabled={codeBusy || !offerInput.trim() || (!!answerCode && offerInput === answerForCode && !answerDead)}
           onclick={() => void makeAnswer()}
         >
           Создать ответный код

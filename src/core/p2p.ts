@@ -122,6 +122,7 @@ export async function getP2pDebugSnapshot(): Promise<string> {
   const sections: string[] = [
     'LanVoice P2P diagnostics',
     `time: ${new Date().toISOString()}`,
+    `log base: ${new Date(p2pDebugStart).toISOString()} (event offsets are ms since this moment; add it to align logs from two machines)`,
     `ua: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'n/a'}`,
     '',
     '--- events (oldest first) ---'
@@ -313,6 +314,7 @@ function isGlobalIPv6(bytes: Uint8Array): boolean {
   if (bytes[0] === 0xff) return false; // multicast
   if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return false; // fe80::/10 link-local
   if ((bytes[0] & 0xfe) === 0xfc) return false; // fc00::/7 unique-local
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0 && bytes[3] === 0) return false; // 2001::/32 Teredo tunnel, not native global
   return true;
 }
 
