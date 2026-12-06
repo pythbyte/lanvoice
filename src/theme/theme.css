@@ -22,6 +22,7 @@
 :root[data-theme='light'] {
   --bg: #f3f5f9;
   --bg-elev: #ffffff;
+  --accent-text: #ffffff;
   --bg-bar: #e4eaf3;
   --bg-hover: #eaeef5;
   --bg-input: #f7f8fb;
@@ -499,6 +500,51 @@ textarea {
 
 .input:focus {
   border-color: var(--accent);
+}
+
+/* Custom checkboxes driven by theme variables, so every theme gets its
+   own accent fill / check colour instead of the native WebView blue. */
+input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-input);
+  cursor: pointer;
+  position: relative;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s;
+}
+
+input[type='checkbox']:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 9px;
+  border: solid var(--accent-text);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 :where(button, input, select, textarea, a[href], [tabindex]):focus-visible {

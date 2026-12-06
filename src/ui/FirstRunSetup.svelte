@@ -171,6 +171,20 @@
               <div class="fill" class:hot={$meter.db >= $settings.voiceThresholdDb} style:width={`${percent($meter.db)}%`}></div>
               <div class="mark" style:left={`${percent($settings.voiceThresholdDb)}%`}></div>
             </div>
+            <label>
+              <span class="dim small-text">Порог активации: {$settings.voiceThresholdDb} дБ</span>
+              <input
+                type="range"
+                min="-80"
+                max="0"
+                step="1"
+                value={$settings.voiceThresholdDb}
+                oninput={(e) => updateSettings({ voiceThresholdDb: Number(e.currentTarget.value) })}
+              />
+            </label>
+            {#if $settings.micMode !== 'voice'}
+              <div class="dim small-text">Порог работает в режиме «Активация по голосу».</div>
+            {/if}
             <div class="row">
               <span class="dim small-text">Послушать себя (лучше в наушниках)</span>
               <button class="btn small" class:primary={$monitor} disabled={!$local.micAvailable} onclick={() => setMonitor(!$monitor)}>
@@ -340,6 +354,10 @@
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
+  }
+  .box input[type='range'] {
+    width: 100%;
+    accent-color: var(--accent);
   }
   .meter {
     position: relative;

@@ -25,5 +25,18 @@
     "svelte-check": "^4",
     "typescript": "^5",
     "vite": "^6"
-  }
+  },
+  "description": "Голос, камера, демонстрация экрана и передача файлов по локальной сети. Rust + Tauri 2 + WebRTC (в WebView2), фронтенд на TypeScript + Svelte.",
+  "main": "svelte.config.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pythbyte/lanvoice.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/pythbyte/lanvoice/issues"
+  },
+  "homepage": "https://github.com/pythbyte/lanvoice#readme"
 }

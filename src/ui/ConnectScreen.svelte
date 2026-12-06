@@ -127,7 +127,7 @@
     <div class="tabs">
       <button class:active={mode === 'join'} onclick={() => (mode = 'join')}>Подключиться</button>
       <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать</button>
-      <button class:active={mode === 'code'} onclick={() => (mode = 'code')}>По коду</button>
+      <button class:active={mode === 'code'} onclick={() => (mode = 'code')}>P2P</button>
     </div>
 
     {#if mode === 'join'}
