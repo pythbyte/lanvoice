@@ -24,7 +24,7 @@ import {
 } from './history';
 import { getActiveP2pChannel } from './p2p';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
-import { playSound, unlockSounds } from './sounds';
+import { playSound, setLocalSoundsSuppressed, unlockSounds } from './sounds';
 import {
   CAMERA_BITRATE,
   RtcManager,
@@ -1063,6 +1063,7 @@ async function stopRoomMedia(): Promise<void> {
   rtc?.closeAll();
   rtc = null;
   engine?.reset();
+  setLocalSoundsSuppressed(false);
   stopStream(micStream);
   stopStream(camStream);
   stopStream(screenStream);
@@ -1567,6 +1568,17 @@ async function toggleCameraLocked(): Promise<void> {
   await broadcastState();
 }
 
+/** Local UI sounds must not be played while our screen share transmits
+ * system audio, or viewers would hear them through the loopback capture.
+ * (Voices are subtracted from the share by the audio engine instead.) */
+function syncOwnSoundSuppression(): void {
+  const sharingWithAudio =
+    local.get().screen !== null &&
+    (screenStream?.getAudioTracks().length ?? 0) > 0 &&
+    settings.get().screenAudio;
+  setLocalSoundsSuppressed(sharingWithAudio);
+}
+
 async function stopScreenLocked(): Promise<void> {
   if (!screenStream) return;
   screenStream.getTracks().forEach((t) => {
@@ -1574,8 +1586,10 @@ async function stopScreenLocked(): Promise<void> {
   });
   stopStream(screenStream);
   screenStream = null;
+  engine?.stopProcessedScreenAudio();
   local.update((l) => ({ ...l, screen: null }));
   rtc?.setScreen(null, null);
+  setLocalSoundsSuppressed(false);
   playSound('streamStop');
   await broadcastState();
 }
@@ -1608,6 +1622,17 @@ async function toggleScreenLocked(): Promise<void> {
   if (wantAudio && !audio) {
     notice('Системный звук недоступен для этого источника — трансляция без звука');
   }
+  // Strip this app's own playback (remote voices, mic monitor) out of the
+  // captured system audio: viewers otherwise hear themselves echoed back
+  // through the share. Falls back to the raw track if processing fails.
+  let sendAudio = audio;
+  if (audio && wantAudio && engine) {
+    try {
+      sendAudio = await engine.processScreenAudio(audio);
+    } catch {
+      sendAudio = audio;
+    }
+  }
   video.contentHint = quality.hint;
   video.onended = () => {
     void stopScreen();
@@ -1615,7 +1640,8 @@ async function toggleScreenLocked(): Promise<void> {
   local.update((l) => ({ ...l, screen: screenStream }));
   rtc?.setScreenQuality(quality.bitrate, quality.fps);
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
-  rtc?.setScreen(video, audio);
+  rtc?.setScreen(video, sendAudio);
+  syncOwnSoundSuppression();
   playSound('streamStart');
   await broadcastState();
 }
@@ -2074,6 +2100,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     const audioTrack = screenStream?.getAudioTracks()[0] ?? null;
     if (audioTrack) audioTrack.enabled = next.screenAudio;
     rtc?.setScreenAudioEnabled(next.screenAudio);
+    syncOwnSoundSuppression();
     if (next.screenAudio && local.get().screen && !audioTrack) {
       notice(
         'Системный звук недоступен для текущего источника — перезапустите трансляцию'

@@ -107,6 +107,147 @@ registerProcessor('lv-gate', LvGate);
 
 const defaultGate: GateConfig = { allowed: true, voice: false, threshold: -45, hold: 0.4, gain: 1 };
 
+// Screen-share loopback cleanup: the captured system-audio track contains
+// everything this app plays through the speakers — remote voices via the
+// master bus and the mic monitor — echoed back to the viewers. The path
+// from our mix to the WASAPI loopback capture is purely digital (no
+// acoustics), so the contamination is our own reference signal delayed by
+// pipeline buffering: estimate that delay by correlation, fit a per
+// channel gain, and subtract. Falls back to passthrough until the first
+// confident estimate lands.
+const CLEAN_SOURCE = `
+class LvLoopbackClean extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.histLen = sampleRate; // 1s of mono/stereo history
+    this.refHist = new Float32Array(this.histLen);
+    this.sigHistL = new Float32Array(this.histLen);
+    this.sigHistR = new Float32Array(this.histLen);
+    this.writePos = 0;
+    this.lag = 0;
+    this.gains = [0, 0];
+    this.targetGains = [0, 0];
+    this.maxLag = Math.floor(sampleRate * 0.25);
+    this.blocksSinceEstimate = 0;
+    this.estimateEvery = Math.max(1, Math.round((sampleRate / 128) * 2));
+  }
+
+  at(buf, idx) {
+    const n = this.histLen;
+    return buf[((idx % n) + n) % n];
+  }
+
+  estimate() {
+    const end = this.writePos;
+    const WIN = Math.min(16384, this.histLen - this.maxLag - 64);
+    if (end < WIN + this.maxLag + 16) return;
+    // Extract linear (non-wrapping) windows once: sig over the last WIN
+    // samples, ref over WIN + maxLag samples ending with the sig window.
+    const sig = new Float32Array(WIN);
+    const sigL = new Float32Array(WIN);
+    const sigR = new Float32Array(WIN);
+    const ref = new Float32Array(WIN + this.maxLag);
+    for (let k = 0; k < WIN; k++) {
+      const idx = end - WIN + k;
+      const l = this.at(this.sigHistL, idx);
+      const r = this.at(this.sigHistR, idx);
+      sigL[k] = l;
+      sigR[k] = r;
+      sig[k] = 0.5 * (l + r);
+    }
+    for (let k = 0; k < ref.length; k++) {
+      ref[k] = this.at(this.refHist, end - WIN - this.maxLag + k);
+    }
+    // Coarse search on decimated signals (ref index for sig sample k at
+    // lag L is ref[maxLag + k - L]), then sample-level refinement.
+    const STEP = 16;
+    let esig = 0;
+    for (let k = 0; k < WIN; k += STEP) esig += sig[k] * sig[k];
+    if (esig < 1e-9) return;
+    let bestLag = this.lag;
+    let bestCorr = -1;
+    for (let lag = 0; lag <= this.maxLag; lag += STEP) {
+      let num = 0;
+      let eref = 0;
+      const base = this.maxLag - lag;
+      for (let k = 0; k < WIN; k += STEP) {
+        const r = ref[base + k];
+        num += sig[k] * r;
+        eref += r * r;
+      }
+      const c = eref > 1e-9 ? num / Math.sqrt(esig * eref) : -1;
+      if (c > bestCorr) { bestCorr = c; bestLag = lag; }
+    }
+    let esig1 = 0;
+    for (let k = 0; k < WIN; k++) esig1 += sig[k] * sig[k];
+    if (esig1 < 1e-9) return;
+    const lo = Math.max(0, bestLag - STEP);
+    const hi = Math.min(this.maxLag, bestLag + STEP);
+    bestCorr = -1;
+    for (let lag = lo; lag <= hi; lag++) {
+      let num = 0;
+      let eref = 0;
+      const base = this.maxLag - lag;
+      for (let k = 0; k < WIN; k++) {
+        const r = ref[base + k];
+        num += sig[k] * r;
+        eref += r * r;
+      }
+      const c = eref > 1e-9 ? num / Math.sqrt(esig1 * eref) : -1;
+      if (c > bestCorr) { bestCorr = c; bestLag = lag; }
+    }
+    if (bestCorr < 0.12) return; // no confident echo: keep previous estimate
+    this.lag = bestLag;
+    // Per-channel least-squares gain for the chosen lag.
+    const base = this.maxLag - bestLag;
+    const chans = [sigL, sigR];
+    for (let ch = 0; ch < 2; ch++) {
+      let num = 0;
+      let den = 0;
+      for (let k = 0; k < WIN; k++) {
+        const r = ref[base + k];
+        num += chans[ch][k] * r;
+        den += r * r;
+      }
+      const g = den > 1e-9 ? num / den : 0;
+      this.targetGains[ch] = Math.max(0, Math.min(1.5, g));
+    }
+  }
+
+  process(inputs, outputs) {
+    const sig = inputs[0];
+    const ref = inputs[1];
+    const out = outputs[0];
+    const outL = out[0];
+    const outR = out[1] || out[0];
+    const n = outL.length;
+    const sigL = sig && sig[0];
+    const sigR = sig && sig[1] ? sig[1] : sigL;
+    const refL = ref && ref[0];
+    const refR = ref && ref[1] ? ref[1] : refL;
+    for (let i = 0; i < n; i++) {
+      const r = refL ? (refR ? 0.5 * (refL[i] + refR[i]) : refL[i]) : 0;
+      this.refHist[this.writePos % this.histLen] = r;
+      this.sigHistL[this.writePos % this.histLen] = sigL ? sigL[i] : 0;
+      this.sigHistR[this.writePos % this.histLen] = sigR ? sigR[i] : 0;
+      const delayed = this.at(this.refHist, this.writePos - this.lag);
+      this.gains[0] += (this.targetGains[0] - this.gains[0]) * 0.002;
+      this.gains[1] += (this.targetGains[1] - this.gains[1]) * 0.002;
+      outL[i] = (sigL ? sigL[i] : 0) - this.gains[0] * delayed;
+      outR[i] = (sigR ? sigR[i] : 0) - this.gains[1] * delayed;
+      this.writePos++;
+    }
+    this.blocksSinceEstimate++;
+    if (this.blocksSinceEstimate >= this.estimateEvery) {
+      this.blocksSinceEstimate = 0;
+      this.estimate();
+    }
+    return true;
+  }
+}
+registerProcessor('lv-loopback-clean', LvLoopbackClean);
+`;
+
 function rms(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
   analyser.getByteTimeDomainData(buf);
   let sum = 0;
@@ -138,6 +279,14 @@ export class AudioEngine {
   private meterCb: ((m: Meter) => void) | null = null;
 
   readonly micTrack: MediaStreamTrack = this.dest.stream.getAudioTracks()[0];
+
+  private cleanReady: Promise<void> | null = null;
+  private cleanGraph: {
+    src: MediaStreamAudioSourceNode;
+    node: AudioWorkletNode;
+    refGain: GainNode;
+    dest: MediaStreamAudioDestinationNode;
+  } | null = null;
 
   constructor() {
     this.master.connect(this.ctx.destination);
@@ -179,6 +328,63 @@ export class AudioEngine {
 
   onMeter(cb: ((m: Meter) => void) | null): void {
     this.meterCb = cb;
+  }
+
+  private loadCleanModule(): Promise<void> {
+    if (this.cleanReady) return this.cleanReady;
+    this.cleanReady = (async () => {
+      const url = URL.createObjectURL(new Blob([CLEAN_SOURCE], { type: 'application/javascript' }));
+      try {
+        await this.ctx.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    })().catch((e) => {
+      this.cleanReady = null;
+      throw e;
+    });
+    return this.cleanReady;
+  }
+
+  /** Route a captured system-audio (loopback) track through the cleanup
+   * worklet: the worklet subtracts this app's own playback mix (voices
+   * via the master bus plus the mic monitor, tapped as reference) at the
+   * estimated pipeline delay, so viewers stop hearing themselves echoed
+   * back through the share. Returns the processed track to send instead.
+   * Throws on setup failure — callers fall back to the raw track. */
+  async processScreenAudio(track: MediaStreamTrack): Promise<MediaStreamTrack> {
+    await this.resume();
+    await this.loadCleanModule();
+    this.stopProcessedScreenAudio();
+    const src = this.ctx.createMediaStreamSource(new MediaStream([track]));
+    const node = new AudioWorkletNode(this.ctx, 'lv-loopback-clean', {
+      numberOfInputs: 2,
+      numberOfOutputs: 1,
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      outputChannelCount: [2]
+    });
+    const refGain = this.ctx.createGain();
+    this.master.connect(refGain);
+    this.monitorGain.connect(refGain);
+    refGain.connect(node, 0, 1);
+    src.connect(node, 0, 0);
+    const dest = this.ctx.createMediaStreamDestination();
+    node.connect(dest);
+    this.cleanGraph = { src, node, refGain, dest };
+    return dest.stream.getAudioTracks()[0];
+  }
+
+  stopProcessedScreenAudio(): void {
+    const g = this.cleanGraph;
+    if (!g) return;
+    this.cleanGraph = null;
+    try { this.master.disconnect(g.refGain); } catch { /* already gone */ }
+    try { this.monitorGain.disconnect(g.refGain); } catch { /* already gone */ }
+    try { g.refGain.disconnect(); } catch { /* already gone */ }
+    try { g.src.disconnect(); } catch { /* already gone */ }
+    try { g.node.disconnect(); } catch { /* already gone */ }
+    for (const t of g.dest.stream.getTracks()) t.stop();
   }
 
   setMic(stream: MediaStream | null): void {
@@ -311,6 +517,7 @@ export class AudioEngine {
   }
 
   reset(): void {
+    this.stopProcessedScreenAudio();
     for (const key of [...this.playbacks.keys()]) this.detach(key);
     this.volumes.clear();
     this.localMuted.clear();
