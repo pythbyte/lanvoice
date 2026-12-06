@@ -29,6 +29,7 @@
   let copied = $state(false);
   let showP2p = $state(false);
   let confirmId = $state<string | null>(null);
+  let chipsEl = $state<HTMLDivElement>();
 
   $effect(() => {
     if (editingSelf) renameInput?.focus();
@@ -129,6 +130,23 @@
     if (!isMe) menu.set({ id, x: e.clientX, y: e.clientY });
   }
 
+  /** A plain vertical mouse wheel does not scroll a horizontal-only
+   * container in WebView2/Chromium — translate it to scrollLeft when
+   * the chips actually overflow, and leave the event alone at the edges
+   * (or when everything fits) so normal scroll chaining still works. */
+  function onChipsWheel(e: WheelEvent): void {
+    const el = chipsEl;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 0) return;
+    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * factor;
+    const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + delta));
+    if (next === el.scrollLeft) return;
+    e.preventDefault();
+    el.scrollLeft = next;
+  }
+
   async function copyAddr() {
     try {
       await navigator.clipboard.writeText($session.shareAddr);
@@ -179,7 +197,29 @@
           <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
           <span class="m-text">
             <span class="m-name-row">
-              <span class="name">{m.name}{m.isMe ? ' (вы)' : ''}</span>
+              <span class="name">{m.name}</span>
+              {#if m.isMe && !editingSelf}
+                <span
+                  class="edit"
+                  role="button"
+                  tabindex="0"
+                  title="Переименовать себя"
+                  aria-label="Переименовать себя"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    startRename();
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      startRename();
+                    }
+                  }}
+                >
+                  <Icon name="pencil" size={12} />
+                </span>
+              {/if}
               <span class="badges">
                 {#if m.admin}<span class="crown" title="Администратор"><Icon name="crown" size={16} /></span>{/if}
                 {#if m.screen}<Icon name="monitor" size={16} />{/if}
@@ -202,16 +242,6 @@
             </span>
           </span>
         </button>
-        {#if m.isMe}
-          <button
-            class="mini edit"
-            title="Переименовать себя"
-            aria-label="Переименовать себя"
-            onclick={startRename}
-          >
-            <Icon name="pencil" size={12} />
-          </button>
-        {/if}
         {#if m.isMe && editingSelf}
           <div class="rename">
             <input
@@ -273,7 +303,7 @@
         </button>
       </div>
     {:else}
-      <div class="chips">
+      <div class="chips" bind:this={chipsEl} onwheel={onChipsWheel}>
         {#each groups as ch (ch.id)}
           <span class="chip-wrap">
             <button
@@ -446,7 +476,9 @@
     gap: 8px;
   }
   .name {
-    flex: 1;
+    /* Shrinkable but natural width: the rename pencil sits right after
+       the name, badges are pushed to the far right below. */
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -458,6 +490,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    margin-left: auto;
     color: var(--text-dim);
     flex: none;
   }
@@ -523,16 +556,24 @@
     color: var(--text);
     border-color: var(--accent);
   }
-  /* Pencil badge overlapping the own avatar's bottom-right corner. */
+  /* Rename pencil in flow immediately right of the own name (before
+     the badges); rendered only while the rename input is closed. */
   .member-card .edit {
-    position: absolute;
-    left: 40px;
-    bottom: 8px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
     width: 20px;
     height: 20px;
+    border: 1px solid var(--border);
     border-radius: 50%;
+    background: var(--bg-hover);
+    color: var(--text-dim);
+    cursor: pointer;
     opacity: 0;
-    z-index: 2;
+  }
+  .member-card .edit:hover {
+    color: var(--text);
+    border-color: var(--accent);
   }
   .member-card:hover .edit,
   .member-card .edit:focus-visible {
@@ -580,6 +621,10 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    /* Fixed 32px: with the chips row padding (6+2) and footer padding
+       (10+10) plus borders this totals 61px, matching the chat composer
+       height so both bottom dividers align. */
+    height: 32px;
     padding: 6px 10px;
     border: 1px solid var(--border);
     border-radius: 999px;
@@ -653,10 +698,15 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    /* Same 40px as the chips row (32px chips + 6/2 padding) so the
+       footer — and its top divider — does not shift when the create
+       input replaces the chips. */
+    height: 40px;
   }
   .create-row .input {
     flex: 1;
     min-width: 0;
+    height: 100%;
   }
   .confirm-strip {
     display: flex;

@@ -931,7 +931,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 12px;
+    /* Vertical padding 8px + 44px buttons = 61px with the border — the
+       same total height as the channel chips footer on the left, so the
+       two bottom dividers sit on one line in the single-line state. */
+    padding: 8px 12px;
     border-top: 1px solid var(--border);
   }
   .composer.dm {

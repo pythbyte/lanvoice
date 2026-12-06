@@ -16,10 +16,16 @@ const AUDIO_BITRATE = 64_000;
 
 /** Public STUN servers: let ICE discover srflx candidates so media can
  * go direct peer-to-peer outside the LAN (UDP hole punching). On a LAN
- * these are simply unused extra candidates. */
+ * these are simply unused extra candidates. The Chinese servers matter:
+ * Google STUN is unreachable from mainland China, so a peer there can
+ * only learn its public mapping via a reachable local STUN (Tencent /
+ * Xiaomi). ICE tries every configured server; unreachable ones just
+ * time out and are skipped. */
 export const STUN_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' }
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.qq.com:3478' },
+  { urls: 'stun:stun.miwifi.com:3478' }
 ];
 
 /** Per-track numbers from the last `getStats()` poll. Bitrates/loss are

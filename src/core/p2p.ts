@@ -42,10 +42,22 @@ function minifySdp(sdp: string): string {
     const family = (parts[4] ?? '').includes(':') ? 1 : 0;
     return typeRank * 2 + family;
   };
+  // With several STUN servers configured the same srflx address gets
+  // gathered repeatedly (one entry per server): dedupe by address+port+
+  // type so those copies don't eat the 8 slots kept in the code.
+  const seen = new Set<string>();
   const candidates = lines
     .filter((l) => l.startsWith('a=candidate:') && /\sudp\s/i.test(l))
     .map((line, i) => ({ line, i, r: rank(line) }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
+    .filter((c) => {
+      const parts = c.line.split(/\s+/);
+      const typ = parts[parts.indexOf('typ') + 1] ?? '';
+      const key = `${parts[4]}:${parts[5]} ${typ}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
     .slice(0, 8)
     .map((c) => c.line);
   const base = lines.filter((l) => keep.some((p) => l.startsWith(p)));
