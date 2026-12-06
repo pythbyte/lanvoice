@@ -23,7 +23,17 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$DOWNLOAD/LanVoice/**",
+          "$TEMP/lanvoice-pastes/**",
+          "$APPCACHE/chat-images/**",
+          "$PICTURE/**",
+          "$DESKTOP/**"
+        ]
+      }
     }
   },
   "bundle": {

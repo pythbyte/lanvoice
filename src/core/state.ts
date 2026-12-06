@@ -1,8 +1,9 @@
 import { writable } from './store';
-import type { ChannelInfo, MediaState } from './bindings';
+import type { ChannelInfo, MediaState, ReplyInfo } from './bindings';
 import type { Devices } from './media';
+import type { PeerStats, TrackStats } from './rtc';
 
-export type Status = 'idle' | 'connecting' | 'online';
+export type Status = 'idle' | 'connecting' | 'online' | 'reconnecting';
 
 export interface Session {
   status: Status;
@@ -10,19 +11,36 @@ export interface Session {
   hosting: boolean;
   addr: string;
   shareAddr: string;
+  serverName: string;
   meId: string;
   meName: string;
   channel: string;
+  admin: boolean;
+  serverMuted: boolean;
+  /** 1-based reconnect attempt number while `reconnecting`, else 0. */
+  reconnectAttempt: number;
+  /** Milliseconds until the next reconnect attempt, counted down live. */
+  reconnectDelayMs: number;
 }
 
 export interface PeerView {
+  /** Per-connection session id assigned by the server. */
   id: string;
+  /** Stable client-generated identity (survives reconnects); '' for
+   * older clients that do not send one. */
+  clientId: string;
   name: string;
   channel: string;
   state: MediaState;
+  avatar: string | null;
+  about: string;
+  admin: boolean;
+  serverMuted: boolean;
+  localMuted: boolean;
   speaking: boolean;
   volume: number;
   watching: boolean;
+  camWatching: boolean;
   cam: MediaStream | null;
   screen: MediaStream | null;
   link: RTCPeerConnectionState | 'none';
@@ -40,11 +58,24 @@ export interface LocalView {
 
 export interface ChatItem {
   id: string;
+  /** Session id of the author at send time (stale after they rejoin). */
   from: string;
+  /** Stable client identity of the author, when known — this is what
+   * persisted history uses to find the avatar across sessions. */
+  clientId?: string;
+  /** Stable client identity of the DM counterpart (own DMs only). */
+  toClientId?: string;
   name: string;
   text: string;
   ts: number;
   system: boolean;
+  direct: boolean;
+  to: string;
+  toName: string;
+  reply?: ReplyInfo;
+  /** Persisted image message (from a past file transfer): local path to
+   * render inline, kept in per-server history across restarts. */
+  image?: { path: string; name: string; size: number };
 }
 
 export interface Transfer {
@@ -52,11 +83,27 @@ export interface Transfer {
   name: string;
   size: number;
   from: string;
+  /** Stable client identity of the sender, when known. */
+  fromClientId?: string;
   fromName: string;
+  to: string;
+  toName: string;
   direction: 'in' | 'out';
   url: string;
   fingerprint: string;
-  status: 'offered' | 'downloading' | 'done' | 'error' | 'revoked';
+  /** SHA-256 hex of the contents ('' for offers from older builds). */
+  hash: string;
+  status:
+    | 'preparing'
+    | 'offered'
+    | 'queued'
+    | 'downloading'
+    | 'paused'
+    | 'done'
+    | 'error'
+    | 'revoked'
+    | 'cancelled'
+    | 'declined';
   received: number;
   path: string;
   error: string;
@@ -69,9 +116,14 @@ export const initialSession: Session = {
   hosting: false,
   addr: '',
   shareAddr: '',
+  serverName: '',
   meId: '',
   meName: '',
-  channel: ''
+  channel: '',
+  admin: false,
+  serverMuted: false,
+  reconnectAttempt: 0,
+  reconnectDelayMs: 0
 };
 
 export const initialLocal: LocalView = {
@@ -84,10 +136,60 @@ export const initialLocal: LocalView = {
   screen: null
 };
 
+export const emptyTrackStats: TrackStats = {
+  fps: null,
+  width: null,
+  height: null,
+  bitrateKbps: null,
+  lossPct: null,
+  sentFps: null,
+  sentBitrateKbps: null
+};
+
+/** Aggregate of our outbound side across viewers (worst RTT/loss, the
+ * track numbers we are sending) plus the adaptive level in effect. */
+export interface LocalStats {
+  rttMs: number | null;
+  lossPct: number | null;
+  cam: TrackStats;
+  screen: TrackStats;
+  adaptLevel: number;
+}
+
+export const initialLocalStats: LocalStats = {
+  rttMs: null,
+  lossPct: null,
+  cam: { ...emptyTrackStats },
+  screen: { ...emptyTrackStats },
+  adaptLevel: 0
+};
+
 export const session = writable<Session>({ ...initialSession });
 export const peers = writable<Record<string, PeerView>>({});
+export const peerStats = writable<Record<string, PeerStats>>({});
+export const localStats = writable<LocalStats>({ ...initialLocalStats });
 export const channels = writable<ChannelInfo[]>([]);
+/** Last-seen profile per stable client id for the current server, so
+ * persisted messages from previous visits can render their author's
+ * avatar even when that author is currently offline. */
+export interface AuthorAvatar {
+  name: string;
+  avatar: string | null;
+}
+export const authorAvatars = writable<Record<string, AuthorAvatar>>({});
 export const local = writable<LocalView>({ ...initialLocal });
 export const chat = writable<ChatItem[]>([]);
 export const transfers = writable<Transfer[]>([]);
 export const devices = writable<Devices>({ mics: [], speakers: [], cameras: [] });
+export const meter = writable<{ db: number; open: boolean }>({ db: -100, open: false });
+export const monitor = writable<boolean>(false);
+export const capturing = writable<boolean>(false);
+/** Messages/files that arrived while the window was inactive (unfocused,
+ * minimized or hidden in the tray). Drives the chat badge, the window
+ * title prefix and the tray tooltip; cleared when the window regains focus. */
+export const unread = writable<number>(0);
+export const dmTarget = writable<string | null>(null);
+/** One-shot request from a user click (channel tree / chat author) to
+ * insert an @mention into the composer; nonce makes repeats fire. */
+export const mentionInsert = writable<{ name: string; nonce: number } | null>(null);
+export const menu = writable<{ id: string; x: number; y: number } | null>(null);

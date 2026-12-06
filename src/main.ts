@@ -5,17 +5,25 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import App from './ui/App.svelte';
 import { settings } from './core/settings';
 import { init } from './core/controller';
+import { ipc } from './core/ipc';
+import { themeAccent, themeScheme, type ThemeId } from './theme/themes';
 
 const appWindow = isTauri() ? getCurrentWindow() : null;
-let appliedTheme: 'dark' | 'light' | null = null;
+let appliedTheme: ThemeId | null = null;
 
 settings.subscribe((s) => {
   document.documentElement.dataset.theme = s.theme;
+  // Whole-interface scaling via CSS zoom: every px size (fonts, paddings,
+  // icon attributes) scales proportionally, nothing reflows squeezed.
+  document.documentElement.style.zoom = String(s.uiScale);
   if (s.theme === appliedTheme) return;
   appliedTheme = s.theme;
+  const scheme = themeScheme(s.theme);
   // Keep the WebView2 color scheme in sync with the app theme so that
   // native UI (like the screen-share picker) matches light/dark mode.
-  void appWindow?.setTheme(s.theme).catch(() => undefined);
+  void appWindow?.setTheme(scheme).catch(() => undefined);
+  // Tint the tray icon with the theme accent.
+  void ipc.setTrayIconColor(themeAccent(s.theme)).catch(() => undefined);
 });
 
 // Suppress the WebView's built-in menu (video controls, reload, etc.),

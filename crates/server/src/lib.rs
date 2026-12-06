@@ -8,7 +8,7 @@ use axum::{
     Router,
 };
 use futures_util::{stream::SplitStream, SinkExt, StreamExt};
-use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, LOBBY};
+use protocol::{ChannelInfo, Envelope, MediaState, Message, PeerInfo, ReplyInfo, LOBBY, VERSION};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, UdpSocket},
     sync::{mpsc, watch},
 };
 
@@ -35,18 +35,38 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(15);
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// Timeout for a single outbound write to a peer.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest relayed WebRTC signaling payload (SDP offers are a few KiB).
+pub const MAX_SIGNAL_DATA_BYTES: usize = 16 * 1024;
+/// Channels a non-admin peer may own at once (admins are exempt).
+pub const MAX_OWNED_CHANNELS: usize = 8;
+/// UDP port scanners query to learn where signaling actually lives. The
+/// signaling TCP port itself is arbitrary (announced in the reply), so
+/// this fixed rendezvous port is the only constant discovery needs.
+pub const DISCOVERY_PORT: u16 = 7778;
+/// Exact datagram a scanner sends to `DISCOVERY_PORT`.
+pub const DISCOVERY_QUERY: &[u8] = b"LANVOICE_DISCOVERY_1";
 
 type Tx = mpsc::Sender<String>;
+
+const MAX_AVATAR: usize = 60_000;
+const AVATAR_PREFIXES: [&str; 3] = [
+    "data:image/webp;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/png;base64,",
+];
 
 struct Peer {
     info: PeerInfo,
     tx: Tx,
+    seq: u64,
 }
 
 struct Hub {
     peers: HashMap<String, Peer>,
     channels: Vec<ChannelInfo>,
     password: Option<String>,
+    name: String,
+    next_seq: u64,
 }
 
 #[derive(Clone)]
@@ -56,19 +76,25 @@ struct Shared {
 }
 
 impl Hub {
-    fn new(password: Option<String>) -> Self {
+    fn new(password: Option<String>, name: Option<String>) -> Self {
         let channel = |id: &str, name: &str| ChannelInfo {
             id: id.into(),
             name: name.into(),
+            owner: String::new(),
         };
         Hub {
             peers: HashMap::new(),
-            channels: vec![
-                channel(LOBBY, "Лобби"),
-                channel("games", "Игры"),
-                channel("music", "Музыка"),
-            ],
+            channels: vec![channel(LOBBY, "Лобби")],
             password: password.filter(|p| !p.is_empty()),
+            name: {
+                let cleaned = name.map(|n| clean(&n, 48)).unwrap_or_default();
+                if cleaned.is_empty() {
+                    "LanVoice".to_string()
+                } else {
+                    cleaned
+                }
+            },
+            next_seq: 0,
         }
     }
 
@@ -113,6 +139,66 @@ fn now_ms() -> u64 {
 
 fn clean(text: &str, max: usize) -> String {
     text.trim().chars().take(max).collect()
+}
+
+fn clean_color(text: &str) -> String {
+    let t = text.trim();
+    let ok = t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if ok {
+        t.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+/// Sanitize a client-supplied quote; a quote without a usable id or text
+/// is dropped rather than relayed as an empty husk.
+fn clean_reply(reply: Option<ReplyInfo>) -> Option<ReplyInfo> {
+    let reply = reply?;
+    let id = clean(&reply.id, 64);
+    let text = clean(&reply.text, 200);
+    if id.is_empty() || text.is_empty() {
+        return None;
+    }
+    Some(ReplyInfo {
+        id,
+        from: clean(&reply.from, 64),
+        name: clean(&reply.name, 32),
+        text,
+    })
+}
+
+/// Sanitize a client-supplied stable identity: ASCII alphanumerics and
+/// dashes only, at least 8 chars to count as an identity at all.
+fn clean_client_id(id: String) -> String {
+    let cleaned: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(64)
+        .collect();
+    if cleaned.len() >= 8 {
+        cleaned
+    } else {
+        String::new()
+    }
+}
+
+fn clean_avatar(avatar: Option<String>) -> Option<String> {
+    let avatar = avatar?;
+    if avatar.len() > MAX_AVATAR {
+        return None;
+    }
+    let prefix = AVATAR_PREFIXES.iter().find(|p| avatar.starts_with(**p))?;
+    let body = &avatar[prefix.len()..];
+    let valid = !body.is_empty()
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=');
+    if valid {
+        Some(avatar)
+    } else {
+        None
+    }
 }
 
 /// Hex-encoded SHA-256 of `bytes` (used for certificate fingerprints).
@@ -227,7 +313,7 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 }
 
 /// With several rustls crypto backends linked into one binary (ring,
-/// aws-lc-rs, …) rustls cannot pick a process-default provider by itself;
+/// aws-lc-rs, ���) rustls cannot pick a process-default provider by itself;
 /// axum-server then panics. Install the ring provider explicitly, once.
 fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -261,24 +347,33 @@ pub async fn serve_router_tls(
         .await
 }
 
-/// Serve the signaling server over plain `ws://` until `shutdown` completes.
-///
-/// Note: signaling (including the room password in Hello) is not encrypted;
-/// this is intended for trusted LANs only. Client-to-client file transfers
-/// still use HTTPS with certificate pinning (see `serve_router_tls`).
 pub async fn serve(
     listener: TcpListener,
     password: Option<String>,
+    server_name: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let tcp_port = listener.local_addr().map(|a| a.port()).unwrap_or(7777);
     let (stop_tx, stop_rx) = watch::channel(false);
     let shared = Shared {
-        hub: Arc::new(Mutex::new(Hub::new(password))),
+        hub: Arc::new(Mutex::new(Hub::new(password, server_name))),
         stop: stop_rx,
     };
+    // Discovery is best-effort: if the UDP port is taken or blocked, the
+    // signaling server must still come up (scanners fall back to /health).
+    match UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).await {
+        Ok(socket) => {
+            let discovery_shared = shared.clone();
+            let mut discovery_stop = shared.stop.clone();
+            tokio::spawn(async move {
+                discovery_loop(socket, discovery_shared, tcp_port, &mut discovery_stop).await;
+            });
+        }
+        Err(e) => eprintln!("discovery socket unavailable on {DISCOVERY_PORT}: {e}"),
+    }
     let app = Router::new()
         .route("/ws", get(ws_handler))
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health_handler))
         .with_state(shared);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -286,6 +381,62 @@ pub async fn serve(
             let _ = stop_tx.send(true);
         })
         .await
+}
+
+/// Answer discovery queries with everything a scanner needs to connect:
+/// the actual signaling TCP port plus the same public metadata as
+/// `/health`. Runs until the server's stop signal fires.
+async fn discovery_loop(
+    socket: UdpSocket,
+    shared: Shared,
+    tcp_port: u16,
+    stop: &mut watch::Receiver<bool>,
+) {
+    let mut buf = [0u8; 512];
+    loop {
+        tokio::select! {
+            incoming = socket.recv_from(&mut buf) => {
+                let Ok((n, sender)) = incoming else { continue };
+                if &buf[..n] != DISCOVERY_QUERY {
+                    continue;
+                }
+                let (name, password_protected, peers) = {
+                    let hub = shared.hub.lock().unwrap();
+                    (hub.name.clone(), hub.password.is_some(), hub.peers.len())
+                };
+                let name_json =
+                    serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
+                let body = format!(
+                    "{{\"app\":\"lanvoice\",\"version\":{VERSION},\"tcp_port\":{tcp_port},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers}}}"
+                );
+                let _ = socket.send_to(body.as_bytes(), sender).await;
+            }
+            _ = stop.changed() => break,
+        }
+    }
+}
+
+/// Liveness + discovery metadata for LAN scanners: enough to list the
+/// room (and flag that a password is required) without authenticating.
+/// The password itself and peer identities are never included.
+async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
+    let (password_protected, peers, channels, name) = {
+        let hub = shared.hub.lock().unwrap();
+        (
+            hub.password.is_some(),
+            hub.peers.len(),
+            hub.channels.len(),
+            hub.name.clone(),
+        )
+    };
+    let name_json = serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
+    let body = format!(
+        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
+    );
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> impl IntoResponse {
@@ -308,22 +459,46 @@ async fn session(socket: WebSocket, shared: Shared) {
     let mut stop = shared.stop.clone();
 
     let hello = tokio::time::timeout(Duration::from_secs(10), read_envelope(&mut stream)).await;
-    let (name, password) = match hello {
+    let (version, name, password, avatar, about, color, client_id) = match hello {
         Ok(Some(Envelope {
-            msg: Message::Hello { name, password },
-            ..
-        })) => (clean(&name, 32), password),
+            v,
+            msg:
+                Message::Hello {
+                    name,
+                    password,
+                    avatar,
+                    about,
+                    color,
+                    client_id,
+                },
+        })) => (
+            v,
+            clean(&name, 32),
+            password,
+            clean_avatar(avatar),
+            clean(&about, 120),
+            clean_color(&color),
+            clean_client_id(client_id),
+        ),
         _ => return,
     };
 
-    let wrong_password = {
+    if version != VERSION {
+        let denied = Message::Denied {
+            reason: "Неверная версия протокола".into(),
+        };
+        let _ = sink.send(Ws::Text(Envelope::encode(&denied))).await;
+        return;
+    }
+
+    let allowed = {
         let hub = shared.hub.lock().unwrap();
-        hub.password
-            .as_ref()
-            .map(|expected| !password_matches(expected, password.as_deref()))
-            .unwrap_or(false)
+        match &hub.password {
+            Some(expected) => password_matches(expected, password.as_deref()),
+            None => true,
+        }
     };
-    if wrong_password {
+    if !allowed {
         let denied = Message::Denied {
             reason: "Неверный пароль".into(),
         };
@@ -349,14 +524,23 @@ async fn session(socket: WebSocket, shared: Shared) {
                 name,
                 channel: LOBBY.into(),
                 state: MediaState::default(),
+                avatar,
+                about,
+                color,
+                admin: hub.peers.is_empty(),
+                server_muted: false,
+                client_id,
             };
             let peers: Vec<PeerInfo> = hub.peers.values().map(|p| p.info.clone()).collect();
             hub.broadcast(&Message::PeerJoined { peer: info.clone() }, |_| true);
+            let seq = hub.next_seq;
+            hub.next_seq += 1;
             hub.peers.insert(
                 id.clone(),
                 Peer {
                     info,
                     tx: tx.clone(),
+                    seq,
                 },
             );
             Some(Message::Welcome {
@@ -364,6 +548,8 @@ async fn session(socket: WebSocket, shared: Shared) {
                 channel: LOBBY.into(),
                 channels: hub.channels.clone(),
                 peers,
+                admin: hub.peers.get(&id).map(|p| p.info.admin).unwrap_or(false),
+                server_name: hub.name.clone(),
             })
         }
     };
@@ -422,6 +608,9 @@ async fn session(socket: WebSocket, shared: Shared) {
                 Ok(Some(Ok(Ws::Text(text)))) => {
                     last_seen = Instant::now();
                     if let Ok(envelope) = Envelope::decode(&text) {
+                        if envelope.v != VERSION {
+                            break;
+                        }
                         handle(&shared, &id, envelope.msg);
                     }
                 }
@@ -442,8 +631,26 @@ async fn session(socket: WebSocket, shared: Shared) {
 
 fn remove(shared: &Shared, id: &str) {
     let mut hub = shared.hub.lock().unwrap();
-    if hub.peers.remove(id).is_some() {
-        hub.broadcast(&Message::PeerLeft { id: id.into() }, |_| true);
+    let Some(gone) = hub.peers.remove(id) else {
+        return;
+    };
+    hub.broadcast(&Message::PeerLeft { id: id.into() }, |_| true);
+    if !gone.info.admin {
+        return;
+    }
+    let next = hub
+        .peers
+        .values()
+        .min_by_key(|p| p.seq)
+        .map(|p| p.info.id.clone());
+    if let Some(next) = next {
+        let promoted = hub.peers.get_mut(&next).map(|p| {
+            p.info.admin = true;
+            p.info.clone()
+        });
+        if let Some(peer) = promoted {
+            hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+        }
     }
 }
 
@@ -466,14 +673,101 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
         }
         Message::CreateChannel { name } => {
             let name = clean(&name, 32);
-            if !name.is_empty() && hub.channels.len() < 64 {
+            let own = hub.channels.iter().filter(|c| c.owner == id).count();
+            if !name.is_empty() && hub.channels.len() < 64 && (me.admin || own < MAX_OWNED_CHANNELS)
+            {
                 hub.channels.push(ChannelInfo {
                     id: uuid::Uuid::new_v4().simple().to_string(),
                     name,
+                    owner: id.into(),
                 });
                 let channels = hub.channels.clone();
                 hub.broadcast(&Message::ChannelList { channels }, |_| true);
             }
+        }
+        Message::DeleteChannel { channel } => {
+            if channel == LOBBY {
+                return;
+            }
+            let Some(target) = hub.channels.iter().find(|c| c.id == channel).cloned() else {
+                return;
+            };
+            if !(me.admin || target.owner == id) {
+                return;
+            }
+            hub.channels.retain(|c| c.id != channel);
+            let channels = hub.channels.clone();
+            hub.broadcast(&Message::ChannelList { channels }, |_| true);
+            let moved: Vec<PeerInfo> = hub
+                .peers
+                .values_mut()
+                .filter(|p| p.info.channel == channel)
+                .map(|p| {
+                    p.info.channel = LOBBY.into();
+                    p.info.clone()
+                })
+                .collect();
+            for peer in moved {
+                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            }
+        }
+        Message::UpdateProfile {
+            name,
+            avatar,
+            about,
+            color,
+            client_id,
+        } => {
+            let name = clean(&name, 32);
+            let avatar = clean_avatar(avatar);
+            let about = clean(&about, 120);
+            let color = clean_color(&color);
+            let client_id = clean_client_id(client_id);
+            let updated = hub.peers.get_mut(id).map(|p| {
+                if !name.is_empty() {
+                    p.info.name = name;
+                }
+                p.info.avatar = avatar;
+                p.info.about = about;
+                p.info.color = color;
+                if !client_id.is_empty() {
+                    p.info.client_id = client_id;
+                }
+                p.info.clone()
+            });
+            if let Some(peer) = updated {
+                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            }
+        }
+        Message::ServerMute { target, muted } => {
+            if !me.admin || target == id {
+                return;
+            }
+            let updated = hub.peers.get_mut(&target).map(|p| {
+                p.info.server_muted = muted;
+                p.info.clone()
+            });
+            if let Some(peer) = updated {
+                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            }
+        }
+        Message::SendDirect { to, text, reply } => {
+            let text = clean(&text, 2000);
+            if text.is_empty() || to == id || !hub.peers.contains_key(&to) {
+                return;
+            }
+            let msg_id = uuid::Uuid::new_v4().simple().to_string();
+            let direct = Message::Direct {
+                id: msg_id,
+                from: id.into(),
+                to: to.clone(),
+                name: me.name.clone(),
+                text,
+                ts: now_ms(),
+                reply: clean_reply(reply),
+            };
+            hub.send_to(&to, &direct);
+            hub.send_to(id, &direct);
         }
         Message::SetState { state } => {
             let info = hub.peers.get_mut(id).map(|p| {
@@ -485,6 +779,10 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
             }
         }
         Message::Signal { to, data, .. } => {
+            let data_len = data.to_string().len();
+            if data_len > MAX_SIGNAL_DATA_BYTES {
+                return;
+            }
             let same = hub.peers.get(&to).map(|p| p.info.channel == me.channel);
             if same == Some(true) {
                 hub.send_to(
@@ -497,7 +795,7 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 );
             }
         }
-        Message::Watch { to, watch, .. } => {
+        Message::Watch { to, watch, media, .. } => {
             let same = hub.peers.get(&to).map(|p| p.info.channel == me.channel);
             if same == Some(true) {
                 hub.send_to(
@@ -506,27 +804,63 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                         to: to.clone(),
                         from: id.into(),
                         watch,
+                        media: if media == "cam" { "cam".into() } else { "screen".into() },
                     },
                 );
             }
         }
-        Message::SendChat { text } => {
+        Message::SendChat { text, reply } => {
             let text = clean(&text, 2000);
             if !text.is_empty() {
+                let msg_id = uuid::Uuid::new_v4().simple().to_string();
                 let chat = Message::Chat {
+                    id: msg_id,
                     from: id.into(),
                     name: me.name.clone(),
                     text,
                     ts: now_ms(),
+                    reply: clean_reply(reply),
                 };
                 hub.broadcast(&chat, |p| p.info.channel == me.channel);
             }
         }
-        Message::FileOffer { mut offer } => {
+        Message::FileOffer { mut offer, to } => {
             offer.from = id.into();
-            hub.broadcast(&Message::FileOffer { offer }, |p| {
-                p.info.channel == me.channel && p.info.id != me.id
-            });
+            match to {
+                Some(target) => {
+                    if target != id && hub.peers.contains_key(&target) {
+                        let message = Message::FileOffer {
+                            offer,
+                            to: Some(target.clone()),
+                        };
+                        hub.send_to(&target, &message);
+                    }
+                }
+                None => {
+                    hub.broadcast(&Message::FileOffer { offer, to: None }, |p| {
+                        p.info.channel == me.channel && p.info.id != me.id
+                    });
+                }
+            }
+        }
+        Message::FileOfferDeclined { id: offer_id, to, .. } => {
+            // Offers can be direct (cross-channel), so unlike Signal/Watch
+            // this is not restricted to the sender's channel — but it must
+            // look like a token we issue, and never loop back to ourselves.
+            let valid_id = offer_id.len() == 32
+                && offer_id
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+            if valid_id && to != id && hub.peers.contains_key(&to) {
+                hub.send_to(
+                    &to,
+                    &Message::FileOfferDeclined {
+                        id: offer_id,
+                        to: to.clone(),
+                        from: id.into(),
+                    },
+                );
+            }
         }
         _ => {}
     }
@@ -535,6 +869,37 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn discovery_answers_with_tcp_port() {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let shared = Shared {
+            hub: Arc::new(Mutex::new(Hub::new(
+                Some("secret".into()),
+                Some("Игровая".into()),
+            ))),
+            stop: stop_rx,
+        };
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let mut stop = shared.stop.clone();
+        tokio::spawn(async move {
+            discovery_loop(server, shared, 9000, &mut stop).await;
+        });
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.send_to(DISCOVERY_QUERY, addr).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8_lossy(&buf[..n]);
+        assert!(text.contains("\"tcp_port\":9000"), "got: {text}");
+        assert!(text.contains("\"name\":\"Игровая\""), "got: {text}");
+        assert!(text.contains("\"password_protected\":true"), "got: {text}");
+        assert!(!text.contains("secret"), "password must not leak: {text}");
+        drop(stop_tx);
+    }
 
     #[test]
     fn password_matching() {

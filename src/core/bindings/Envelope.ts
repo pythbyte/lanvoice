@@ -3,5 +3,29 @@ import type { ChannelInfo } from "./ChannelInfo";
 import type { FileOffer } from "./FileOffer";
 import type { MediaState } from "./MediaState";
 import type { PeerInfo } from "./PeerInfo";
+import type { ReplyInfo } from "./ReplyInfo";
 
-export type Envelope = { v: number, } & ({ "type": "hello", "payload": { name: string, password: string | null, } } | { "type": "welcome", "payload": { id: string, channel: string, channels: Array<ChannelInfo>, peers: Array<PeerInfo>, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "set_state", "payload": { state: MediaState, } } | { "type": "signal", "payload": { to: string, from: string, data: Record<string, unknown>, } } | { "type": "watch", "payload": { to: string, from: string, watch: boolean, } } | { "type": "send_chat", "payload": { text: string, } } | { "type": "chat", "payload": { from: string, name: string, text: string, ts: number, } } | { "type": "file_offer", "payload": { offer: FileOffer, } });
+export type Envelope = { v: number, } & ({ "type": "hello", "payload": { name: string, password: string | null, avatar: string | null, about: string, color: string, 
+/**
+ * Stable client identity (see PeerInfo.client_id).
+ */
+client_id: string, } } | { "type": "welcome", "payload": { id: string, channel: string, channels: Array<ChannelInfo>, peers: Array<PeerInfo>, admin: boolean, 
+/**
+ * Human-readable room name set by whoever hosts the server.
+ */
+server_name: string, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, 
+/**
+ * Stable client identity (see PeerInfo.client_id); servers keep
+ * the previously-seen value when this is empty.
+ */
+client_id: string, } } | { "type": "server_mute", "payload": { target: string, muted: boolean, } } | { "type": "set_state", "payload": { state: MediaState, } } | { "type": "signal", "payload": { to: string, from: string, data: Record<string, unknown>, } } | { "type": "watch", "payload": { to: string, from: string, watch: boolean, 
+/**
+ * Which gated track this refers to: "cam", or anything else
+ * (including omitted by older clients) meaning the screen share.
+ */
+media: string, } } | { "type": "send_chat", "payload": { text: string, reply: ReplyInfo | null, } } | { "type": "chat", "payload": { 
+/**
+ * Server-assigned message id (stable across clients; enables
+ * replies to jump to the original).
+ */
+id: string, from: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_direct", "payload": { to: string, text: string, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } });

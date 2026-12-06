@@ -1,36 +1,97 @@
 import { open } from '@tauri-apps/plugin-dialog';
-import type { Envelope, MediaState, Message, PeerInfo } from './bindings';
-import { AudioEngine } from './audio';
-import { bindPtt, unbindPtt } from './hotkeys';
-import { ipc } from './ipc';
+import { openPath, openUrl } from '@tauri-apps/plugin-opener';
+import type { Envelope, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
+import { AudioEngine, type GateConfig, type Meter } from './audio';
+import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
+import { ipc, setP2pTransport } from './ipc';
 import {
   acquireCamera,
   acquireMic,
   acquireScreen,
+  applyScreenQuality,
   errorText,
   listDevices,
   stopStream
 } from './media';
-import { RtcManager, type Role, type SignalData } from './rtc';
-import { settings, type Settings } from './settings';
 import {
+  historyKeyFor,
+  loadAuthors,
+  loadHistory,
+  saveAuthors,
+  saveHistory,
+  type StoredAuthor
+} from './history';
+import { getActiveP2pChannel } from './p2p';
+import { ensureNotificationPermission, showDesktopNotification } from './notify';
+import { playSound, unlockSounds } from './sounds';
+import {
+  CAMERA_BITRATE,
+  RtcManager,
+  type PeerStats,
+  type Role,
+  type SignalData,
+  type TrackStats
+} from './rtc';
+import {
+  adaptCameraBitrate,
+  adaptScreenQuality,
+  resolveScreenQuality,
+  settings,
+  type ScreenQuality,
+  type Settings
+} from './settings';
+import {
+  authorAvatars,
+  capturing,
   channels,
   chat,
   devices,
+  dmTarget,
   initialLocal,
+  initialLocalStats,
   initialSession,
   local,
+  localStats,
+  mentionInsert,
+  menu,
+  meter,
+  monitor,
+  peerStats,
   peers,
   session,
   transfers,
+  unread,
+  type ChatItem,
   type PeerView,
   type Transfer
 } from './state';
 
 type Payload<T extends Message['type']> = Extract<Message, { type: T }>['payload'];
 
-const SPEAK_THRESHOLD = 0.02;
+// ~-42 dBFS on, ~-50 dBFS off: aligned with the sender-side voice gate
+// (-45 dB default), so quiet speech the gate lets through also lights
+// the ring on receivers (the old 0.02 ≈ -34 dB missed quiet talkers).
+const SPEAK_THRESHOLD = 0.008;
+const SPEAK_OFF_THRESHOLD = 0.003;
 const DEFAULT_PORT = 7777;
+/** Backoff between reconnect attempts; the last value repeats indefinitely. */
+const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000];
+/** A reconnect attempt that produced no Welcome within this window failed. */
+const RECONNECT_WELCOME_TIMEOUT_MS = 10_000;
+
+interface ConnectParams {
+  addr: string;
+  name: string;
+  password: string;
+  host: boolean;
+  port: number;
+  serverName: string;
+}
+
+interface PeerPrefs {
+  volume: number;
+  localMuted: boolean;
+}
 
 let engine: AudioEngine | null = null;
 let rtc: RtcManager | null = null;
@@ -41,6 +102,7 @@ let queue: Promise<void> = Promise.resolve();
 let started = false;
 let ticker: number | undefined;
 let counter = 0;
+let micTesting = false;
 // Session generations: every connect attempt gets a fresh generation and
 // every network event is tagged with the generation that produced it.
 // Events from an older generation (late close, queued messages) are dropped.
@@ -49,6 +111,42 @@ let activeGeneration = 0;
 // Serializes camera/screen/mic operations so rapid toggles cannot acquire
 // overlapping streams.
 let mediaQueue: Promise<void> = Promise.resolve();
+// Call-stats polling and adaptive quality (see pollCallStats).
+let statsTicker: number | undefined;
+let statsPolling = false;
+let adaptLevel = 0;
+let adaptBadStreak = 0;
+let adaptGoodStreak = 0;
+// Reconnect state: parameters of the last manual connect, kept so an
+// established session can be re-opened verbatim after a network drop. The
+// token cancels the retry loop (manual leave, Denied, or a fresh connect);
+// the waiter lets an in-flight attempt learn about its Welcome/close.
+let lastConnectParams: ConnectParams | null = null;
+let reconnectToken = 0;
+let attemptWaiter: { generation: number; settle: (welcomed: boolean) => void } | null = null;
+// Snapshot taken when a session drops, consumed by the next Welcome to
+// restore channel, per-peer volume/mute, and chat history.
+let restoringSession = false;
+let restoreChannelId = '';
+let peerPrefsSnapshot = new Map<string, PeerPrefs>();
+
+function settleAttempt(welcomed: boolean): void {
+  const waiter = attemptWaiter;
+  if (!waiter) return;
+  attemptWaiter = null;
+  waiter.settle(welcomed);
+}
+
+function cancelReconnect(): void {
+  reconnectToken += 1;
+  settleAttempt(false);
+}
+
+function clearRestoreState(): void {
+  restoringSession = false;
+  restoreChannelId = '';
+  peerPrefsSnapshot = new Map();
+}
 
 function serializeMedia<T>(op: () => Promise<T>): Promise<T> {
   const run = mediaQueue.then(op);
@@ -63,31 +161,100 @@ function normalizeFingerprint(value: string): string {
   return value.replace(/[\s:_-]/g, '').toLowerCase();
 }
 
+function ensureEngine(): AudioEngine {
+  if (!engine) {
+    engine = new AudioEngine();
+    engine.onMeter(handleMeter);
+  }
+  return engine;
+}
+
+function handleMeter(m: Meter): void {
+  meter.set(m);
+  if (m.open !== local.get().speaking) local.update((l) => ({ ...l, speaking: m.open }));
+}
+
 function uid(): string {
   counter += 1;
   return `${Date.now().toString(36)}-${counter}`;
 }
 
-function post(msg: Message): Promise<void> {
-  return ipc.send(msg).catch((e) => console.error('send failed', e));
+function post(msg: Message): Promise<boolean> {
+  return ipc.send(msg)
+    .then(() => true)
+    .catch((e) => {
+      console.error('send failed', e);
+      return false;
+    });
+}
+
+/** The window counts as "seen" only when focused and not hidden (tray,
+ * minimized). Everything arriving meanwhile bumps the unread badge and
+ * raises a desktop toast. */
+function windowIsActive(): boolean {
+  return !document.hidden && document.hasFocus();
+}
+
+function activityAlert(title: string, body: string): void {
+  if (windowIsActive()) return;
+  unread.update((n) => n + 1);
+  const text = body.replace(/\s+/g, ' ').trim();
+  const clipped = text.length > 140 ? `${text.slice(0, 139)}…` : text;
+  void showDesktopNotification(title, clipped);
+}
+
+let lastTraySyncKey = '';
+
+/** Push mute/deafen checks, enabled state and the unread count to the tray
+ * menu/tooltip. Diffed by key: `local`/`session` change far more often
+ * (speaking levels, reconnect countdown) than the tray-relevant fields. */
+function syncTrayState(): void {
+  const l = local.get();
+  const s = session.get();
+  const enabled = s.status === 'online' || s.status === 'reconnecting';
+  const count = unread.get();
+  // The mic check mirrors the ControlBar mic button: effectively off when
+  // locally muted, deafened, or muted by an admin.
+  const micOff = l.muted || l.deafened || s.serverMuted;
+  const key = `${micOff}|${l.deafened}|${enabled}|${count}`;
+  if (key === lastTraySyncKey) return;
+  lastTraySyncKey = key;
+  void ipc.setTrayState(micOff, l.deafened, enabled, count).catch(() => undefined);
 }
 
 function notice(text: string): void {
   chat.update((items) => [
     ...items,
-    { id: uid(), from: '', name: '', text, ts: Date.now(), system: true }
+    {
+      id: uid(),
+      from: '',
+      name: '',
+      text,
+      ts: Date.now(),
+      system: true,
+      direct: false,
+      to: '',
+      toName: ''
+    }
   ]);
 }
 
 function toView(info: PeerInfo, prev?: PeerView): PeerView {
   return {
     id: info.id,
+    clientId: info.client_id ?? '',
     name: info.name,
     channel: info.channel,
     state: info.state,
+    avatar: info.avatar,
+    about: info.about,
+    admin: info.admin,
+    serverMuted: info.server_muted,
+    localMuted: prev?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
     speaking: prev?.speaking ?? false,
     volume: prev?.volume ?? engine?.getVolume(info.id) ?? 1,
     watching: prev?.watching ?? false,
+    camWatching: prev?.camWatching ?? false,
     cam: prev?.cam ?? null,
     screen: prev?.screen ?? null,
     link: prev?.link ?? 'none'
@@ -98,25 +265,47 @@ function patchPeer(id: string, patch: Partial<PeerView>): void {
   peers.update((all) => (all[id] ? { ...all, [id]: { ...all[id], ...patch } } : all));
 }
 
+/** The screen quality actually in effect: user preset stepped down by
+ * the adaptive level when the network is poor. */
+function effectiveScreenQuality(): ScreenQuality {
+  return adaptScreenQuality(resolveScreenQuality(settings.get()), adaptLevel);
+}
+
 function currentState(): MediaState {
   const l = local.get();
+  const screen = l.screen !== null;
+  const eff = screen ? effectiveScreenQuality() : null;
   return {
     muted: l.muted || l.deafened,
     deafened: l.deafened,
     camera: l.cam !== null,
-    screen: l.screen !== null
+    screen,
+    screen_height: eff && eff.height > 0 ? eff.height : 0,
+    screen_fps: eff ? eff.fps : 0
   };
 }
 
-function broadcastState(): Promise<void> {
+function broadcastState(): Promise<boolean> {
   return post({ type: 'set_state', payload: { state: currentState() } });
 }
 
-function applyGate(): void {
+function gateConfig(): GateConfig {
+  const s = settings.get();
   const l = local.get();
-  const track = micStream?.getAudioTracks()[0];
-  if (!track) return;
-  track.enabled = !l.muted && !l.deafened && (settings.get().micMode === 'open' || l.pttDown);
+  const ses = session.get();
+  const pttOk = s.micMode !== 'ptt' || l.pttDown;
+  const allowed = ses.status === 'online' ? !l.muted && !l.deafened && !ses.serverMuted && pttOk : true;
+  return {
+    allowed,
+    voice: s.micMode === 'voice',
+    threshold: s.voiceThresholdDb,
+    hold: s.voiceHoldMs / 1000,
+    gain: s.micGain
+  };
+}
+
+function applyGate(): void {
+  engine?.configureGate(gateConfig());
 }
 
 function setPtt(down: boolean): void {
@@ -124,25 +313,50 @@ function setPtt(down: boolean): void {
   applyGate();
 }
 
-async function registerPtt(): Promise<void> {
+async function registerBindings(): Promise<void> {
   const s = settings.get();
-  if (session.get().status !== 'online' || s.micMode !== 'ptt' || !s.pttKey) {
-    await unbindPtt();
+  if (session.get().status !== 'online') {
+    await clearBindings();
     setPtt(false);
     return;
   }
-  try {
-    await bindPtt(s.pttKey, () => setPtt(true), () => setPtt(false));
-  } catch (e) {
-    notice(`Не удалось назначить клавишу ${s.pttKey}: ${errorText(e)}`);
+  const list: Binding[] = [];
+  if (s.micMode === 'ptt' && s.pttKey) {
+    list.push({
+      combo: s.pttKey,
+      down: () => {
+        if (!capturing.get()) setPtt(true);
+      },
+      up: () => setPtt(false)
+    });
   }
+  if (s.muteKey) {
+    list.push({
+      combo: s.muteKey,
+      down: () => {
+        if (!capturing.get()) toggleMute();
+      }
+    });
+  }
+  if (s.deafenKey) {
+    list.push({
+      combo: s.deafenKey,
+      down: () => {
+        if (!capturing.get()) toggleDeafen();
+      }
+    });
+  }
+  const failed = await applyBindings(list);
+  failed.forEach((combo) => notice(`Не удалось назначить клавишу ${formatCombo(combo)}`));
+  if (s.micMode !== 'ptt') setPtt(false);
 }
 
 function sync(): void {
   if (!rtc) return;
   const ses = session.get();
+  const current = peers.get();
   const want = new Set(
-    Object.values(peers.get())
+    Object.values(current)
       .filter((p) => p.channel === ses.channel && p.id !== ses.meId)
       .map((p) => p.id)
   );
@@ -152,11 +366,28 @@ function sync(): void {
   }
 }
 
+function notifyStreamStarted(name: string): void {
+  playSound('streamStart');
+  if (windowIsActive()) return;
+  void showDesktopNotification(`${name} показывает экран`, 'Началась трансляция экрана');
+}
+
+function notifyCameraStarted(name: string): void {
+  playSound('cameraStart');
+  if (windowIsActive()) return;
+  void showDesktopNotification(`${name} включил камеру`, 'Веб-камера включена');
+}
+
 function dropLink(id: string): void {
   rtc?.close(id);
+  peerStats.update((all) => {
+    if (!(id in all)) return all;
+    const { [id]: _removed, ...rest } = all;
+    return rest;
+  });
   engine?.detach(id);
   engine?.detach(`${id}:screen`);
-  patchPeer(id, { cam: null, screen: null, watching: false, link: 'none', speaking: false });
+  patchPeer(id, { cam: null, screen: null, watching: false, camWatching: false, link: 'none', speaking: false });
 }
 
 function onTrack(peerId: string, role: Role, track: MediaStreamTrack): void {
@@ -173,15 +404,15 @@ function startTicker(): void {
   stopTicker();
   ticker = window.setInterval(() => {
     if (!engine) return;
-    const track = micStream?.getAudioTracks()[0];
-    const speaking = !!track && track.enabled && engine.localLevel() > SPEAK_THRESHOLD;
-    if (speaking !== local.get().speaking) local.update((l) => ({ ...l, speaking }));
     const current = peers.get();
     let changed = false;
     const next = { ...current };
     for (const id of Object.keys(current)) {
       const p = current[id];
-      const active = !p.state.muted && engine.level(id) > SPEAK_THRESHOLD;
+      // Hysteresis: once speaking, require a much lower level to stop, so
+      // the indicator does not flicker between syllables.
+      const threshold = p.speaking ? SPEAK_OFF_THRESHOLD : SPEAK_THRESHOLD;
+      const active = !p.state.muted && !p.serverMuted && engine.level(id) > threshold;
       if (active !== p.speaking) {
         next[id] = { ...p, speaking: active };
         changed = true;
@@ -196,24 +427,198 @@ function stopTicker(): void {
   ticker = undefined;
 }
 
+function stopStatsTicker(): void {
+  if (statsTicker !== undefined) window.clearInterval(statsTicker);
+  statsTicker = undefined;
+}
+
+function startStatsTicker(): void {
+  stopStatsTicker();
+  void pollCallStats();
+  statsTicker = window.setInterval(() => void pollCallStats(), 2000);
+}
+
+function aggregateLocalStats(stats: Record<string, PeerStats>): typeof initialLocalStats {
+  const all = Object.values(stats);
+  const worst = (pick: (s: PeerStats) => number | null): number | null => {
+    let best: number | null = null;
+    for (const s of all) {
+      const v = pick(s);
+      if (v !== null && (best === null || v > best)) best = v;
+    }
+    return best;
+  };
+  const mergeTrack = (pick: (s: PeerStats) => TrackStats): TrackStats => {
+    const out: TrackStats = { ...initialLocalStats.screen };
+    for (const s of all) {
+      const t = pick(s);
+      // Same track sent to every viewer: the per-peer numbers should be
+      // identical, so first non-null wins (max for rates is just as fine).
+      out.sentFps = out.sentFps ?? t.sentFps;
+      out.sentBitrateKbps =
+        out.sentBitrateKbps === null || t.sentBitrateKbps === null
+          ? (out.sentBitrateKbps ?? t.sentBitrateKbps)
+          : Math.max(out.sentBitrateKbps, t.sentBitrateKbps);
+      out.width = out.width ?? t.width;
+      out.height = out.height ?? t.height;
+    }
+    return out;
+  };
+  return {
+    rttMs: worst((s) => s.rttMs),
+    lossPct: worst((s) => s.outboundLossPct),
+    cam: mergeTrack((s) => s.cam),
+    screen: mergeTrack((s) => s.screen),
+    adaptLevel
+  };
+}
+
+/** Apply the effective (preset × adaptive level) quality to the live
+ * senders and re-broadcast it so viewers' preset badges stay truthful. */
+function applyEffectiveQuality(): void {
+  const eff = effectiveScreenQuality();
+  rtc?.setScreenQuality(eff.bitrate, eff.fps);
+  rtc?.setCameraBitrate(adaptCameraBitrate(CAMERA_BITRATE, adaptLevel));
+  const video = screenStream?.getVideoTracks()[0];
+  if (video) void applyScreenQuality(video, eff);
+  if (session.get().status === 'online') void broadcastState();
+}
+
+function evaluateAdaptation(stats: Record<string, PeerStats>): void {
+  const all = Object.values(stats);
+  let worstRtt: number | null = null;
+  let worstLoss: number | null = null;
+  for (const s of all) {
+    if (s.rttMs !== null) worstRtt = worstRtt === null ? s.rttMs : Math.max(worstRtt, s.rttMs);
+    if (s.outboundLossPct !== null) {
+      worstLoss =
+        worstLoss === null ? s.outboundLossPct : Math.max(worstLoss, s.outboundLossPct);
+    }
+  }
+  if (worstRtt === null && worstLoss === null) return;
+  const bad = (worstRtt ?? 0) > 300 || (worstLoss ?? 0) > 5;
+  const good = (worstRtt ?? 0) <= 170 && (worstLoss ?? 0) <= 1.5;
+  if (bad) {
+    adaptGoodStreak = 0;
+    adaptBadStreak += 1;
+    // Two bad polls (~4 s) before stepping down, so a single spike or a
+    // brief reconnection blip does not thrash the quality.
+    if (adaptBadStreak >= 2 && adaptLevel < 3) {
+      adaptLevel += 1;
+      adaptBadStreak = 0;
+      applyEffectiveQuality();
+      notice(
+        `Сеть ухудшилась — качество трансляции снижено до ${effectiveScreenQuality().height || 'исходного'}p`
+      );
+    }
+  } else if (good) {
+    adaptBadStreak = 0;
+    adaptGoodStreak += 1;
+    // Three good polls (~6 s) before stepping back up.
+    if (adaptGoodStreak >= 3 && adaptLevel > 0) {
+      adaptLevel -= 1;
+      adaptGoodStreak = 0;
+      applyEffectiveQuality();
+      if (adaptLevel === 0) notice('Качество трансляции восстановлено');
+    }
+  } else {
+    adaptBadStreak = 0;
+    adaptGoodStreak = 0;
+  }
+}
+
+async function pollCallStats(): Promise<void> {
+  if (statsPolling || !rtc) return;
+  statsPolling = true;
+  try {
+    const stats = await rtc.pollStats();
+    // The manager may have been torn down while awaiting.
+    if (!rtc) return;
+    peerStats.set(stats);
+    localStats.set(aggregateLocalStats(stats));
+    evaluateAdaptation(stats);
+  } catch (e) {
+    console.error('stats poll failed', e);
+  } finally {
+    statsPolling = false;
+  }
+}
+
 async function startMic(): Promise<void> {
+  const eng = ensureEngine();
+  try {
+    await eng.initMic();
+  } catch (e) {
+    notice(`Обработка микрофона недоступна: ${errorText(e)}`);
+  }
+  stopStream(micStream);
   try {
     micStream = await acquireMic(settings.get());
   } catch (e) {
     micStream = null;
     notice(`Микрофон недоступен: ${errorText(e)}`);
   }
-  engine?.setLocal(micStream);
+  eng.setMic(micStream);
   local.update((l) => ({ ...l, micAvailable: micStream !== null }));
   applyGate();
 }
 
 async function onWelcome(p: Payload<'welcome'>): Promise<void> {
-  session.update((s) => ({ ...s, status: 'online', error: null, meId: p.id, channel: p.channel }));
+  // A Welcome after a drop restores the previous session instead of
+  // starting from scratch: chat/transfers kept, channel re-joined below.
+  const returning = restoringSession;
+  const channelToRestore = restoreChannelId;
+  const prefs = peerPrefsSnapshot;
+  session.update((s) => ({
+    ...s,
+    status: 'online',
+    error: null,
+    meId: p.id,
+    channel: p.channel,
+    admin: p.admin,
+    serverMuted: false,
+    serverName: p.server_name ?? '',
+    reconnectAttempt: 0,
+    reconnectDelayMs: 0
+  }));
+  playSound('connect');
+  // Wake the reconnect loop: this attempt succeeded. The snapshot is
+  // consumed into the locals above, so clear it right away.
+  settleAttempt(true);
+  clearRestoreState();
   channels.set(p.channels);
+  const eng = ensureEngine();
+  p.peers.forEach((info) => {
+    eng.setForcedMuted(info.id, info.server_muted);
+    // Peer volumes/mutes are keyed by server peer id, which survives our
+    // own reconnect for everyone who stayed connected.
+    const pref = returning ? prefs.get(info.id) : undefined;
+    if (pref) {
+      eng.setVolume(info.id, pref.volume);
+      eng.setLocalMuted(info.id, pref.localMuted);
+    }
+  });
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
-  chat.set([]);
-  transfers.set([]);
+  if (!returning) {
+    // Fresh join: restore this server's persisted history (messages and
+    // images only) from local storage instead of starting from an
+    // empty chat — search then spans previous visits too. The per-server
+    // author cache (by stable client id) makes those old messages show
+    // their authors' avatars again.
+    const key = historyKeyFor(session.get());
+    currentAuthorsKey = key;
+    currentAuthors = loadAuthors(key);
+    publishAuthors(false);
+    for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
+    rememberAuthor(settings.get().clientId, session.get().meName, settings.get().avatar);
+    chat.set(loadHistory(key) ?? []);
+    transfers.set([]);
+    dmTarget.set(null);
+    unread.set(0);
+  } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
+    dmTarget.set(null);
+  }
+  menu.set(null);
 
   await startMic();
   try {
@@ -221,7 +626,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   } catch {
     devices.set({ mics: [], speakers: [], cameras: [] });
   }
-  await engine?.setSink(settings.get().speakerId);
+  const sinkOk = await engine?.setSink(settings.get().speakerId);
+  if (sinkOk === false && settings.get().speakerId) {
+    notice('Не удалось переключить устройство вывода звука');
+  }
 
   rtc = new RtcManager(p.id, {
     signal: (to, data) => {
@@ -233,40 +641,97 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     track: onTrack,
     state: (id, state) => patchPeer(id, { link: state })
   });
-  rtc.setMic(micStream?.getAudioTracks()[0] ?? null);
+  rtc.setMic(eng.micTrack);
+  // Fresh connection: adaptation starts from the user's preset again.
+  adaptLevel = 0;
+  adaptBadStreak = 0;
+  adaptGoodStreak = 0;
+  const quality = effectiveScreenQuality();
+  rtc.setScreenQuality(quality.bitrate, quality.fps);
+  rtc.setScreenAudioEnabled(settings.get().screenAudio);
 
   await broadcastState();
   sync();
   startTicker();
-  await registerPtt();
-  notice(`Вы подключены как ${session.get().meName}`);
+  startStatsTicker();
+  await registerBindings();
+  // The server always lands us in the lobby; go back to the pre-drop channel.
+  if (
+    returning &&
+    channelToRestore &&
+    channelToRestore !== p.channel &&
+    p.channels.some((c) => c.id === channelToRestore)
+  ) {
+    void post({ type: 'join_channel', payload: { channel: channelToRestore } });
+  }
+  notice(
+    returning
+      ? 'Соединение восстановлено'
+      : `Вы подключены как ${session.get().meName}`
+  );
 }
 
 function onPeerJoined(info: PeerInfo): void {
+  engine?.setForcedMuted(info.id, info.server_muted);
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
-  if (info.channel === session.get().channel) notice(`${info.name} подключился`);
+  rememberAuthor(info.client_id, info.name, info.avatar);
+  if (info.channel === session.get().channel) {
+    notice(`${info.name} подключился`);
+    if (info.state.screen) notifyStreamStarted(info.name);
+    else if (info.state.camera) notifyCameraStarted(info.name);
+    else playSound('join');
+  }
   sync();
 }
 
 function onPeerUpdated(info: PeerInfo): void {
   const ses = session.get();
   if (info.id === ses.meId) {
+    rememberAuthor(info.client_id, info.name, info.avatar);
     const moved = ses.channel !== info.channel;
-    session.update((s) => ({ ...s, channel: info.channel }));
+    session.update((s) => ({
+      ...s,
+      channel: info.channel,
+      meName: info.name,
+      admin: info.admin,
+      serverMuted: info.server_muted
+    }));
     if (moved) {
       const name = channels.get().find((c) => c.id === info.channel)?.name ?? info.channel;
       notice(`Вы перешли в канал «${name}»`);
     }
+    if (info.server_muted !== ses.serverMuted) {
+      notice(
+        info.server_muted
+          ? 'Администратор отключил вам микрофон'
+          : 'Администратор вернул вам микрофон'
+      );
+      applyGate();
+    }
+    if (info.admin && !ses.admin) notice('Вы стали администратором');
     sync();
     return;
   }
+  engine?.setForcedMuted(info.id, info.server_muted);
   const prev = peers.get()[info.id];
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
+  rememberAuthor(info.client_id, info.name, info.avatar);
   // Keep the received stream and the screen-audio attachment: tracks coming
   // from WebRTC are reused across replaceTrack() and never emit ontrack()
   // again, so clearing them here would break a repeated screen share.
   if (prev?.state.screen && !info.state.screen) {
     patchPeer(info.id, { watching: false });
+    if (info.channel === ses.channel) playSound('streamStop');
+  }
+  if (prev?.state.camera && !info.state.camera) {
+    patchPeer(info.id, { camWatching: false });
+    if (info.channel === ses.channel) playSound('cameraStop');
+  }
+  if (!prev?.state.screen && info.state.screen && info.channel === ses.channel) {
+    notifyStreamStarted(info.name);
+  }
+  if (!prev?.state.camera && info.state.camera && info.channel === ses.channel) {
+    notifyCameraStarted(info.name);
   }
   sync();
 }
@@ -274,27 +739,177 @@ function onPeerUpdated(info: PeerInfo): void {
 function onPeerLeft(id: string): void {
   const prev = peers.get()[id];
   dropLink(id);
+  engine?.setForcedMuted(id, false);
+  engine?.setLocalMuted(id, false);
+  if (dmTarget.get() === id) dmTarget.set(null);
+  if (menu.get()?.id === id) menu.set(null);
   peers.update((all) => {
     const { [id]: _removed, ...rest } = all;
     return rest;
   });
-  if (prev && prev.channel === session.get().channel) notice(`${prev.name} отключился`);
+  if (prev && prev.channel === session.get().channel) {
+    notice(`${prev.name} отключился`);
+    playSound('leave');
+  }
+}
+
+// --- Persistent per-server history (messages + images only) ---
+// Authors are remembered by stable client id (per server) so persisted
+// messages keep their avatars across sessions: session ids rotate on
+// every join, client ids do not.
+let currentAuthors: Record<string, StoredAuthor> = {};
+let currentAuthorsKey = '';
+
+function publishAuthors(persist: boolean = true): void {
+  authorAvatars.set(
+    Object.fromEntries(
+      Object.entries(currentAuthors).map(([id, a]) => [id, { name: a.name, avatar: a.avatar }])
+    )
+  );
+  if (persist && currentAuthorsKey) saveAuthors(currentAuthorsKey, currentAuthors);
+}
+
+function rememberAuthor(clientId: string | undefined, name: string, avatar: string | null): void {
+  if (!clientId) return;
+  const prev = currentAuthors[clientId];
+  currentAuthors[clientId] = { name, avatar, updatedAt: Date.now() };
+  // PeerUpdated also fires on mute/camera toggles — only publish (and
+  // write storage) when the profile actually changed.
+  if (prev && prev.name === name && prev.avatar === avatar) return;
+  publishAuthors();
+}
+
+/** Stable client id for a message author: by session id when they are
+ * currently present, else by unique current name match (legacy history
+ * written before client ids existed), else undefined. */
+function resolveClientId(fromId: string, fromName?: string): string | undefined {
+  if (fromId === session.get().meId) return settings.get().clientId || undefined;
+  const all = peers.get();
+  if (all[fromId]?.clientId) return all[fromId].clientId;
+  if (fromName) {
+    const matches = Object.values(all).filter((p) => p.name === fromName && p.clientId);
+    if (matches.length === 1) return matches[0].clientId;
+  }
+  return undefined;
+}
+
+let historySaveTimer: number | undefined;
+const cachedImagePaths = new Map<string, string>();
+
+async function persistHistory(): Promise<void> {
+  const ses = session.get();
+  if (ses.status !== 'online' && ses.status !== 'reconnecting') return;
+  const key = historyKeyFor(ses);
+  if (!key) return;
+  const items: ChatItem[] = chat
+    .get()
+    .filter((i) => !i.system)
+    // Enrich legacy entries (written before stable client ids) from the
+    // currently-present authors so they gain a durable identity on save.
+    .map((i) => ({ ...i, clientId: i.clientId ?? resolveClientId(i.from, i.name) }));
+  for (const t of transfers.get()) {
+    if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(t.name) || !t.path) continue;
+    let path = t.path;
+    if (t.direction === 'in') {
+      if (t.status !== 'done') continue;
+    } else {
+      if (t.status === 'preparing' || t.status === 'error') continue;
+      // Cache our own picked/pasted images so history previews keep
+      // working after restarts (originals may move or be temp files).
+      let cached = cachedImagePaths.get(t.id);
+      if (!cached) {
+        try {
+          cached = await ipc.cacheImage(path);
+          cachedImagePaths.set(t.id, cached);
+        } catch {
+          cached = undefined;
+        }
+      }
+      path = cached ?? path;
+    }
+    items.push({
+      id: t.id,
+      from: t.from,
+      clientId: t.fromClientId ?? resolveClientId(t.from, t.fromName),
+      toClientId: t.to ? peers.get()[t.to]?.clientId || undefined : undefined,
+      name: t.fromName,
+      text: '',
+      ts: t.ts,
+      system: false,
+      direct: !!t.to,
+      to: t.to,
+      toName: t.toName,
+      image: { path, name: t.name, size: t.size }
+    });
+  }
+  if (historyKeyFor(session.get()) !== key) return;
+  items.sort((a, b) => a.ts - b.ts);
+  saveHistory(key, ses.serverName, items);
+}
+
+function queueHistorySave(): void {
+  if (historySaveTimer !== undefined) window.clearTimeout(historySaveTimer);
+  historySaveTimer = window.setTimeout(() => {
+    historySaveTimer = undefined;
+    void persistHistory();
+  }, 600);
 }
 
 function onChat(p: Payload<'chat'>): void {
+  if (p.from !== session.get().meId) {
+    playSound('message');
+    activityAlert(p.name || 'Сообщение', p.text);
+  }
   chat.update((items) => [
     ...items,
-    { id: uid(), from: p.from, name: p.name, text: p.text, ts: p.ts, system: false }
+    {
+      id: p.id || uid(),
+      from: p.from,
+      clientId: resolveClientId(p.from, p.name),
+      name: p.name,
+      text: p.text,
+      ts: p.ts,
+      system: false,
+      direct: false,
+      to: '',
+      toName: '',
+      reply: p.reply ?? undefined
+    }
+  ]);
+}
+
+function onDirect(p: Payload<'direct'>): void {
+  const ses = session.get();
+  const mine = p.from === ses.meId;
+  if (!mine) {
+    playSound('direct');
+    activityAlert(`${p.name} · личное сообщение`, p.text);
+  }
+  const other = peers.get()[mine ? p.to : p.from];
+  const authorClientId = resolveClientId(p.from, p.name);
+  chat.update((items) => [
+    ...items,
+    {
+      id: p.id || uid(),
+      from: p.from,
+      clientId: authorClientId,
+      toClientId: mine ? other?.clientId || undefined : authorClientId,
+      name: p.name,
+      text: p.text,
+      ts: p.ts,
+      system: false,
+      direct: true,
+      to: p.to,
+      toName: mine ? (other?.name ?? '?') : ses.meName,
+      reply: p.reply ?? undefined
+    }
   ]);
 }
 
 function isLocalIpHost(host: string): boolean {
-  if (host.includes(':')) return true; // IPv6 literal (URL strips brackets)
+  if (host.includes(':')) return true; // IPv6 literal
   const parts = host.split('.');
-  return (
-    parts.length === 4 &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  );
+  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
 }
 
 function isPlausibleOfferUrl(raw: string): boolean {
@@ -310,11 +925,17 @@ function isPlausibleOfferUrl(raw: string): boolean {
   }
 }
 
-function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
+function onFileOffer(p: Payload<'file_offer'>): void {
+  const offer = p.offer;
   const from = peers.get()[offer.from];
   const fromName = from?.name ?? '?';
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
-  if (!isPlausibleOfferUrl(offer.url) || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+  const hash = normalizeFingerprint(offer.hash ?? '');
+  if (
+    !isPlausibleOfferUrl(offer.url) ||
+    !/^[0-9a-f]{64}$/.test(fingerprint) ||
+    (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
+  ) {
     notice(`Некорректное предложение файла от ${fromName}`);
     return;
   }
@@ -323,10 +944,14 @@ function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
     name: offer.name,
     size: offer.size,
     from: offer.from,
+    fromClientId: resolveClientId(offer.from, fromName),
     fromName,
+    to: p.to ?? '',
+    toName: p.to ? session.get().meName : '',
     direction: 'in',
     url: offer.url,
     fingerprint,
+    hash,
     status: 'offered',
     received: 0,
     path: '',
@@ -334,7 +959,38 @@ function onFileOffer(offer: Payload<'file_offer'>['offer']): void {
     ts: Date.now()
   };
   transfers.update((all) => [transfer, ...all]);
-  notice(`${transfer.fromName} предлагает файл «${offer.name}»`);
+  // Images auto-download (through the normal queue) so they can render
+  // inline in chat; anything else waits for an explicit click.
+  if (
+    /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(offer.name) &&
+    offer.size <= 20 * 1024 * 1024
+  ) {
+    download(transfer.id);
+  }
+  if (offer.from !== session.get().meId) {
+    playSound('file');
+    activityAlert(
+      'Новый файл',
+      p.to
+        ? `${transfer.fromName} отправляет вам «${offer.name}»`
+        : `${transfer.fromName} предлагает файл «${offer.name}»`
+    );
+  }
+  notice(
+    p.to
+      ? `${transfer.fromName} отправляет вам файл «${offer.name}»`
+      : `${transfer.fromName} предлагает файл «${offer.name}»`
+  );
+}
+
+function onFileOfferDeclined(p: Payload<'file_offer_declined'>): void {
+  const t = transfers.get().find((x) => x.id === p.id && x.direction === 'out');
+  if (!t) return;
+  transfers.update((all) =>
+    all.map((x) => (x.id === p.id ? { ...x, status: 'declined' as const } : x))
+  );
+  const name = peers.get()[p.from]?.name ?? '?';
+  notice(`${name} отклонил файл «${t.name}»`);
 }
 
 async function handle(env: Envelope): Promise<void> {
@@ -361,30 +1017,34 @@ async function handle(env: Envelope): Promise<void> {
       return;
     }
     case 'watch':
-      rtc?.setViewer(env.payload.from, env.payload.watch);
+      if (env.payload.media === 'cam') {
+        rtc?.setCamViewer(env.payload.from, env.payload.watch);
+      } else {
+        rtc?.setViewer(env.payload.from, env.payload.watch);
+      }
       return;
     case 'chat':
       return onChat(env.payload);
+    case 'direct':
+      return onDirect(env.payload);
     case 'file_offer':
-      return onFileOffer(env.payload.offer);
+      return onFileOffer(env.payload);
+    case 'file_offer_declined':
+      return onFileOfferDeclined(env.payload);
     default:
       return;
   }
 }
 
-async function teardown(
-  error: string | null,
-  generation: number = activeGeneration
-): Promise<void> {
-  if (generation !== activeGeneration) return;
-  // Invalidate this session before any await, so late events tagged with
-  // its generation are ignored instead of tearing down the next session.
-  activeGeneration = ++sessionGeneration;
-  const before = session.get();
-  if (before.status === 'idle') return;
-  session.set({ ...initialSession, error });
+/** Stop ticker, bindings, WebRTC links and local capture. Stores that
+ * describe the session (peers, chat, local flags) are reset by the caller,
+ * which differs between a terminal teardown and a reconnect drop. */
+async function stopRoomMedia(): Promise<void> {
   stopTicker();
-  await unbindPtt();
+  stopStatsTicker();
+  peerStats.set({});
+  localStats.set({ ...initialLocalStats });
+  await clearBindings();
   rtc?.closeAll();
   rtc = null;
   engine?.reset();
@@ -394,11 +1054,194 @@ async function teardown(
   micStream = null;
   camStream = null;
   screenStream = null;
+  menu.set(null);
+  monitor.set(false);
+  meter.set({ db: -100, open: false });
+}
+
+async function teardown(
+  error: string | null,
+  generation: number = activeGeneration
+): Promise<void> {
+  if (generation !== activeGeneration) return;
+  // A terminal teardown (manual leave, Denied, initial-connect failure)
+  // stops any pending reconnect loop and forgets the session entirely.
+  cancelReconnect();
+  clearRestoreState();
+  lastConnectParams = null;
+  // Invalidate this session before any await, so late events tagged with
+  // its generation are ignored instead of tearing down the next session.
+  activeGeneration = ++sessionGeneration;
+  const before = session.get();
+  if (before.status === 'idle') return;
+  playSound('disconnect');
+  session.set({ ...initialSession, error });
+  unread.set(0);
+  haltDownloads('cancel');
+  await stopRoomMedia();
   local.set({ ...initialLocal });
   peers.set({});
   channels.set([]);
+  dmTarget.set(null);
   await ipc.disconnect().catch(() => undefined);
   if (before.hosting) await ipc.hostStop().catch(() => undefined);
+  if (micTesting) await startMic();
+}
+
+function waitForWelcome(generation: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = window.setTimeout(() => {
+      if (attemptWaiter?.generation === generation) attemptWaiter = null;
+      resolve(false);
+    }, RECONNECT_WELCOME_TIMEOUT_MS);
+    attemptWaiter = {
+      generation,
+      settle: (welcomed) => {
+        window.clearTimeout(timer);
+        resolve(welcomed);
+      }
+    };
+  });
+}
+
+function sleepCountdown(ms: number, token: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const deadline = Date.now() + ms;
+    const id = window.setInterval(() => {
+      if (token !== reconnectToken) {
+        window.clearInterval(id);
+        resolve();
+        return;
+      }
+      const remaining = Math.max(0, deadline - Date.now());
+      session.update((s) =>
+        s.status === 'reconnecting' && s.reconnectDelayMs !== remaining
+          ? { ...s, reconnectDelayMs: remaining }
+          : s
+      );
+      if (remaining <= 0) {
+        window.clearInterval(id);
+        resolve();
+      }
+    }, 100);
+  });
+}
+
+/** One reconnect attempt: open the socket, then report whether a Welcome
+ * arrived before the socket closed or the welcome timeout elapsed. */
+async function attemptReconnectOnce(
+  o: ConnectParams,
+  generation: number
+): Promise<'welcome' | 'failed' | 'aborted'> {
+  await ensureEngine().resume();
+  if (generation !== activeGeneration) return 'aborted';
+  const opened = await openSocket(o, generation);
+  if (!opened) return 'aborted';
+  const welcomed = await waitForWelcome(generation);
+  if (!welcomed) {
+    // Close/timeout/denied: kill anything still open and make sure late
+    // frames from this attempt cannot be mistaken for the next one.
+    if (generation === activeGeneration) activeGeneration = ++sessionGeneration;
+    await ipc.disconnect().catch(() => undefined);
+    return 'failed';
+  }
+  return 'welcome';
+}
+
+async function reconnectLoop(token: number): Promise<void> {
+  const o = lastConnectParams;
+  if (!o) return;
+  let failures = 0;
+  while (token === reconnectToken) {
+    const delay = RECONNECT_DELAYS_MS[Math.min(failures, RECONNECT_DELAYS_MS.length - 1)];
+    const attempt = failures + 1;
+    session.update((s) =>
+      s.status === 'reconnecting'
+        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: delay, error: 'Соединение потеряно' }
+        : s
+    );
+    await sleepCountdown(delay, token);
+    if (token !== reconnectToken) return;
+    const generation = ++sessionGeneration;
+    activeGeneration = generation;
+    session.update((s) =>
+      s.status === 'reconnecting'
+        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: 0, error: `Попытка подключения ${attempt}…` }
+        : s
+    );
+    let outcome: 'welcome' | 'failed' | 'aborted';
+    try {
+      outcome = await attemptReconnectOnce(o, generation);
+    } catch (e) {
+      if (token !== reconnectToken || generation !== activeGeneration) return;
+      console.error('reconnect attempt failed', e);
+      outcome = 'failed';
+    }
+    if (token !== reconnectToken) return;
+    if (outcome === 'welcome' || outcome === 'aborted') return;
+    failures += 1;
+  }
+}
+
+/** The socket of an established session dropped: snapshot what the next
+ * Welcome should restore, clean up dead media/links, and start the retry
+ * loop in the background (it must not block the message queue — the
+ * Welcome it waits for is delivered through that very queue). */
+async function beginReconnect(generation: number): Promise<void> {
+  if (generation !== activeGeneration) return;
+  const before = session.get();
+  // A P2P code session cannot re-pair by itself (codes are one-shot):
+  // a closed channel is terminal, not a reconnect attempt.
+  if (before.status !== 'online' || !lastConnectParams || before.addr === 'p2p') {
+    await teardown('Соединение закрыто', generation);
+    return;
+  }
+  restoringSession = true;
+  restoreChannelId = before.channel;
+  peerPrefsSnapshot = new Map(
+    Object.values(peers.get()).map((p) => [p.id, { volume: p.volume, localMuted: p.localMuted }])
+  );
+  // Invalidate the dead generation before any await.
+  activeGeneration = ++sessionGeneration;
+  playSound('disconnect');
+  session.update((s) => ({
+    ...s,
+    status: 'reconnecting',
+    error: 'Соединение потеряно',
+    reconnectAttempt: 1,
+    reconnectDelayMs: RECONNECT_DELAYS_MS[0]
+  }));
+  // Running downloads pause (their `.part` survives for resume after the
+  // session is back); outgoing shares die with the socket (Rust clears
+  // file tokens on the next connect).
+  haltDownloads('pause');
+  transfers.update((all) =>
+    all.map((t) => {
+      if (t.status === 'queued') {
+        return { ...t, status: t.received > 0 ? ('paused' as const) : ('offered' as const) };
+      }
+      if (t.direction === 'out' && t.status === 'offered') return { ...t, status: 'revoked' as const };
+      return t;
+    })
+  );
+  await stopRoomMedia();
+  // engine.reset() un-deafened the master gain; restore the user's flag.
+  // Muted/deafened themselves survive in `local`; camera/screen do not
+  // (restarting them needs fresh user consent / a picker, so they stay off).
+  engine?.setDeafened(local.get().deafened);
+  local.update((l) => ({ ...l, cam: null, screen: null, micAvailable: false, speaking: false, pttDown: false }));
+  peers.set({});
+  await ipc.disconnect().catch(() => undefined);
+  // NOTE: no hostStop here — when we host, the embedded server must stay
+  // up so we (and everyone else) can reconnect to it.
+  if (session.get().status !== 'reconnecting') return;
+  const token = ++reconnectToken;
+  void reconnectLoop(token).catch((e) => {
+    console.error('reconnect loop failed', e);
+    if (token === reconnectToken && session.get().status === 'reconnecting') {
+      void teardown('Не удалось восстановить соединение', activeGeneration);
+    }
+  });
 }
 
 export async function init(): Promise<void> {
@@ -416,6 +1259,16 @@ export async function init(): Promise<void> {
     queue = queue
       .then(async () => {
         if (generation !== activeGeneration) return;
+        const status = session.get().status;
+        if (status === 'reconnecting') {
+          // An attempt's socket closed: fail that attempt, the loop backs off.
+          settleAttempt(false);
+          return;
+        }
+        if (status === 'online') {
+          await beginReconnect(generation);
+          return;
+        }
         await teardown('Соединение закрыто', generation);
       })
       .catch((e) => console.error(e));
@@ -425,6 +1278,41 @@ export async function init(): Promise<void> {
       void onDevicesChanged();
     });
   }
+  // An AudioContext suspended by system sleep does not recover on its own;
+  // resume it when the user returns. Regaining window focus also drops a
+  // possibly stuck PTT press (a lost key-up would leave the mic open).
+  const resumeAudio = (): void => {
+    void engine?.resume().catch(() => undefined);
+  };
+  window.addEventListener('pointerdown', resumeAudio);
+  window.addEventListener('focus', () => {
+    resumeAudio();
+    setPtt(false);
+    unread.set(0);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      resumeAudio();
+      unread.set(0);
+    }
+  });
+  // Tray/menu and badge plumbing: the tray mirrors mute/deafen/unread,
+  // and its clicks come back here as toggles of the same local state.
+  local.subscribe(syncTrayState);
+  session.subscribe(syncTrayState);
+  unread.subscribe((n) => {
+    syncTrayState();
+    document.title = n > 0 ? `(${n > 99 ? '99+' : n}) LanVoice` : 'LanVoice';
+  });
+  chat.subscribe(queueHistorySave);
+  transfers.subscribe(queueHistorySave);
+  await ipc.onTrayToggle((kind) => {
+    const status = session.get().status;
+    if (status !== 'online' && status !== 'reconnecting') return;
+    if (kind === 'mute') toggleMute();
+    else toggleDeafen();
+  });
+  void ensureNotificationPermission();
   await ipc.onFileProgress((p) => {
     transfers.update((all) =>
       all.map((t) =>
@@ -446,48 +1334,146 @@ export async function init(): Promise<void> {
   });
 }
 
+/** Resolve user input to a `ws` target (and, when hosting, make sure the
+ * embedded server is running). Returns null when this generation was
+ * superseded while awaiting. On reconnect attempts the server is usually
+ * still up, so "already running" reuses it instead of failing. */
+async function resolveConnectAddr(
+  o: ConnectParams,
+  generation: number
+): Promise<{ addr: string; shareAddr: string } | null> {
+  let addr = o.addr.trim();
+  let shareAddr = '';
+  // A pasted ws:// or wss:// prefix and a trailing /ws are tolerated, a
+  // `#fingerprint` suffix (older builds) is stripped and ignored: room
+  // signaling is plain ws://, only file transfers are pinned HTTPS.
+  addr = addr
+    .replace(/^wss?:\/\//i, '')
+    .replace(/\/ws\/?$/, '')
+    .trim();
+  const hashIdx = addr.indexOf('#');
+  if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
+  if (o.host) {
+    let startedHere = false;
+    let port = o.port;
+    try {
+      port = await ipc.hostStart(o.port, o.password || null, o.serverName || null);
+      startedHere = true;
+    } catch (e) {
+      if (!String(e).includes('Сервер уже запущен')) throw e;
+    }
+    if (generation !== activeGeneration) {
+      if (startedHere) await ipc.hostStop().catch(() => undefined);
+      return null;
+    }
+    addr = `127.0.0.1:${port}`;
+    shareAddr = `${(await ipc.localIp()) || '127.0.0.1'}:${port}`;
+    if (generation !== activeGeneration) {
+      if (startedHere) await ipc.hostStop().catch(() => undefined);
+      return null;
+    }
+  } else if (!/:\d+$/.test(addr) && !addr.endsWith(']')) {
+    addr = `${addr}:${DEFAULT_PORT}`;
+  }
+  return { addr, shareAddr };
+}
+
+/** Open the signaling socket (Hello is sent by the Rust side once the
+ * WebSocket handshake completes). Returns false when superseded mid-way;
+ * throws on connect errors. The Welcome itself arrives asynchronously. */
+async function openSocket(o: ConnectParams, generation: number): Promise<boolean> {
+  const target = await resolveConnectAddr(o, generation);
+  if (!target) return false;
+  session.update((s) => ({ ...s, addr: target.addr, shareAddr: target.shareAddr }));
+  const profile = settings.get();
+  await ipc.connect(
+    target.addr,
+    o.name,
+    o.password || null,
+    profile.avatar,
+    profile.about,
+    '',
+    profile.clientId,
+    generation
+  );
+  return generation === activeGeneration;
+}
+
 export async function connect(o: {
   addr: string;
   name: string;
   password: string;
   host: boolean;
   port: number;
+  serverName?: string;
 }): Promise<void> {
   if (session.get().status !== 'idle') return;
+  cancelReconnect();
+  clearRestoreState();
   const generation = ++sessionGeneration;
   activeGeneration = generation;
   const name = o.name.trim() || 'User';
+  // Remembered verbatim so a later drop can re-open the same session.
+  lastConnectParams = { ...o, name, serverName: (o.serverName ?? '').trim().slice(0, 48) };
   // Mark connecting synchronously so a second click cannot start a rival
   // connection attempt while we await below.
   session.set({ ...initialSession, status: 'connecting', hosting: o.host, meName: name });
-  engine ??= new AudioEngine();
-  await engine.resume();
-  if (generation !== activeGeneration) return;
+  const eng = ensureEngine();
+  unlockSounds();
   try {
-    let addr = o.addr.trim();
-    let shareAddr = '';
-    // Signaling is plain ws:// on the LAN; a pasted wss:// or ws:// prefix and
-    // a trailing /ws are tolerated, a `#fingerprint` suffix (older builds)
-    // is stripped and ignored.
-    addr = addr
-      .replace(/^wss?:\/\//i, '')
-      .replace(/\/ws\/?$/, '')
-      .trim();
-    const hashIdx = addr.indexOf('#');
-    if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
-    if (o.host) {
-      const port = await ipc.hostStart(o.port, o.password || null);
-      if (generation !== activeGeneration) {
-        await ipc.hostStop().catch(() => undefined);
-        return;
+    await eng.resume();
+    if (generation !== activeGeneration) return;
+    await openSocket(lastConnectParams, generation);
+  } catch (e) {
+    await teardown(String(e), generation);
+  }
+}
+
+/** Guest side of a P2P code pairing: the DataChannel (already open) is
+ * attached as the transport and we Hello through it to the host's
+ * embedded room server, exactly like a LAN WebSocket session. */
+export async function connectP2p(nameRaw: string, password: string): Promise<void> {
+  if (session.get().status !== 'idle') return;
+  const dc = getActiveP2pChannel();
+  if (!dc) return;
+  cancelReconnect();
+  clearRestoreState();
+  const generation = ++sessionGeneration;
+  activeGeneration = generation;
+  const name = nameRaw.trim() || 'User';
+  lastConnectParams = {
+    addr: 'p2p',
+    name,
+    password,
+    host: false,
+    port: 7777,
+    serverName: ''
+  };
+  session.set({
+    ...initialSession,
+    status: 'connecting',
+    hosting: false,
+    meName: name,
+    addr: 'p2p'
+  });
+  setP2pTransport(dc, generation);
+  const eng = ensureEngine();
+  unlockSounds();
+  try {
+    await eng.resume();
+    if (generation !== activeGeneration) return;
+    const profile = settings.get();
+    await post({
+      type: 'hello',
+      payload: {
+        name,
+        password: password || null,
+        avatar: profile.avatar,
+        about: profile.about,
+        color: '',
+        client_id: profile.clientId
       }
-      addr = `127.0.0.1:${port}`;
-      shareAddr = `${(await ipc.localIp()) || '127.0.0.1'}:${port}`;
-    } else if (!/:\d+$/.test(addr) && !addr.endsWith(']')) {
-      addr = `${addr}:${DEFAULT_PORT}`;
-    }
-    session.update((s) => ({ ...s, addr, shareAddr }));
-    await ipc.connect(addr, name, o.password || null, generation);
+    });
   } catch (e) {
     await teardown(String(e), generation);
   }
@@ -506,7 +1492,15 @@ export function createChannel(name: string): void {
   if (clean) void post({ type: 'create_channel', payload: { name: clean } });
 }
 
+export function deleteChannel(id: string): void {
+  void post({ type: 'delete_channel', payload: { channel: id } });
+}
+
 export function toggleMute(): void {
+  if (session.get().serverMuted) {
+    notice('Администратор отключил вам микрофон');
+    return;
+  }
   local.update((l) => ({ ...l, muted: !l.muted }));
   applyGate();
   void broadcastState();
@@ -533,21 +1527,21 @@ async function toggleCameraLocked(): Promise<void> {
     camStream = null;
     local.update((l) => ({ ...l, cam: null }));
     rtc?.setCamera(null);
+    playSound('cameraStop');
   } else {
-    let stream: MediaStream;
     try {
-      stream = await acquireCamera(settings.get());
+      camStream = await acquireCamera(settings.get());
     } catch (e) {
       notice(`Камера недоступна: ${errorText(e)}`);
       return;
     }
-    camStream = stream;
-    const track = stream.getVideoTracks()[0];
+    const track = camStream.getVideoTracks()[0];
     track.onended = () => {
       if (local.get().cam) void toggleCamera();
     };
-    local.update((l) => ({ ...l, cam: stream }));
+    local.update((l) => ({ ...l, cam: camStream }));
     rtc?.setCamera(track);
+    playSound('cameraStart');
   }
   await broadcastState();
 }
@@ -561,6 +1555,7 @@ async function stopScreenLocked(): Promise<void> {
   screenStream = null;
   local.update((l) => ({ ...l, screen: null }));
   rtc?.setScreen(null, null);
+  playSound('streamStop');
   await broadcastState();
 }
 
@@ -577,29 +1572,50 @@ async function toggleScreenLocked(): Promise<void> {
     await stopScreenLocked();
     return;
   }
-  let stream: MediaStream;
+  const quality = effectiveScreenQuality();
+  const wantAudio = settings.get().screenAudio;
   try {
-    stream = await acquireScreen();
+    screenStream = await acquireScreen(quality, wantAudio);
   } catch (e) {
     if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
       notice(`Не удалось начать демонстрацию экрана: ${errorText(e)}`);
     }
     return;
   }
-  screenStream = stream;
-  const video = stream.getVideoTracks()[0];
-  const audio = stream.getAudioTracks()[0] ?? null;
+  const video = screenStream.getVideoTracks()[0];
+  const audio = screenStream.getAudioTracks()[0] ?? null;
+  if (wantAudio && !audio) {
+    notice('Системный звук недоступен для этого источника — трансляция без звука');
+  }
+  video.contentHint = quality.hint;
   video.onended = () => {
     void stopScreen();
   };
-  local.update((l) => ({ ...l, screen: stream }));
+  local.update((l) => ({ ...l, screen: screenStream }));
+  rtc?.setScreenQuality(quality.bitrate, quality.fps);
+  rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, audio);
+  playSound('streamStart');
   await broadcastState();
+}
+
+let mentionCounter = 0;
+
+/** Left-clicking a user addresses them in the channel composer: switch
+ * out of any DM and ask the chat input to insert the @mention. */
+export function mentionUser(name: string): void {
+  dmTarget.set(null);
+  mentionInsert.set({ name, nonce: ++mentionCounter });
 }
 
 export function watch(id: string, on: boolean): void {
   patchPeer(id, { watching: on });
-  void post({ type: 'watch', payload: { to: id, from: '', watch: on } });
+  void post({ type: 'watch', payload: { to: id, from: '', watch: on, media: 'screen' } });
+}
+
+export function watchCam(id: string, on: boolean): void {
+  patchPeer(id, { camWatching: on });
+  void post({ type: 'watch', payload: { to: id, from: '', watch: on, media: 'cam' } });
 }
 
 export function setVolume(id: string, value: number): void {
@@ -607,60 +1623,312 @@ export function setVolume(id: string, value: number): void {
   patchPeer(id, { volume: value });
 }
 
-export function sendChat(text: string): void {
-  const clean = text.trim();
-  if (clean) void post({ type: 'send_chat', payload: { text: clean } });
+export function setLocalMute(id: string, on: boolean): void {
+  engine?.setLocalMuted(id, on);
+  patchPeer(id, { localMuted: on });
 }
 
-async function sharePath(path: string): Promise<void> {
-  const offer = await ipc.shareFile(path);
+export function serverMute(id: string, muted: boolean): void {
+  void post({ type: 'server_mute', payload: { target: id, muted } });
+}
+
+export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<boolean> {
+  const clean = text.trim();
+  if (!clean) return false;
+  const ok = await post({
+    type: 'send_chat',
+    payload: { text: clean, reply: reply ?? null }
+  });
+  if (!ok) notice('Сообщение не отправлено: нет соединения');
+  return ok;
+}
+
+export async function sendDirect(
+  to: string,
+  text: string,
+  reply?: ReplyInfo | null
+): Promise<boolean> {
+  const clean = text.trim();
+  if (!clean) return false;
+  const ok = await post({
+    type: 'send_direct',
+    payload: { to, text: clean, reply: reply ?? null }
+  });
+  if (!ok) notice('Сообщение не отправлено: нет соединения');
+  return ok;
+}
+
+/** Send a pasted image blob (e.g. a screenshot) through the normal file
+ * offer path so it lands in the current channel/DM like any other file. */
+export async function sendPastedImage(blob: Blob, to: string | null): Promise<void> {
+  try {
+    const ext = (blob.type.split('/')[1] ?? 'png').replace('+xml', '').toLowerCase();
+    const data = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const path = await ipc.savePastedImage(data, ext === 'jpeg' ? 'jpg' : ext);
+    await sendFiles([path], to);
+  } catch (e) {
+    notice(`Не удалось отправить снимок экрана: ${errorText(e)}`);
+  }
+}
+
+/** A just-picked file, shown in chat immediately while the Rust side is
+ * still hashing it (for a 2 GB file that can take a while — before, the
+ * card only appeared once the offer existed, looking like nothing was
+ * happening at all). */
+function pendingTransfer(path: string, to: string | null): Transfer {
   const ses = session.get();
-  const transfer: Transfer = {
-    id: offer.id,
-    name: offer.name,
-    size: offer.size,
+  return {
+    id: `preparing-${uid()}`,
+    name: path.split(/[\\/]/).pop() || path,
+    size: 0,
     from: ses.meId,
     fromName: ses.meName,
+    to: to ?? '',
+    toName: to ? (peers.get()[to]?.name ?? '?') : '',
     direction: 'out',
-    url: offer.url,
-    fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
-    status: 'offered',
+    url: '',
+    fingerprint: '',
+    hash: '',
+    status: 'preparing',
     received: 0,
     path,
     error: '',
     ts: Date.now()
   };
-  transfers.update((all) => [transfer, ...all]);
-  await post({ type: 'file_offer', payload: { offer } });
 }
 
-export async function sendFiles(paths: string[]): Promise<void> {
-  for (const path of paths) {
-    try {
-      await sharePath(path);
-    } catch (e) {
-      const name = path.split(/[\\/]/).pop() || path;
-      notice(`Не удалось отправить «${name}»: ${errorText(e)}`);
-    }
+async function sharePending(pending: Transfer, to: string | null): Promise<void> {
+  try {
+    const offer = await ipc.shareFile(pending.path);
+    const transfer: Transfer = {
+      ...pending,
+      id: offer.id,
+      name: offer.name,
+      size: offer.size,
+      url: offer.url,
+      fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
+      hash: normalizeFingerprint(offer.hash ?? ''),
+      status: 'offered'
+    };
+    transfers.update((all) => all.map((x) => (x.id === pending.id ? transfer : x)));
+    await post({ type: 'file_offer', payload: { offer, to } });
+  } catch (e) {
+    patchTransfer(pending.id, { status: 'error', error: String(e) });
   }
 }
 
-export async function pickFiles(): Promise<void> {
-  const picked = await open({ multiple: true, directory: false });
-  if (picked && picked.length > 0) await sendFiles(picked);
+export async function sendFiles(paths: string[], to: string | null = null): Promise<void> {
+  if (!paths.length) return;
+  // Show every picked file up front, then prepare them one by one.
+  const pendings = paths.map((path) => pendingTransfer(path, to));
+  transfers.update((all) => [...pendings, ...all]);
+  for (const pending of pendings) {
+    await sharePending(pending, to);
+  }
 }
 
+export async function pickFilesFor(to: string | null): Promise<void> {
+  const picked = await open({ multiple: true, directory: false });
+  if (picked && picked.length > 0) await sendFiles(picked, to);
+}
+
+export async function pickFiles(): Promise<void> {
+  await pickFilesFor(null);
+}
+
+/** At most this many downloads fetch at once; the rest wait in queue. */
+const MAX_PARALLEL_DOWNLOADS = 3;
+const activeDownloads = new Set<string>();
+const downloadQueue: string[] = [];
+
+function patchTransfer(id: string, patch: Partial<Transfer>): void {
+  transfers.update((all) => all.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+}
+
+function dequeue(id: string): void {
+  const i = downloadQueue.indexOf(id);
+  if (i >= 0) downloadQueue.splice(i, 1);
+}
+
+/** Pause (keep `.part`) or cancel (discard it) every running download and
+ * drop the queue — used on leave (cancel) and on a reconnect drop (pause,
+ * so the transfers can resume after the session is restored). */
+function haltDownloads(mode: 'pause' | 'cancel'): void {
+  for (const id of activeDownloads) {
+    void (mode === 'pause' ? ipc.pauseDownload(id) : ipc.cancelDownload(id)).catch(
+      () => undefined
+    );
+  }
+  downloadQueue.length = 0;
+}
+
+function pumpDownloadQueue(): void {
+  while (activeDownloads.size < MAX_PARALLEL_DOWNLOADS && downloadQueue.length > 0) {
+    const id = downloadQueue.shift()!;
+    const t = transfers.get().find((x) => x.id === id);
+    if (!t || t.direction !== 'in' || t.status !== 'queued') continue;
+    startDownload(t);
+  }
+}
+
+function startDownload(t: Transfer): void {
+  activeDownloads.add(t.id);
+  patchTransfer(t.id, { status: 'downloading', error: '' });
+  ipc
+    .downloadFile(t.id, t.url, t.name, t.fingerprint, t.hash)
+    .then((outcome) => {
+      if (outcome.status === 'done') {
+        patchTransfer(t.id, { status: 'done', path: outcome.path, received: t.size });
+      } else if (outcome.status === 'paused') {
+        patchTransfer(t.id, { status: 'paused' });
+      } else {
+        patchTransfer(t.id, { status: 'cancelled', received: 0 });
+      }
+    })
+    .catch((e) => {
+      // The file-error event usually beat us to this; only patch if the
+      // transfer is still (unexpectedly) marked downloading.
+      const cur = transfers.get().find((x) => x.id === t.id);
+      if (cur?.status === 'downloading') {
+        patchTransfer(t.id, { status: 'error', error: String(e) });
+      }
+    })
+    .finally(() => {
+      activeDownloads.delete(t.id);
+      pumpDownloadQueue();
+    });
+}
+
+/** Start (or resume) a download, respecting the parallel-download limit:
+ * beyond it the transfer waits as `queued` and starts automatically. */
 export function download(id: string): void {
   const t = transfers.get().find((x) => x.id === id);
+  if (!t || t.direction !== 'in') return;
+  if (t.status === 'downloading' || t.status === 'queued') return;
+  patchTransfer(id, { status: 'queued', error: '' });
+  if (!downloadQueue.includes(id)) downloadQueue.push(id);
+  pumpDownloadQueue();
+}
+
+export async function pauseDownload(id: string): Promise<void> {
+  const t = transfers.get().find((x) => x.id === id);
+  if (!t) return;
+  if (t.status === 'queued') {
+    dequeue(id);
+    patchTransfer(id, { status: 'paused' });
+    return;
+  }
+  if (t.status !== 'downloading') return;
+  // The Rust loop stops between chunks, keeps the `.part`, and resolves
+  // with `paused`, which is what flips the status (and frees the slot).
+  await ipc.pauseDownload(id).catch(() => undefined);
+}
+
+function sendDecline(t: Transfer): void {
+  void post({
+    type: 'file_offer_declined',
+    payload: { id: t.id, to: t.from, from: '' }
+  });
+}
+
+/** Decline an offer we never accepted fetch for. The sharer is notified
+ * and sees the transfer as declined on their side. */
+export function rejectOffer(id: string): void {
+  const t = transfers.get().find((x) => x.id === id);
   if (!t || t.direction !== 'in' || t.status === 'downloading') return;
-  transfers.update((all) =>
-    all.map((x) => (x.id === id ? { ...x, status: 'downloading', received: 0, error: '' } : x))
-  );
-  ipc.downloadFile(t.id, t.url, t.name, t.fingerprint).catch(() => undefined);
+  dequeue(id);
+  patchTransfer(id, { status: 'declined', received: 0 });
+  // Rejecting after a failed attempt also discards the leftover `.part`.
+  void ipc.cancelDownload(id).catch(() => undefined);
+  sendDecline(t);
+}
+
+/** Cancel whatever stage an incoming transfer is in: a running fetch is
+ * aborted and its `.part` discarded by Rust; a paused/queued one is
+ * dropped locally (and its `.part` deleted); a never-started offer turns
+ * into a decline so the sharer is not left hanging. */
+export async function cancelDownload(id: string): Promise<void> {
+  const t = transfers.get().find((x) => x.id === id);
+  if (!t || t.direction !== 'in') return;
+  switch (t.status) {
+    case 'offered':
+      rejectOffer(id);
+      return;
+    case 'queued': {
+      dequeue(id);
+      patchTransfer(id, { status: 'cancelled', received: 0 });
+      void ipc.cancelDownload(id).catch(() => undefined);
+      if (t.received === 0) sendDecline(t);
+      return;
+    }
+    case 'paused':
+      patchTransfer(id, { status: 'cancelled', received: 0 });
+      void ipc.cancelDownload(id).catch(() => undefined);
+      return;
+    case 'downloading':
+      // The loop exits as `cancelled`, which patches the status and
+      // frees the queue slot.
+      await ipc.cancelDownload(id).catch(() => undefined);
+      return;
+    default:
+      return;
+  }
 }
 
 export function revealFile(path: string): void {
   void ipc.revealFile(path);
+}
+
+/** Open an http(s) link in the system browser. Anchors with target=_blank
+ * do nothing inside WebView2, so chat links go through the opener plugin. */
+export async function openExternalLink(url: string): Promise<void> {
+  try {
+    await openUrl(url);
+  } catch (e) {
+    console.error('openUrl failed', e);
+    notice(`Не удалось открыть ссылку: ${errorText(e)}`);
+  }
+}
+
+/** Open a downloaded/pasted image in its default viewer. */
+export async function openLocalFile(path: string): Promise<void> {
+  try {
+    await openPath(path);
+  } catch {
+    revealFile(path);
+  }
+}
+
+export async function revokeShare(id: string): Promise<void> {
+  try {
+    await ipc.revokeFile(id);
+  } catch (e) {
+    notice(`Не удалось закрыть доступ к файлу: ${errorText(e)}`);
+    return;
+  }
+  transfers.update((all) =>
+    all.map((t) =>
+      t.id === id && t.direction === 'out' ? { ...t, status: 'revoked' as const } : t
+    )
+  );
+}
+
+export async function refreshDevices(): Promise<void> {
+  try {
+    devices.set(await listDevices());
+  } catch {
+    return;
+  }
+}
+
+async function restartMic(): Promise<void> {
+  return serializeMedia(restartMicLocked);
+}
+
+async function restartMicLocked(): Promise<void> {
+  if (session.get().status !== 'online' && !micTesting) return;
+  await startMic();
+  await refreshDevices();
 }
 
 async function onDevicesChanged(): Promise<void> {
@@ -684,36 +1952,42 @@ async function onDevicesChanged(): Promise<void> {
   }
 }
 
-export async function refreshDevices(): Promise<void> {
-  try {
-    devices.set(await listDevices());
-  } catch {
-    return;
-  }
-}
-
-async function restartMic(): Promise<void> {
-  return serializeMedia(restartMicLocked);
-}
-
-async function restartMicLocked(): Promise<void> {
-  if (session.get().status !== 'online') return;
-  stopStream(micStream);
+export async function startMicTest(): Promise<void> {
+  micTesting = true;
+  if (session.get().status === 'online') return;
+  await ensureEngine().resume();
   await startMic();
-  rtc?.setMic(micStream?.getAudioTracks()[0] ?? null);
-  await refreshDevices();
 }
 
-export async function revokeShare(id: string): Promise<void> {
-  try {
-    await ipc.revokeFile(id);
-  } catch (e) {
-    notice(`Не удалось закрыть доступ к файлу: ${errorText(e)}`);
-    return;
-  }
-  transfers.update((all) =>
-    all.map((t) => (t.id === id && t.direction === 'out' ? { ...t, status: 'revoked' as const } : t))
-  );
+export async function stopMicTest(): Promise<void> {
+  micTesting = false;
+  engine?.setMonitor(false);
+  monitor.set(false);
+  if (session.get().status === 'online') return;
+  stopStream(micStream);
+  micStream = null;
+  engine?.setMic(null);
+  local.update((l) => ({ ...l, micAvailable: false, speaking: false }));
+  meter.set({ db: -100, open: false });
+}
+
+export function setMonitor(on: boolean): void {
+  engine?.setMonitor(on);
+  monitor.set(on);
+}
+
+function pushProfile(): void {
+  const s = settings.get();
+  void post({
+    type: 'update_profile',
+    payload: {
+      name: s.name.trim() || 'User',
+      avatar: s.avatar,
+      about: s.about,
+      color: '',
+      client_id: s.clientId
+    }
+  });
 }
 
 export async function updateSettings(patch: Partial<Settings>): Promise<void> {
@@ -726,10 +2000,55 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     prev.noiseSuppression !== next.noiseSuppression ||
     prev.autoGain !== next.autoGain;
   if (micChanged) await restartMic();
-  if (prev.speakerId !== next.speakerId) await engine?.setSink(next.speakerId);
-  if (prev.micMode !== next.micMode || prev.pttKey !== next.pttKey) {
-    await registerPtt();
+  if (prev.speakerId !== next.speakerId) {
+    const sinkOk = await engine?.setSink(next.speakerId);
+    if (sinkOk === false) {
+      settings.set({ ...settings.get(), speakerId: prev.speakerId });
+      notice('Не удалось переключить устройство вывода звука');
+    }
+  }
+  if (
+    prev.micMode !== next.micMode ||
+    prev.pttKey !== next.pttKey ||
+    prev.muteKey !== next.muteKey ||
+    prev.deafenKey !== next.deafenKey
+  ) {
+    await registerBindings();
+  }
+  if (
+    prev.micMode !== next.micMode ||
+    prev.voiceThresholdDb !== next.voiceThresholdDb ||
+    prev.voiceHoldMs !== next.voiceHoldMs ||
+    prev.micGain !== next.micGain
+  ) {
     applyGate();
+  }
+  const qualityBefore = resolveScreenQuality(prev);
+  const qualityAfter = resolveScreenQuality(next);
+  if (
+    qualityBefore.height !== qualityAfter.height ||
+    qualityBefore.fps !== qualityAfter.fps ||
+    qualityBefore.bitrate !== qualityAfter.bitrate ||
+    qualityBefore.hint !== qualityAfter.hint
+  ) {
+    // A preset change re-bases adaptation: apply preset × current level.
+    applyEffectiveQuality();
+  }
+  if (prev.screenAudio !== next.screenAudio) {
+    const audioTrack = screenStream?.getAudioTracks()[0] ?? null;
+    if (audioTrack) audioTrack.enabled = next.screenAudio;
+    rtc?.setScreenAudioEnabled(next.screenAudio);
+    if (next.screenAudio && local.get().screen && !audioTrack) {
+      notice(
+        'Системный звук недоступен для текущего источника — перезапустите трансляцию'
+      );
+    }
+  }
+  if (
+    session.get().status === 'online' &&
+    (prev.name !== next.name || prev.avatar !== next.avatar || prev.about !== next.about)
+  ) {
+    pushProfile();
   }
   if (prev.cameraId !== next.cameraId && local.get().cam) {
     await toggleCamera();

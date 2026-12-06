@@ -5,4 +5,10 @@ export type FileOffer = { id: string, from: string, name: string, size: number, 
  * SHA-256 fingerprint (hex) of the peer's file-server TLS certificate.
  * The URL is `https://…`; the downloader must pin this certificate.
  */
-fingerprint: string, };
+fingerprint: string, 
+/**
+ * SHA-256 (hex) of the file contents, computed by the sharer. The
+ * downloader verifies the completed `.part` against it before it is
+ * renamed into place. Empty for offers from older builds.
+ */
+hash: string, };

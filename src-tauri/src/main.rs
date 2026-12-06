@@ -1,28 +1,48 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+mod mouse;
 mod net;
 mod state;
 mod tls;
 mod tray;
 
+use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(state::AppState::default())
         .setup(|app| {
             tray::init(app)?;
+            let handle = app.handle().clone();
+            mouse::start(Box::new(move |event| {
+                let _ = handle.emit("mouse-button", event);
+            }));
             Ok(())
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                // Closing the window only hides it to the tray; tell the
+                // user the app keeps running in the background.
+                let _ = window
+                    .app_handle()
+                    .notification()
+                    .builder()
+                    .title("LanVoice в трее")
+                    .body("Приложение продолжает работать в фоновом режиме")
+                    .show();
             }
         })
         .invoke_handler(tauri::generate_handler![
             net::local_ip,
+            net::scan_lan,
             net::host_start,
             net::host_stop,
             net::connect,
@@ -31,7 +51,13 @@ fn main() {
             files::share_file,
             files::revoke_file,
             files::download_file,
-            files::reveal_file
+            files::pause_download,
+            files::cancel_download,
+            files::reveal_file,
+            files::save_pasted_image,
+            files::cache_chat_image,
+            tray::set_tray_state,
+            tray::set_tray_icon_color
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

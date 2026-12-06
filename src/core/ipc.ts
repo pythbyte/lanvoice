@@ -18,42 +18,152 @@ export interface FileFailed {
   message: string;
 }
 
+export interface DownloadOutcome {
+  status: 'done' | 'paused' | 'cancelled';
+  path: string;
+}
+
+export interface DiscoveredServer {
+  addr: string;
+  name: string;
+  password_protected: boolean;
+  peers: number;
+  version: number;
+}
+
 interface NetMsgPayload {
   generation: number;
   text: string;
 }
 
+// Transport abstraction: normally messages ride the Rust WebSocket
+// (invoke/listen), but a P2P DataChannel can take over both directions
+// transparently — the controller cannot tell the difference.
+type MsgCb = (env: Envelope, generation: number) => void;
+type ClosedCb = (generation: number) => void;
+const msgCallbacks = new Set<MsgCb>();
+const closedCallbacks = new Set<ClosedCb>();
+let rustListenersAttached = false;
+let p2pDc: RTCDataChannel | null = null;
+
+function dispatchMessage(text: string, generation: number): void {
+  let env: Envelope;
+  try {
+    env = JSON.parse(text) as Envelope;
+  } catch {
+    return;
+  }
+  for (const cb of msgCallbacks) cb(env, generation);
+}
+
+function dispatchClosed(generation: number): void {
+  for (const cb of closedCallbacks) cb(generation);
+}
+
+function ensureRustListeners(): void {
+  if (rustListenersAttached) return;
+  rustListenersAttached = true;
+  void listen<NetMsgPayload>('net-msg', (e) => dispatchMessage(e.payload.text, e.payload.generation));
+  void listen<number>('net-closed', (e) => dispatchClosed(e.payload));
+}
+
+export function setP2pTransport(dc: RTCDataChannel, generation: number): void {
+  p2pDc = dc;
+  dc.onmessage = (e) => {
+    if (typeof e.data === 'string') dispatchMessage(e.data, generation);
+  };
+  dc.onclose = () => {
+    if (p2pDc === dc) p2pDc = null;
+    dispatchClosed(generation);
+  };
+}
+
+export function clearP2pTransport(): void {
+  const dc = p2pDc;
+  p2pDc = null;
+  try {
+    dc?.close();
+  } catch {
+    // already closed
+  }
+}
+
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
-  hostStart: (port: number, password: string | null) =>
-    invoke<number>('host_start', { port, password }),
+  scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
+  hostStart: (port: number, password: string | null, name: string | null) =>
+    invoke<number>('host_start', { port, password, name }),
   hostStop: () => invoke<void>('host_stop'),
-  connect: (addr: string, name: string, password: string | null, generation: number) =>
-    invoke<void>('connect', { addr, name, password, generation }),
-  disconnect: () => invoke<void>('disconnect'),
-  send: (msg: Message) => invoke<void>('send', { msg: JSON.stringify({ v: 1, ...msg }) }),
+  connect: (
+    addr: string,
+    name: string,
+    password: string | null,
+    avatar: string | null,
+    about: string,
+    color: string,
+    clientId: string,
+    generation: number
+  ) => invoke<void>('connect', { addr, name, password, avatar, about, color, clientId, generation }),
+  disconnect: () => {
+    if (p2pDc) {
+      clearP2pTransport();
+      return Promise.resolve();
+    }
+    return invoke<void>('disconnect');
+  },
+  send: (msg: Message) => {
+    const text = JSON.stringify({ v: 1, ...msg });
+    if (p2pDc) {
+      if (p2pDc.readyState !== 'open') {
+        return Promise.reject(new Error('P2P-канал закрыт'));
+      }
+      p2pDc.send(text);
+      return Promise.resolve();
+    }
+    return invoke<void>('send', { msg: text });
+  },
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
-  downloadFile: (id: string, url: string, name: string, fingerprint: string) =>
-    invoke<string>('download_file', { id, url, name, fingerprint }),
+  downloadFile: (id: string, url: string, name: string, fingerprint: string, hash: string) =>
+    invoke<DownloadOutcome>('download_file', { id, url, name, fingerprint, hash }),
+  pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
+  cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
+  savePastedImage: (data: number[], ext: string) =>
+    invoke<string>('save_pasted_image', { data, ext }),
+  cacheImage: (path: string) => invoke<string>('cache_chat_image', { path }),
+  setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
+    invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
+  setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),
 
   // Messages and close events carry the session generation that produced
   // them, so events from a previous session can be ignored safely.
-  onMessage: (cb: (env: Envelope, generation: number) => void): Promise<UnlistenFn> =>
-    listen<NetMsgPayload>('net-msg', (e) => {
-      try {
-        cb(JSON.parse(e.payload.text) as Envelope, e.payload.generation);
-      } catch {
-        return;
-      }
-    }),
-  onClosed: (cb: (generation: number) => void): Promise<UnlistenFn> =>
-    listen<number>('net-closed', (e) => cb(e.payload)),
+  onMessage: (cb: (env: Envelope, generation: number) => void): Promise<UnlistenFn> => {
+    ensureRustListeners();
+    msgCallbacks.add(cb);
+    return Promise.resolve(() => {
+      msgCallbacks.delete(cb);
+    });
+  },
+  onClosed: (cb: (generation: number) => void): Promise<UnlistenFn> => {
+    ensureRustListeners();
+    closedCallbacks.add(cb);
+    return Promise.resolve(() => {
+      closedCallbacks.delete(cb);
+    });
+  },
   onFileProgress: (cb: (p: FileProgress) => void): Promise<UnlistenFn> =>
     listen<FileProgress>('file-progress', (e) => cb(e.payload)),
   onFileDone: (cb: (p: FileDone) => void): Promise<UnlistenFn> =>
     listen<FileDone>('file-done', (e) => cb(e.payload)),
   onFileError: (cb: (p: FileFailed) => void): Promise<UnlistenFn> =>
-    listen<FileFailed>('file-error', (e) => cb(e.payload))
+    listen<FileFailed>('file-error', (e) => cb(e.payload)),
+  // Tray menu toggles are emitted by Rust; the actual mute/deafen state
+  // lives here in the frontend, so the toggle is applied by the controller.
+  onLanFound: (cb: (server: DiscoveredServer) => void): Promise<UnlistenFn> =>
+    listen<DiscoveredServer>('lan-found', (e) => cb(e.payload)),
+  onTrayToggle: (cb: (kind: 'mute' | 'deafen') => void): Promise<UnlistenFn> =>
+    listen<string>('tray-toggle', (e) => {
+      if (e.payload === 'mute' || e.payload === 'deafen') cb(e.payload);
+    })
 };

@@ -4,6 +4,7 @@
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{Envelope, Message};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     client_async_with_config,
@@ -24,6 +25,10 @@ async fn hello(addr: std::net::SocketAddr, password: Option<&str>) -> String {
     let hello = Envelope::encode(&Message::Hello {
         name: "Tester".into(),
         password: password.map(|p| p.to_string()),
+        avatar: None,
+        about: String::new(),
+        color: String::new(),
+        client_id: String::new(),
     });
     socket.send(Wire::Text(hello)).await.unwrap();
     match tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await {
@@ -40,6 +45,7 @@ async fn wrong_password_denied_right_one_welcomed() {
         let _ = server::serve(
             listener,
             Some("secret".into()),
+            None,
             std::future::pending::<()>(),
         )
         .await;
@@ -55,11 +61,42 @@ async fn wrong_password_denied_right_one_welcomed() {
 }
 
 #[tokio::test]
+async fn health_reports_discovery_metadata() {
+    let listener = server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = server::serve(
+            listener,
+            Some("secret".into()),
+            Some("Игровая комната".into()),
+            std::future::pending::<()>(),
+        )
+        .await;
+    });
+
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut raw = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read_to_string(&mut raw))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(raw.contains("200"), "got: {raw}");
+    assert!(raw.contains("\"app\":\"lanvoice\""), "got: {raw}");
+    assert!(raw.contains("\"name\":\"Игровая комната\""), "got: {raw}");
+    assert!(raw.contains("\"password_protected\":true"), "got: {raw}");
+    assert!(raw.contains("\"peers\":0"), "got: {raw}");
+    assert!(!raw.contains("secret"), "password must not leak: {raw}");
+}
+
+#[tokio::test]
 async fn open_room_welcomes_without_password() {
     let listener = server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let _ = server::serve(listener, None, std::future::pending::<()>()).await;
+        let _ = server::serve(listener, None, None, std::future::pending::<()>()).await;
     });
 
     let welcome = hello(addr, None).await;

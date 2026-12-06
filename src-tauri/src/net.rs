@@ -38,11 +38,234 @@ pub fn local_ip() -> String {
         .unwrap_or_default()
 }
 
+/// One discovered LanVoice room from a LAN scan.
+#[derive(Serialize, Clone)]
+pub struct DiscoveredServer {
+    pub addr: String,
+    pub name: String,
+    pub password_protected: bool,
+    pub peers: usize,
+    pub version: u64,
+}
+
+/// Upper bound on distinct /24s a scan will sweep (machines with many
+/// virtual adapters / VPN tunnels would otherwise probe for minutes).
+const MAX_SCAN_NETWORKS: usize = 8;
+
+/// Virtual/VPN adapters first: a Virtual LAN peer is far more likely to
+/// be reachable there than behind a hypervisor switch nobody uses.
+fn interface_priority(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    const VIRTUAL: [&str; 15] = [
+        "virtual",
+        "виртуал",
+        "vpn",
+        "tap",
+        "tun",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "radmin",
+        "hamachi",
+        "softether",
+        "hyper-v",
+        "vmware",
+        "docker",
+        "wsl",
+    ];
+    if VIRTUAL.iter().any(|k| lower.contains(k)) {
+        0
+    } else {
+        1
+    }
+}
+
+/// Distinct IPv4 /24 prefixes from interface addresses, loopback excluded,
+/// virtual adapters first, capped at `MAX_SCAN_NETWORKS`.
+fn scan_prefixes(entries: &[(String, IpAddr)]) -> Vec<[u8; 3]> {
+    let mut sorted: Vec<(String, IpAddr)> = entries.to_vec();
+    sorted.sort_by_key(|(name, _)| interface_priority(name));
+    let mut out: Vec<[u8; 3]> = Vec::new();
+    for (_, ip) in sorted {
+        let IpAddr::V4(v4) = ip else { continue };
+        if v4.is_loopback() || v4.is_unspecified() {
+            continue;
+        }
+        let o = v4.octets();
+        let prefix = [o[0], o[1], o[2]];
+        if !out.contains(&prefix) {
+            out.push(prefix);
+            if out.len() >= MAX_SCAN_NETWORKS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn local_scan_prefixes() -> Vec<[u8; 3]> {
+    let mut entries = local_ip_address::list_afinet_netifas().unwrap_or_default();
+    if let Ok(ip) = local_ip_address::local_ip() {
+        if !entries.iter().any(|(_, existing)| existing == &ip) {
+            entries.push(("local".to_string(), ip));
+        }
+    }
+    scan_prefixes(&entries)
+}
+
+/// One shallow `GET /health` probe; verifies a candidate (from either the
+/// UDP announcement or the port-7777 fallback sweep) really is a LanVoice
+/// signaling server on `port`.
+async fn probe_health(
+    client: &reqwest::Client,
+    ip: IpAddr,
+    port: u16,
+    probe_timeout: Duration,
+) -> Option<DiscoveredServer> {
+    let url = format!("http://{ip}:{port}/health");
+    let resp = match timeout(probe_timeout, client.get(&url).send()).await {
+        Ok(Ok(resp)) if resp.status().is_success() => resp,
+        _ => return None,
+    };
+    let text = match timeout(probe_timeout, resp.text()).await {
+        Ok(Ok(text)) => text,
+        _ => return None,
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if value.get("app").and_then(|v| v.as_str()) != Some("lanvoice") {
+        return None;
+    }
+    Some(DiscoveredServer {
+        addr: format!("{ip}:{port}"),
+        name: value
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        password_protected: value
+            .get("password_protected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        peers: value.get("peers").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+        version: value.get("version").and_then(|v| v.as_u64()).unwrap_or(0),
+    })
+}
+
+/// Discover LanVoice rooms on every local /24 (physical and virtual
+/// adapters — the latter is what makes discovery work over a Virtual
+/// LAN). Phase 1 sends a UDP discovery query to each candidate host; a
+/// current server answers with its *actual* signaling port, so hosted
+/// rooms are found on any port, then the answer is verified via
+/// `/health`. Phase 2 falls back to probing `/health` on the default
+/// port 7777 for older servers without UDP discovery (or blocked UDP).
+/// Found rooms are emitted live as `lan-found` events and also returned.
+#[tauri::command]
+pub async fn scan_lan(app: AppHandle) -> Result<Vec<DiscoveredServer>, String> {
+    use futures_util::{stream, StreamExt};
+
+    const SCAN_PORT: u16 = 7777;
+
+    let networks = local_scan_prefixes();
+    if networks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut candidates: Vec<IpAddr> = Vec::with_capacity(networks.len() * 254);
+    for prefix in &networks {
+        for last in 1u8..=254 {
+            candidates.push(IpAddr::V4(std::net::Ipv4Addr::new(
+                prefix[0], prefix[1], prefix[2], last,
+            )));
+        }
+    }
+    let (probe_timeout, concurrency) = if candidates.len() <= 254 {
+        (Duration::from_millis(600), 32)
+    } else if candidates.len() <= 1016 {
+        (Duration::from_millis(400), 48)
+    } else {
+        (Duration::from_millis(300), 64)
+    };
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(probe_timeout)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut found: Vec<DiscoveredServer> = Vec::new();
+    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // Phase 1: UDP discovery — one datagram per candidate host, answers
+    // carry the server's real signaling port.
+    let mut udp_hits: Vec<(IpAddr, u16)> = Vec::new();
+    if let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await {
+        for ip in &candidates {
+            let _ = socket.send_to(server::DISCOVERY_QUERY, (*ip, server::DISCOVERY_PORT)).await;
+        }
+        let collect_for = Duration::from_millis(if candidates.len() > 1016 { 2000 } else { 1500 });
+        let deadline = std::time::Instant::now() + collect_for;
+        let mut seen: std::collections::HashSet<(IpAddr, u16)> = std::collections::HashSet::new();
+        let mut buf = [0u8; 2048];
+        while std::time::Instant::now() < deadline {
+            match timeout(Duration::from_millis(100), socket.recv_from(&mut buf)).await {
+                Ok(Ok((n, sender))) => {
+                    let IpAddr::V4(source_ip) = sender.ip() else { continue };
+                    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else {
+                        continue;
+                    };
+                    if value.get("app").and_then(|v| v.as_str()) != Some("lanvoice") {
+                        continue;
+                    }
+                    let port = value.get("tcp_port").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if !(1..=65535).contains(&port) {
+                        continue;
+                    }
+                    let hit = (IpAddr::V4(source_ip), port as u16);
+                    if seen.insert(hit) {
+                        udp_hits.push(hit);
+                    }
+                }
+                _ => continue,
+            }
+        }
+    }
+    for (ip, port) in udp_hits {
+        if let Some(server) = probe_health(&client, ip, port, probe_timeout).await {
+            if emitted.insert(server.addr.clone()) {
+                let _ = app.emit("lan-found", server.clone());
+                found.push(server);
+            }
+        }
+    }
+
+    // Phase 2: fallback for servers without UDP discovery (older builds,
+    // blocked UDP) — the classic /health sweep on the default port.
+    let fallback: Vec<DiscoveredServer> = stream::iter(candidates.clone())
+        .map(|ip| {
+            let app = app.clone();
+            let client = client.clone();
+            async move {
+                let server = probe_health(&client, ip, SCAN_PORT, probe_timeout).await?;
+                let _ = app.emit("lan-found", server.clone());
+                Some(server)
+            }
+        })
+        .buffer_unordered(concurrency)
+        .filter_map(|r| async move { r })
+        .collect()
+        .await;
+    for server in fallback {
+        if emitted.insert(server.addr.clone()) {
+            found.push(server);
+        }
+    }
+    Ok(found)
+}
+
 #[tauri::command]
 pub async fn host_start(
     state: State<'_, AppState>,
     port: u16,
     password: Option<String>,
+    name: Option<String>,
 ) -> Result<u16, String> {
     if state.host.lock().unwrap().is_some() {
         return Err("Сервер уже запущен".into());
@@ -54,7 +277,7 @@ pub async fn host_start(
     let (tx, rx) = oneshot::channel::<()>();
     *state.host.lock().unwrap() = Some(tx);
     tauri::async_runtime::spawn(async move {
-        let _ = server::serve(listener, password, async move {
+        let _ = server::serve(listener, password, name, async move {
             let _ = rx.await;
         })
         .await;
@@ -97,6 +320,10 @@ pub async fn connect(
     addr: String,
     name: String,
     password: Option<String>,
+    avatar: Option<String>,
+    about: Option<String>,
+    color: Option<String>,
+    client_id: String,
     generation: u64,
 ) -> Result<(), String> {
     drop_connection(&state);
@@ -144,7 +371,14 @@ pub async fn connect(
     *state.lan_ip.lock().unwrap() = Some(ip);
 
     let (mut sink, mut stream) = socket.split();
-    let hello = Envelope::encode(&Message::Hello { name, password });
+    let hello = Envelope::encode(&Message::Hello {
+        name,
+        password,
+        avatar,
+        about: about.unwrap_or_default(),
+        color: color.unwrap_or_default(),
+        client_id,
+    });
     sink.send(Wire::Text(hello))
         .await
         .map_err(|e| e.to_string())?;
@@ -206,4 +440,45 @@ pub fn send(state: State<'_, AppState>, msg: String) -> Result<(), String> {
 #[tauri::command]
 pub fn disconnect(state: State<'_, AppState>) {
     drop_connection(&state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, ip: &str) -> (String, IpAddr) {
+        (name.to_string(), ip.parse().unwrap())
+    }
+
+    #[test]
+    fn scan_prefixes_dedupe_and_skip_loopback() {
+        let entries = vec![
+            entry("Ethernet", "192.168.1.10"),
+            entry("Wi-Fi", "192.168.1.11"),
+            entry("Loopback", "127.0.0.1"),
+            entry("Ethernet 2", "10.0.0.5"),
+        ];
+        assert_eq!(scan_prefixes(&entries), vec![[192, 168, 1], [10, 0, 0]]);
+    }
+
+    #[test]
+    fn scan_prefixes_prioritize_virtual_adapters() {
+        let entries = vec![
+            entry("Ethernet", "192.168.1.10"),
+            entry("ZeroTier One", "172.31.7.9"),
+            entry("VMware Network Adapter", "192.168.56.1"),
+        ];
+        let prefixes = scan_prefixes(&entries);
+        assert_eq!(prefixes[0], [172, 31, 7]);
+        assert_eq!(prefixes[1], [192, 168, 56]);
+        assert_eq!(prefixes[2], [192, 168, 1]);
+    }
+
+    #[test]
+    fn scan_prefixes_cap_at_max_networks() {
+        let entries: Vec<(String, IpAddr)> = (0..12u8)
+            .map(|i| entry("Ethernet", &format!("10.0.{i}.5")))
+            .collect();
+        assert_eq!(scan_prefixes(&entries).len(), MAX_SCAN_NETWORKS);
+    }
 }

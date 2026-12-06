@@ -1,18 +1,19 @@
 :root {
   --bg: #0f1115;
   --bg-elev: #161a21;
+  --bg-bar: #1a1f29;
   --bg-hover: #1d222b;
   --bg-input: #0c0e12;
   --border: #262c37;
   --text: #e6e9ef;
   --text-dim: #8b93a3;
   --accent: #4c8dff;
-  --accent-text: #ffffff;
+  --accent-text: #0b0e13;
   --danger: #ef5350;
   --ok: #43c06b;
   --speaking: #43c06b;
   --radius: 10px;
-  --sidebar-w: clamp(180px, 26vw, 270px);
+  --sidebar-w: clamp(210px, 26vw, 270px);
   --panel-w: clamp(210px, 32vw, 330px);
   --font: 'Segoe UI', system-ui, sans-serif;
   color-scheme: dark;
@@ -21,6 +22,8 @@
 :root[data-theme='light'] {
   --bg: #f3f5f9;
   --bg-elev: #ffffff;
+  --accent-text: #ffffff;
+  --bg-bar: #e4eaf3;
   --bg-hover: #eaeef5;
   --bg-input: #f7f8fb;
   --border: #d9dee8;
@@ -31,6 +34,355 @@
   --ok: #24a152;
   --speaking: #24a152;
   color-scheme: light;
+}
+
+:root[data-theme='paper'] {
+  --bg: #f6f0e4;
+  --bg-elev: #fffbf2;
+  --bg-bar: #e9dec5;
+  --bg-hover: #eee3cf;
+  --bg-input: #fbf6ea;
+  --border: #ddd0b8;
+  --text: #292019;
+  --text-dim: #7a6a55;
+  --accent: #b9541e;
+  --accent-text: #ffffff;
+  --danger: #b42318;
+  --ok: #257a3e;
+  --speaking: #d97a36;
+  color-scheme: light;
+}
+
+:root[data-theme='mint'] {
+  --bg: #eef7f2;
+  --bg-elev: #ffffff;
+  --bg-bar: #d8eadd;
+  --bg-hover: #ddefe4;
+  --bg-input: #f7fbf9;
+  --border: #c8e0d2;
+  --text: #17352a;
+  --text-dim: #5f7f6f;
+  --accent: #0e7c66;
+  --accent-text: #ffffff;
+  --danger: #c73e3a;
+  --ok: #178a4c;
+  --speaking: #12a594;
+  color-scheme: light;
+}
+
+:root[data-theme='sky'] {
+  --bg: #eef5fb;
+  --bg-elev: #ffffff;
+  --bg-bar: #d3e6f5;
+  --bg-hover: #dcecf8;
+  --bg-input: #f7fbff;
+  --border: #c3d9ec;
+  --text: #16283a;
+  --text-dim: #5d748c;
+  --accent: #0284c7;
+  --accent-text: #ffffff;
+  --danger: #d0342c;
+  --ok: #1a9e57;
+  --speaking: #0ea5e9;
+  color-scheme: light;
+}
+
+:root[data-theme='blush'] {
+  --bg: #fdf1f4;
+  --bg-elev: #fffafb;
+  --bg-bar: #f9dbe6;
+  --bg-hover: #fbe3ea;
+  --bg-input: #fff7f9;
+  --border: #f0cbda;
+  --text: #3a1f2b;
+  --text-dim: #8a6676;
+  --accent: #db2777;
+  --accent-text: #ffffff;
+  --danger: #d92d20;
+  --ok: #1e9e62;
+  --speaking: #ec4899;
+  color-scheme: light;
+}
+
+:root[data-theme='lemon'] {
+  --bg: #fdf6dd;
+  --bg-elev: #fffdf0;
+  --bg-bar: #f6e7b8;
+  --bg-hover: #f8ecc3;
+  --bg-input: #fffbe9;
+  --border: #eadf9f;
+  --text: #3a3112;
+  --text-dim: #85763f;
+  --accent: #b45309;
+  --accent-text: #ffffff;
+  --danger: #c4320a;
+  --ok: #3f8f2f;
+  --speaking: #d97706;
+  color-scheme: light;
+}
+
+:root[data-theme='lavender'] {
+  --bg: #f2f0fb;
+  --bg-elev: #fbfaff;
+  --bg-bar: #ded5f6;
+  --bg-hover: #e6e1f8;
+  --bg-input: #f8f7fd;
+  --border: #d5cdf0;
+  --text: #241d3d;
+  --text-dim: #6f6890;
+  --accent: #7c3aed;
+  --accent-text: #ffffff;
+  --danger: #cf2e4f;
+  --ok: #1d9e75;
+  --speaking: #9061f9;
+  color-scheme: light;
+}
+
+:root[data-theme='carbon'] {
+  --bg: #0b0b0b;
+  --bg-elev: #131313;
+  --bg-bar: #1a1a1a;
+  --bg-hover: #202020;
+  --bg-input: #0a0a0a;
+  --border: #2e2e2e;
+  --text: #f2f2f2;
+  --text-dim: #a09b86;
+  --accent: #ffc800;
+  --accent-text: #111111;
+  --danger: #ff5148;
+  --ok: #9ccc3b;
+  --speaking: #ffc800;
+}
+
+:root[data-theme='carbon'] body {
+  background-color: #101010;
+  background-image: radial-gradient(#000 15%, transparent 16%),
+    radial-gradient(#000 15%, transparent 16%),
+    radial-gradient(rgba(255, 255, 255, 0.05) 15%, transparent 20%),
+    radial-gradient(rgba(255, 255, 255, 0.05) 15%, transparent 20%);
+  background-position: 0 0, 8px 8px, 0 1px, 8px 9px;
+  background-size: 16px 16px;
+}
+
+/* «Бумага»: разлиновка тетрадного листа и лёгкая зернистость волокон. */
+:root[data-theme='paper'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(133, 102, 52, 0.1) 1px, transparent 1.3px),
+    linear-gradient(rgba(133, 102, 52, 0.055) 1px, transparent 1px);
+  background-size: 9px 9px, 100% 28px;
+}
+
+/* «Мята»: диагональное переплетение листьев и редкие точки. */
+:root[data-theme='mint'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(14, 124, 102, 0.08) 1.6px, transparent 2.2px),
+    repeating-linear-gradient(45deg, transparent 0 10px, rgba(14, 124, 102, 0.035) 10px 11px);
+  background-size: 18px 18px, auto;
+}
+
+/* «Небо»: мягкие облака и редкое мерцание. */
+:root[data-theme='sky'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 380px 170px at 16% 18%, rgba(255, 255, 255, 0.75), transparent 70%),
+    radial-gradient(ellipse 460px 210px at 78% 32%, rgba(255, 255, 255, 0.55), transparent 70%),
+    radial-gradient(ellipse 320px 150px at 55% 84%, rgba(255, 255, 255, 0.5), transparent 70%),
+    radial-gradient(rgba(2, 132, 199, 0.1) 1px, transparent 1.4px);
+  background-size: auto, auto, auto, 90px 90px;
+}
+
+/* «Пудра»: горошек в шахматном порядке. */
+:root[data-theme='blush'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle, rgba(219, 39, 119, 0.09) 2.2px, transparent 2.8px),
+    radial-gradient(circle, rgba(219, 39, 119, 0.06) 1.4px, transparent 2px);
+  background-size: 26px 26px, 26px 26px;
+  background-position: 0 0, 13px 13px;
+}
+
+/* «Лимон»: лучи солнца из правого верхнего угла и цедра-точками. */
+:root[data-theme='lemon'] body {
+  background-color: var(--bg);
+  background-image:
+    repeating-conic-gradient(from 0deg at 88% 0%, rgba(217, 164, 6, 0.1) 0deg 5deg, transparent 5deg 11deg),
+    radial-gradient(rgba(180, 83, 9, 0.08) 1.4px, transparent 2px);
+  background-size: auto, 18px 18px;
+}
+
+/* «Лаванда»: точечные веточки в колонках со сдвигом. */
+:root[data-theme='lavender'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle, rgba(124, 58, 237, 0.1) 2px, transparent 2.6px),
+    radial-gradient(circle, rgba(124, 58, 237, 0.07) 1.5px, transparent 2px);
+  background-size: 22px 34px, 22px 34px;
+  background-position: 0 0, 11px 17px;
+}
+
+/* «Розовая»: лепестки — мягкие розовые эллипсы и пыльца. */
+:root[data-theme='rose'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 90px 56px at 18% 24%, rgba(255, 79, 154, 0.12), transparent 70%),
+    radial-gradient(ellipse 120px 70px at 82% 62%, rgba(255, 122, 184, 0.09), transparent 70%),
+    radial-gradient(ellipse 70px 44px at 62% 12%, rgba(219, 39, 119, 0.1), transparent 70%),
+    radial-gradient(rgba(255, 79, 154, 0.07) 1.3px, transparent 1.8px);
+  background-size: auto, auto, auto, 24px 24px;
+}
+
+/* «Тёмно-зелёная»: полог леса — пятна света сквозь листву. */
+:root[data-theme='forest'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 190px 115px at 14% 20%, rgba(61, 220, 132, 0.1), transparent 70%),
+    radial-gradient(ellipse 240px 130px at 86% 38%, rgba(61, 220, 132, 0.07), transparent 70%),
+    radial-gradient(ellipse 170px 100px at 58% 86%, rgba(125, 255, 159, 0.06), transparent 70%),
+    radial-gradient(rgba(125, 255, 159, 0.06) 1.2px, transparent 1.7px);
+  background-size: auto, auto, auto, 26px 26px;
+}
+
+/* «Океан»: ряды волн-гребешков. */
+:root[data-theme='ocean'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 50% 0, transparent 58%, rgba(30, 200, 216, 0.1) 62%, transparent 69%),
+    radial-gradient(circle at 50% 0, transparent 58%, rgba(56, 189, 248, 0.08) 62%, transparent 69%);
+  background-size: 42px 22px, 42px 22px;
+  background-position: 0 0, 21px 11px;
+}
+
+/* «Ультрафиолет»: туманность и звёздная пыль. */
+:root[data-theme='violet'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 320px 190px at 22% 28%, rgba(140, 108, 255, 0.16), transparent 70%),
+    radial-gradient(ellipse 280px 170px at 80% 66%, rgba(255, 92, 168, 0.1), transparent 70%),
+    radial-gradient(ellipse 200px 130px at 62% 10%, rgba(108, 92, 255, 0.12), transparent 70%),
+    radial-gradient(rgba(255, 255, 255, 0.22) 1px, transparent 1.5px);
+  background-size: auto, auto, auto, 52px 52px;
+}
+
+/* «Закат»: солнце у горизонта и полосы сумерек. */
+:root[data-theme='sunset'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle 170px at 50% 108%, rgba(255, 122, 61, 0.35), rgba(255, 122, 61, 0.1) 55%, transparent 72%),
+    repeating-linear-gradient(to bottom, transparent 0 26px, rgba(255, 122, 61, 0.03) 26px 27px);
+}
+
+/* «Неон»: светящаяся сетка и звёзды. */
+:root[data-theme='neon'] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 46, 230, 0.06) 1px, transparent 1px),
+    radial-gradient(rgba(0, 240, 255, 0.2) 1px, transparent 1.6px);
+  background-size: 34px 34px, 34px 34px, 58px 58px;
+  background-position: 0 0, 0 0, 17px 17px;
+}
+
+:root[data-theme='rose'] {
+  --bg: #1a0f14;
+  --bg-elev: #24141c;
+  --bg-bar: #2a1c24;
+  --bg-hover: #301b26;
+  --bg-input: #14090e;
+  --border: #43242f;
+  --text: #f7e9ef;
+  --text-dim: #b690a0;
+  --accent: #ff4f9a;
+  --accent-text: #1c0710;
+  --danger: #ff5c5c;
+  --ok: #5ad39a;
+  --speaking: #ff7ab8;
+}
+
+:root[data-theme='forest'] {
+  --bg: #0c1410;
+  --bg-elev: #121d17;
+  --bg-bar: #15231b;
+  --bg-hover: #1a2a21;
+  --bg-input: #09100c;
+  --border: #243a2d;
+  --text: #e4f0e8;
+  --text-dim: #84a592;
+  --accent: #3ddc84;
+  --accent-text: #04130a;
+  --danger: #ef5350;
+  --ok: #3ddc84;
+  --speaking: #7dff9f;
+}
+
+:root[data-theme='ocean'] {
+  --bg: #0a1620;
+  --bg-elev: #0f1f2d;
+  --bg-bar: #132838;
+  --bg-hover: #163044;
+  --bg-input: #08121a;
+  --border: #1f3a4f;
+  --text: #e3f1f8;
+  --text-dim: #7fa3b8;
+  --accent: #1ec8d8;
+  --accent-text: #00161a;
+  --danger: #f2625e;
+  --ok: #3fd39b;
+  --speaking: #4df0ff;
+}
+
+:root[data-theme='violet'] {
+  --bg: #120f1d;
+  --bg-elev: #1a1629;
+  --bg-bar: #201a32;
+  --bg-hover: #251f3a;
+  --bg-input: #0d0a16;
+  --border: #352c52;
+  --text: #ece8fa;
+  --text-dim: #9a90bd;
+  --accent: #8b6cff;
+  --accent-text: #120a26;
+  --danger: #ff5c7a;
+  --ok: #4fd69c;
+  --speaking: #b39dff;
+}
+
+:root[data-theme='sunset'] {
+  --bg: #1a0f0c;
+  --bg-elev: #251712;
+  --bg-bar: #2c1b15;
+  --bg-hover: #33211a;
+  --bg-input: #140b08;
+  --border: #4a2e23;
+  --text: #f8ece4;
+  --text-dim: #bf9a88;
+  --accent: #ff7a3d;
+  --accent-text: #1a0900;
+  --danger: #ff4d6d;
+  --ok: #7bd88f;
+  --speaking: #ffb347;
+}
+
+:root[data-theme='neon'] {
+  --bg: #07070d;
+  --bg-elev: #0d0d18;
+  --bg-bar: #111120;
+  --bg-hover: #151527;
+  --bg-input: #05050a;
+  --border: #26264a;
+  --text: #e8f0ff;
+  --text-dim: #7b86b8;
+  --accent: #00f0ff;
+  --accent-text: #00080a;
+  --danger: #ff2e88;
+  --ok: #39ff9c;
+  --speaking: #ff2ee6;
+}
+
+:root[data-theme='neon'] .btn.primary,
+:root[data-theme='neon'] .icon-btn.active {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
 * {
@@ -148,6 +500,56 @@ textarea {
 
 .input:focus {
   border-color: var(--accent);
+}
+
+/* Custom checkboxes driven by theme variables, so every theme gets its
+   own accent fill / check colour instead of the native WebView blue. */
+input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-input);
+  cursor: pointer;
+  position: relative;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s;
+}
+
+input[type='checkbox']:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 9px;
+  border: solid var(--accent-text);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:where(button, input, select, textarea, a[href], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .panel {
