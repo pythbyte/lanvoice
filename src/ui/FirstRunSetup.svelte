@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import {
     refreshDevices,
     setMonitor,
@@ -7,17 +7,18 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import { acquireCamera, stopStream } from '../core/media';
-  import { settings } from '../core/settings';
+  import { settings, type Settings } from '../core/settings';
   import { playSound } from '../core/sounds';
   import { devices, local, meter, monitor } from '../core/state';
   import Avatar from './Avatar.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
+  import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
+  import Logo from './Logo.svelte';
 
-  // First-run wizard (Act 1): profile, then devices/audio with a live
-  // preview of how others will see you. Theme/scale come later, after
-  // the first join (see ThemeWelcome in the room).
+  // First-run wizard (Act 1): welcome screen, then profile, then
+  // devices/audio with a live preview of how others will see you.
+  // Theme/scale come later, after the first join (see ThemeWelcome).
   //
   // Optional callbacks: the settings debug button mounts the wizard as an
   // overlay over an already-completed onboarding (see App.svelte), where
@@ -27,9 +28,6 @@
   let step = $state(0);
   let name = $state($settings.name);
   let about = $state($settings.about);
-  let camStream = $state<MediaStream | null>(null);
-  let camError = $state('');
-  let camEl = $state<HTMLVideoElement>();
 
   const displayName = $derived(name.trim() || 'User');
 
@@ -37,51 +35,25 @@
     void refreshDevices();
   });
 
-  onDestroy(() => {
-    stopStream(camStream);
-    camStream = null;
-  });
-
   // Mic test runs only while the audio step is visible.
   $effect(() => {
-    if (step !== 1) return;
+    if (step !== 2) return;
     void startMicTest();
     return () => {
       void stopMicTest();
     };
   });
 
-  $effect(() => {
-    if (camEl && camEl.srcObject !== camStream) camEl.srcObject = camStream;
-  });
-
   function percent(db: number): number {
     return Math.max(0, Math.min(100, ((db + 80) / 80) * 100));
   }
 
-  async function toggleCamera() {
-    if (camStream) {
-      stopStream(camStream);
-      camStream = null;
-      camError = '';
-      return;
-    }
-    camError = '';
-    try {
-      camStream = await acquireCamera($settings);
-    } catch (e) {
-      camError = e instanceof Error ? e.message : String(e);
-    }
-  }
-
   async function nextFromProfile() {
     await updateSettings({ name: name.trim() || 'User', about: about.trim() });
-    step = 1;
+    step = 2;
   }
 
   async function finish() {
-    stopStream(camStream);
-    camStream = null;
     await updateSettings({ onboardingDone: true });
     onfinish?.();
   }
@@ -91,15 +63,31 @@
   <div class="card panel">
     <div class="head">
       <h1>LanVoice</h1>
-      <span class="dim">Шаг {step + 1} из 2 — {step === 0 ? 'Профиль' : 'Устройства и звук'}</span>
+      <span class="dim">
+        {#if step > 0}
+          Шаг {step} из 2 — {step === 1 ? 'Профиль' : 'Устройства и звук'}
+        {/if}
+      </span>
       {#if onexit}
         <button class="btn small" onclick={onexit}>Выйти</button>
       {/if}
     </div>
 
-    <div class="layout">
+    <div class="layout" class:welcome={step === 0}>
       <div class="form">
         {#if step === 0}
+          <div class="welcome">
+            <Logo height={72} animated />
+            <h1 class="welcome-title">Добро пожаловать в LanVoice</h1>
+            <p class="dim welcome-text">
+              Голос, камера, демонстрация экрана и передача файлов по локальной сети — без
+              облаков и регистрации.
+            </p>
+            <button class="btn primary welcome-btn" onclick={() => (step = 1)}>
+              Начать настройку
+            </button>
+          </div>
+        {:else if step === 1}
           <div class="profile">
             <AvatarPicker
               name={displayName}
@@ -152,17 +140,19 @@
             <select
               class="input"
               value={$settings.cameraId}
-              onchange={async (e) => {
-                await updateSettings({ cameraId: e.currentTarget.value });
-                if (camStream) {
-                  stopStream(camStream);
-                  camStream = null;
-                  await toggleCamera();
-                }
-              }}
+              onchange={(e) => updateSettings({ cameraId: e.currentTarget.value })}
             >
               <option value="">По умолчанию</option>
               {#each $devices.cameras as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
+            </select>
+          </label>
+
+          <label>
+            <span class="dim">Режим микрофона</span>
+            <select class="input" value={$settings.micMode} onchange={(e) => updateSettings({ micMode: e.currentTarget.value as Settings['micMode'] })}>
+              <option value="open">Открытый микрофон</option>
+              <option value="voice">Активация по голосу</option>
+              <option value="ptt">Push-to-talk</option>
             </select>
           </label>
 
@@ -202,42 +192,38 @@
             Автоусиление
           </label>
 
-          <div class="cam-box">
-            {#if camStream}
-              <video class="cam-preview" bind:this={camEl} autoplay playsinline muted></video>
-              <button class="btn small" onclick={() => void toggleCamera()}>Выключить камеру</button>
-            {:else}
-              <button class="btn small" onclick={() => void toggleCamera()}>
-                <Icon name="camera" size={14} />Показать камеру
-              </button>
-              {#if camError}<div class="error small-text">{camError}</div>{/if}
-            {/if}
-          </div>
-
           <div class="actions">
-            <button class="btn" onclick={() => { step = 0; stopStream(camStream); camStream = null; }}>Назад</button>
+            <button class="btn" onclick={() => (step = 1)}>Назад</button>
             <button class="btn primary" onclick={() => void finish()}>Завершить настройку</button>
           </div>
         {/if}
       </div>
 
-      <aside class="preview">
-        <span class="dim small-text">Так вас видят другие</span>
-        <div class="mock-row">
-          <Avatar name={displayName} src={$settings.avatar} size={34} speaking={$meter.open} />
-          <span class="mock-name">{displayName}</span>
+      {#if step > 0}
+        <aside class="side">
+          <div class="preview">
+          <span class="dim small-text">Так вас видят другие</span>
+          <div class="mock-row">
+            <Avatar name={displayName} src={$settings.avatar} size={34} speaking={$meter.open} />
+            <span class="mock-name">{displayName}</span>
+          </div>
+          {#if about.trim()}
+            <div class="dim small-text mock-about">{about.trim()}</div>
+          {/if}
+          <div class="mock-bubble">
+            <b>{displayName}</b>
+            <div>Привет! Это тестовое сообщение.</div>
+          </div>
         </div>
-        {#if about.trim()}
-          <div class="dim small-text mock-about">{about.trim()}</div>
-        {/if}
-        <div class="mock-bubble">
-          <b>{displayName}</b>
-          <div>Привет! Это тестовое сообщение.</div>
-        </div>
-        {#if step === 1 && camStream}
-          <span class="dim small-text">Предпросмотр камеры</span>
-        {/if}
-      </aside>
+
+          {#if step === 2}
+            <div class="hotkeys-side">
+              <b>Горячие клавиши</b>
+              <HotkeySettings />
+            </div>
+          {/if}
+        </aside>
+      {/if}
     </div>
   </div>
 </div>
@@ -272,9 +258,36 @@
   }
   .layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 240px;
+    grid-template-columns: minmax(0, 1fr) 260px;
     gap: 16px;
     align-items: start;
+  }
+  /* Welcome step: no side column, the greeting spans the whole card. */
+  .layout.welcome {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    text-align: center;
+    max-width: 440px;
+    margin: 0 auto;
+    padding: 24px 0 8px;
+  }
+  .welcome-title {
+    margin: 0;
+    font-size: 26px;
+  }
+  .welcome-text {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .welcome-btn {
+    min-width: 190px;
+    margin-top: 8px;
   }
   @media (max-width: 640px) {
     .layout {
@@ -352,19 +365,11 @@
     width: 2px;
     background: var(--text-dim);
   }
-  .cam-box {
+  .side {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    align-items: flex-start;
-  }
-  .cam-preview {
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    object-fit: cover;
-    border-radius: var(--radius);
-    background: #000;
-    transform: scaleX(-1);
+    gap: 16px;
+    min-width: 0;
   }
   .preview {
     display: flex;
@@ -374,6 +379,12 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--bg-input);
+    min-width: 0;
+  }
+  .hotkeys-side {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     min-width: 0;
   }
   .mock-row {
@@ -403,8 +414,5 @@
   }
   .small-text {
     font-size: 13px;
-  }
-  .error {
-    color: var(--danger);
   }
 </style>

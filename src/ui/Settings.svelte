@@ -7,7 +7,6 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import { formatCombo, onMouseButton } from '../core/hotkeys';
   import {
     resolveScreenQuality,
     screenPresets,
@@ -19,10 +18,10 @@
   import { capturing, devices, local, localStats, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
   import AvatarPicker from './AvatarPicker.svelte';
+  import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
 
   type Tab = 'profile' | 'audio' | 'keys' | 'stream' | 'look';
-  type KeyField = 'pttKey' | 'muteKey' | 'deafenKey';
 
   let { onclose, ondebugfirstrun }: { onclose: () => void; ondebugfirstrun?: () => void } =
     $props();
@@ -35,16 +34,11 @@
     { id: 'look', label: 'Оформление' }
   ];
 
-  const keyRows: { field: KeyField; label: string }[] = [
-    { field: 'muteKey', label: 'Микрофон вкл/выкл' },
-    { field: 'deafenKey', label: 'Звук вкл/выкл' },
-    { field: 'pttKey', label: 'Push-to-talk' }
-  ];
-
   let modalEl = $state<HTMLDivElement>();
   let tab = $state<Tab>('profile');
-  let capturingField = $state<KeyField | null>(null);
-  let keyError = $state('');
+  // HotkeySettings reports capture state so Escape cancels the capture
+  // instead of closing this modal (see onKey below).
+  let keysCapturing = $state(false);
 
   const quality = $derived(resolveScreenQuality($settings));
 
@@ -86,67 +80,14 @@
     };
   });
 
-  $effect(() => {
-    capturing.set(capturingField !== null);
-    if (capturingField === null) return;
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    void onMouseButton((combo) => assign(combo)).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  });
-
   function percent(db: number): number {
     return Math.max(0, Math.min(100, ((db + 80) / 80) * 100));
   }
 
-  function describe(e: KeyboardEvent): string | null {
-    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null;
-    const parts: string[] = [];
-    if (e.ctrlKey) parts.push('Control');
-    if (e.altKey) parts.push('Alt');
-    if (e.shiftKey) parts.push('Shift');
-    if (e.metaKey) parts.push('Super');
-    parts.push(e.code);
-    return parts.join('+');
-  }
-
-  function assign(combo: string) {
-    const field = capturingField;
-    if (!field) return;
-    const clash = keyRows.find((r) => r.field !== field && $settings[r.field] === combo);
-    if (clash) {
-      keyError = `${formatCombo(combo)} уже назначено: ${clash.label}`;
-      capturingField = null;
-      return;
-    }
-    keyError = '';
-    capturingField = null;
-    void updateSettings({ [field]: combo } as Partial<Settings>);
-  }
-
+  // Escape closes the modal — unless HotkeySettings is capturing a key,
+  // in which case Escape belongs to it (cancels the capture).
   function onKey(e: KeyboardEvent) {
-    if (!capturingField) {
-      if (e.key === 'Escape') onclose();
-      return;
-    }
-    e.preventDefault();
-    if (e.key === 'Escape') {
-      capturingField = null;
-      return;
-    }
-    const combo = describe(e);
-    if (combo) assign(combo);
-  }
-
-  function clearKey(field: KeyField) {
-    keyError = '';
-    void updateSettings({ [field]: '' } as Partial<Settings>);
+    if (e.key === 'Escape' && !keysCapturing) onclose();
   }
 
   function setPreset(preset: QualityPreset) {
@@ -358,29 +299,7 @@
           </button>
         </div>
       {:else if tab === 'keys'}
-        <div class="dim small-text">
-          Работают глобально, даже когда окно не в фокусе. Для мыши доступны средняя кнопка и боковые кнопки «назад» и «вперёд». Нажмите «Назначить» и затем нужную клавишу или кнопку мыши.
-        </div>
-        {#each keyRows as row (row.field)}
-          <div class="row keyrow">
-            <span>{row.label}</span>
-            <span class="keyctl">
-              <button class="btn small" class:primary={capturingField === row.field} onclick={() => { keyError = ''; capturingField = capturingField === row.field ? null : row.field; }}>
-                {capturingField === row.field ? 'Нажмите клавишу…' : formatCombo($settings[row.field])}
-              </button>
-              {#if $settings[row.field] && capturingField !== row.field}
-                <button class="btn small" title="Сбросить" onclick={() => clearKey(row.field)}>
-                  <Icon name="close" size={12} />
-                </button>
-              {/if}
-            </span>
-          </div>
-        {/each}
-        {#if capturingField}<div class="dim small-text">Esc — отмена.</div>{/if}
-        {#if keyError}<div class="error small-text">{keyError}</div>{/if}
-        {#if $settings.micMode !== 'ptt'}
-          <div class="dim small-text">Push-to-talk действует в режиме «Push-to-talk».</div>
-        {/if}
+        <HotkeySettings oncapturingchange={(c) => (keysCapturing = c)} />
       {:else if tab === 'stream'}
         <label>
           <span class="dim">Качество трансляции экрана</span>
@@ -598,14 +517,6 @@
     width: 2px;
     margin-left: -1px;
     background: var(--danger);
-  }
-  .keyrow {
-    padding: 8px 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .keyctl {
-    display: flex;
-    gap: 6px;
   }
   .themes {
     display: grid;

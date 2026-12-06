@@ -86,12 +86,19 @@
   });
 
   // Grow the composer with its content (up to the CSS max-height).
+  // Empty text is special-cased: with field-sizing: content the empty
+  // textarea initially sizes to its placeholder (an extra line), and
+  // scrollHeight measures that inflated clientHeight — so drop the inline
+  // height and let the CSS one-line height for the empty field apply.
   $effect(() => {
     void text;
-    if (input) {
-      input.style.height = 'auto';
-      input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+    if (!input) return;
+    if (!text) {
+      input.style.height = '';
+      return;
     }
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
   });
 
   function who(id: string): { avatar: string | null } {
@@ -884,6 +891,7 @@
   }
   .composer {
     display: flex;
+    align-items: center;
     gap: 8px;
     padding: 12px;
     border-top: 1px solid var(--border);
@@ -897,6 +905,10 @@
   .composer textarea.input {
     resize: none;
     field-sizing: content;
+    /* One line (line-height + .input vertical padding/border). This is
+       the empty-field height; JS sets an explicit inline height as soon
+       as there is text. */
+    height: calc(1.45em + 18px + 2px);
     min-width: 0;
     max-height: 120px;
     overflow-y: auto;

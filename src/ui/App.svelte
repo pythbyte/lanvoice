@@ -139,7 +139,7 @@
     {:else if !$settings.onboardingDone}
       <FirstRunSetup />
     {:else}
-      <ConnectScreen onsettings={() => (showSettings = true)} />
+      <ConnectScreen />
     {/if}
   </div>
 </div>

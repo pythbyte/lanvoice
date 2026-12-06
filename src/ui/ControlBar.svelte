@@ -60,7 +60,7 @@
     gap: 16px;
     padding: 12px 16px;
     border-top: 1px solid var(--border);
-    background: var(--bg-elev);
+    background: var(--bg-bar);
   }
   .group {
     display: flex;

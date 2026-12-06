@@ -3,6 +3,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import Icon from './Icon.svelte';
+  import Logo from './Logo.svelte';
 
   const appWindow = isTauri() ? getCurrentWindow() : null;
   let maximized = $state(false);
@@ -42,7 +43,7 @@
 
 <header class="titlebar" data-tauri-drag-region="deep">
   <div class="brand">
-    <span class="logo" aria-hidden="true"><span></span><span></span><span></span></span>
+    <Logo />
     <span class="name">LanVoice</span>
   </div>
 
@@ -70,7 +71,7 @@
     height: 40px;
     display: flex;
     align-items: center;
-    background: var(--bg-elev);
+    background: var(--bg-bar);
     border-bottom: 1px solid var(--border);
   }
 
@@ -80,34 +81,6 @@
     gap: 9px;
     padding: 0 14px;
     height: 100%;
-  }
-
-  .logo {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    height: 16px;
-  }
-
-  .logo span {
-    display: block;
-    width: 3px;
-    border-radius: 2px;
-    background: var(--accent);
-  }
-
-  .logo span:nth-child(1) {
-    height: 7px;
-    opacity: 0.55;
-  }
-
-  .logo span:nth-child(2) {
-    height: 14px;
-  }
-
-  .logo span:nth-child(3) {
-    height: 10px;
-    opacity: 0.75;
   }
 
   .name {

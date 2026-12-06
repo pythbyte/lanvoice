@@ -84,11 +84,7 @@ impl Hub {
         };
         Hub {
             peers: HashMap::new(),
-            channels: vec![
-                channel(LOBBY, "Лобби"),
-                channel("games", "Игры"),
-                channel("music", "Музыка"),
-            ],
+            channels: vec![channel(LOBBY, "Лобби")],
             password: password.filter(|p| !p.is_empty()),
             name: {
                 let cleaned = name.map(|n| clean(&n, 48)).unwrap_or_default();

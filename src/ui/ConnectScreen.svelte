@@ -6,8 +6,7 @@
   import { settings } from '../core/settings';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
-
-  let { onsettings }: { onsettings: () => void } = $props();
+  import Logo from './Logo.svelte';
 
   let mode = $state<'join' | 'host' | 'code'>('join');
   let addr = $state($settings.lastAddr);
@@ -119,8 +118,10 @@
 <div class="screen">
   <div class="card panel">
     <div class="head">
-      <h1>LanVoice</h1>
-      <button class="icon-btn" title="Настройки" onclick={onsettings}><Icon name="settings" /></button>
+      <div class="brand">
+        <Logo height={28} animated />
+        <h1>LanVoice</h1>
+      </div>
     </div>
 
     <div class="tabs">
@@ -290,13 +291,18 @@
     gap: 12px;
   }
   .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    /* 36px side columns keep the brand block exactly centred. */
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+    align-items: start;
   }
-  .head .icon-btn {
-    width: 36px;
-    height: 36px;
+  .brand {
+    grid-column: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
   }
   h1 {
     margin: 0;

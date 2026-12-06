@@ -1,6 +1,7 @@
 :root {
   --bg: #0f1115;
   --bg-elev: #161a21;
+  --bg-bar: #1a1f29;
   --bg-hover: #1d222b;
   --bg-input: #0c0e12;
   --border: #262c37;
@@ -21,6 +22,7 @@
 :root[data-theme='light'] {
   --bg: #f3f5f9;
   --bg-elev: #ffffff;
+  --bg-bar: #e4eaf3;
   --bg-hover: #eaeef5;
   --bg-input: #f7f8fb;
   --border: #d9dee8;
@@ -36,6 +38,7 @@
 :root[data-theme='paper'] {
   --bg: #f6f0e4;
   --bg-elev: #fffbf2;
+  --bg-bar: #e9dec5;
   --bg-hover: #eee3cf;
   --bg-input: #fbf6ea;
   --border: #ddd0b8;
@@ -52,6 +55,7 @@
 :root[data-theme='mint'] {
   --bg: #eef7f2;
   --bg-elev: #ffffff;
+  --bg-bar: #d8eadd;
   --bg-hover: #ddefe4;
   --bg-input: #f7fbf9;
   --border: #c8e0d2;
@@ -68,6 +72,7 @@
 :root[data-theme='sky'] {
   --bg: #eef5fb;
   --bg-elev: #ffffff;
+  --bg-bar: #d3e6f5;
   --bg-hover: #dcecf8;
   --bg-input: #f7fbff;
   --border: #c3d9ec;
@@ -84,6 +89,7 @@
 :root[data-theme='blush'] {
   --bg: #fdf1f4;
   --bg-elev: #fffafb;
+  --bg-bar: #f9dbe6;
   --bg-hover: #fbe3ea;
   --bg-input: #fff7f9;
   --border: #f0cbda;
@@ -100,6 +106,7 @@
 :root[data-theme='lemon'] {
   --bg: #fdf6dd;
   --bg-elev: #fffdf0;
+  --bg-bar: #f6e7b8;
   --bg-hover: #f8ecc3;
   --bg-input: #fffbe9;
   --border: #eadf9f;
@@ -116,6 +123,7 @@
 :root[data-theme='lavender'] {
   --bg: #f2f0fb;
   --bg-elev: #fbfaff;
+  --bg-bar: #ded5f6;
   --bg-hover: #e6e1f8;
   --bg-input: #f8f7fd;
   --border: #d5cdf0;
@@ -132,6 +140,7 @@
 :root[data-theme='carbon'] {
   --bg: #0b0b0b;
   --bg-elev: #131313;
+  --bg-bar: #1a1a1a;
   --bg-hover: #202020;
   --bg-input: #0a0a0a;
   --border: #2e2e2e;
@@ -277,6 +286,7 @@
 :root[data-theme='rose'] {
   --bg: #1a0f14;
   --bg-elev: #24141c;
+  --bg-bar: #2a1c24;
   --bg-hover: #301b26;
   --bg-input: #14090e;
   --border: #43242f;
@@ -292,6 +302,7 @@
 :root[data-theme='forest'] {
   --bg: #0c1410;
   --bg-elev: #121d17;
+  --bg-bar: #15231b;
   --bg-hover: #1a2a21;
   --bg-input: #09100c;
   --border: #243a2d;
@@ -307,6 +318,7 @@
 :root[data-theme='ocean'] {
   --bg: #0a1620;
   --bg-elev: #0f1f2d;
+  --bg-bar: #132838;
   --bg-hover: #163044;
   --bg-input: #08121a;
   --border: #1f3a4f;
@@ -322,6 +334,7 @@
 :root[data-theme='violet'] {
   --bg: #120f1d;
   --bg-elev: #1a1629;
+  --bg-bar: #201a32;
   --bg-hover: #251f3a;
   --bg-input: #0d0a16;
   --border: #352c52;
@@ -337,6 +350,7 @@
 :root[data-theme='sunset'] {
   --bg: #1a0f0c;
   --bg-elev: #251712;
+  --bg-bar: #2c1b15;
   --bg-hover: #33211a;
   --bg-input: #140b08;
   --border: #4a2e23;
@@ -352,6 +366,7 @@
 :root[data-theme='neon'] {
   --bg: #07070d;
   --bg-elev: #0d0d18;
+  --bg-bar: #111120;
   --bg-hover: #151527;
   --bg-input: #05050a;
   --border: #26264a;
