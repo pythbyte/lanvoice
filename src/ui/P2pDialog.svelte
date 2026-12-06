@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { updateSettings } from '../core/controller';
   import { acceptAnswerCode, closeHostPairing, createHostOfferCode } from '../core/p2p';
+  import { settings } from '../core/settings';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
   import P2pDebug from './P2pDebug.svelte';
+  import P2pWarning from './P2pWarning.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -18,6 +21,11 @@
   let pairings = $state<Pairing[]>([]);
   let creating = $state(false);
   let showDebug = $state(false);
+  let showP2pWarning = $state(false);
+  // Limitations warning: once per dialog opening (or never, once opted
+  // out in settings) — before a fresh code is generated, so the code is
+  // handed out with a fresh ICE clock behind it.
+  let p2pWarnedThisOpening = false;
 
   function setStatus(pairId: string, status: string) {
     const p = pairings.find((x) => x.pairId === pairId);
@@ -25,6 +33,26 @@
   }
 
   async function createCode() {
+    if (creating) return;
+    if (!$settings.p2pWarningDismissed && !p2pWarnedThisOpening) {
+      showP2pWarning = true;
+      return;
+    }
+    await doCreateCode();
+  }
+
+  function confirmP2pWarning(remember: boolean) {
+    p2pWarnedThisOpening = true;
+    showP2pWarning = false;
+    if (remember) void updateSettings({ p2pWarningDismissed: true });
+    void doCreateCode();
+  }
+
+  function cancelP2pWarning() {
+    showP2pWarning = false;
+  }
+
+  async function doCreateCode() {
     creating = true;
     try {
       let pairId = '';
@@ -164,6 +192,10 @@
 
   {#if showDebug}
     <P2pDebug onclose={() => (showDebug = false)} />
+  {/if}
+
+  {#if showP2pWarning}
+    <P2pWarning onconfirm={confirmP2pWarning} oncancel={cancelP2pWarning} />
   {/if}
 </div>
 

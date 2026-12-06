@@ -8,6 +8,7 @@
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
   import P2pDebug from './P2pDebug.svelte';
+  import P2pWarning from './P2pWarning.svelte';
 
   let mode = $state<'join' | 'host' | 'code'>('join');
   let addr = $state($settings.lastAddr);
@@ -27,6 +28,11 @@
   // newest answer code).
   let answerDead = $state(false);
   let showDebug = $state(false);
+  let showP2pWarning = $state(false);
+  // P2P limitations warning is shown once per visit to this screen (or
+  // never, once opted out in settings) — before the answer code is
+  // created, because creating it starts the guest's ~15s ICE clock.
+  let p2pWarnedThisVisit = false;
 
   let discovered = $state<DiscoveredServer[]>([]);
   let scanning = $state(false);
@@ -88,6 +94,27 @@
   }
 
   async function makeAnswer() {
+    if (!offerInput.trim() || codeBusy) return;
+    if (!$settings.p2pWarningDismissed && !p2pWarnedThisVisit) {
+      showP2pWarning = true;
+      return;
+    }
+    await doMakeAnswer();
+  }
+
+  function confirmP2pWarning(remember: boolean) {
+    p2pWarnedThisVisit = true;
+    showP2pWarning = false;
+    if (remember) void updateSettings({ p2pWarningDismissed: true });
+    void doMakeAnswer();
+  }
+
+  function cancelP2pWarning() {
+    showP2pWarning = false;
+    codeStatus = 'Создание ответного кода отменено';
+  }
+
+  async function doMakeAnswer() {
     if (!offerInput.trim() || codeBusy) return;
     // Regenerating an answer for the same offer closes the previous guest
     // PC, which would strand the answer the host already applied — unless
@@ -297,6 +324,10 @@
 
   {#if showDebug}
     <P2pDebug onclose={() => (showDebug = false)} />
+  {/if}
+
+  {#if showP2pWarning}
+    <P2pWarning onconfirm={confirmP2pWarning} oncancel={cancelP2pWarning} />
   {/if}
 </div>
 

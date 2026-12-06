@@ -54,6 +54,9 @@ export interface Settings {
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
+  /** User opted out of the P2P limitations warning shown before creating
+   * an invitation / answer code. */
+  p2pWarningDismissed: boolean;
 }
 
 export interface ScreenQuality {
@@ -108,6 +111,7 @@ const defaults: Settings = {
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
+  p2pWarningDismissed: false,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -184,7 +188,8 @@ function load(): Settings {
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
-      turnPassword: str('turnPassword')
+      turnPassword: str('turnPassword'),
+      p2pWarningDismissed: raw.p2pWarningDismissed === true
     };
     return merged;
   } catch {
