@@ -323,9 +323,12 @@ function synthesizedPriority(typ: CandidateType): string {
 }
 
 /** Rebuild the SDP exactly in the shape Chromium generates: the m-line
- * proto `UDP/DTLS/SCTP` pairs with `a=sctp-port:` — the legacy
- * `DTLS/SCTP` proto expects `a=sctpmap:` instead, and Chromium rejects
- * the mixed form ("sctp-port attribute can't be used with sctpmap"). */
+ * format token is the literal `webrtc-datachannel` (not the port number).
+ * With a numeric port there, Chromium's parser synthesises a legacy
+ * sctpmap entry and then rejects `a=sctp-port:` as conflicting with it
+ * ("sctp-port attribute can't be used with sctpmap"); verified against
+ * a live Chromium build, whose native SDP also carries
+ * `a=max-message-size:262144`. */
 function buildSdpFromCode(
   kind: CodePayload['kind'],
   fields: { ufrag: string; pwd: string; fingerprint: Uint8Array; candidates: CodeCandidate[] }
@@ -338,7 +341,7 @@ function buildSdpFromCode(
     'o=- 0 0 IN IP4 127.0.0.1',
     's=-',
     't=0 0',
-    'm=application 9 UDP/DTLS/SCTP 5000',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
     'c=IN IP4 0.0.0.0',
     `a=ice-ufrag:${fields.ufrag}`,
     `a=ice-pwd:${fields.pwd}`,
@@ -346,6 +349,7 @@ function buildSdpFromCode(
     `a=setup:${kind === 'offer' ? 'actpass' : 'active'}`,
     'a=mid:0',
     'a=sctp-port:5000',
+    'a=max-message-size:262144',
     ...fields.candidates.map(
       (c, i) => `a=candidate:${i + 1} 1 udp ${synthesizedPriority(c.typ)} ${c.address} ${c.port} typ ${c.typ}`
     ),
