@@ -194,8 +194,8 @@ function minifySdp(sdp: string): string {
 
 // --- L2 binary code format -------------------------------------------------
 // `O.`/`A.` + base64url(binary payload) instead of the few-hundred-char
-// L1 text codes above; typically ~110-135 chars (4-char ufrag, 22-char
-// pwd, 2-3 candidates). Layout (all integers big-endian):
+// L1 text codes above; typically ~110-145 chars (credentials + 2-4
+// candidates). Layout (all integers big-endian):
 //   flags:u8 (bit0 = pair number present)
 //   pair:u16 (optional; small sequential invitation number, echoed back)
 //   ufrag:u8len + ascii, pwd:u8len + ascii
@@ -203,12 +203,12 @@ function minifySdp(sdp: string): string {
 //   candidateCount:u8, per candidate: kind:u8, address (4/16 bytes or
 //     u8len+ascii hostname), port:u16
 //   crc16:u16 over everything before it (CRC-16/CCITT-FALSE)
-// Up to three candidates go into the code — the best srflx, a LAN host
-// candidate and a global IPv6 one — mirroring the proven raw-UDP pairing
-// analog (external + LAN addresses): trickle is impossible after the manual
-// exchange, and a single srflx candidate leaves same-LAN peers (routers
-// without hairpinning), IPv6-only peers and multi-interface machines with
-// no reachable path. The rest of the SDP is a fixed template both sides
+// Up to four candidates go into the code — the best srflx, up to two LAN
+// host candidates and a global IPv6 one — mirroring the proven raw-UDP
+// pairing analog (external + LAN addresses): trickle is impossible after
+// the manual exchange, and a single srflx candidate leaves same-LAN peers
+// (routers without hairpinning), IPv6-only peers and multi-interface
+// machines with no reachable path. The rest of the SDP is a fixed template both sides
 // already know (one data channel, mid 0, sctp-port 5000 in WebView2), and
 // candidate priority/foundation are synthesised when the SDP is rebuilt on
 // decode. The fingerprint and the ICE credentials are incompressible
@@ -363,11 +363,27 @@ function parseCodeCandidates(sdp: string): ParsedCandidate[] {
   }));
 }
 
+/** LAN host candidate quality: a routable RFC1918 address first (the
+ * same-LAN path), then an mDNS name (resolvable on the same link), then a
+ * public-IP interface address, then link-local 169.254 (only useful to a
+ * peer on that very autoconfigured segment), loopback last. Gathering
+ * order must NOT decide this: link-local addresses often appear first. */
+function hostLanScore(c: ParsedCandidate): number {
+  if (c.family === 'name') return 1;
+  if (!c.ipBytes || c.ipBytes.length !== 4) return 4;
+  const a = c.ipBytes[0];
+  const b = c.ipBytes[1];
+  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return 0;
+  if (a === 127) return 4;
+  if (a === 169 && b === 254) return 3;
+  return 2;
+}
+
 /** The candidate set carried in a code (see the L2 format note above):
- * best IPv4 srflx (internet path), best LAN host candidate (same-LAN pairs
- * where the srflx address is unreachable without hairpinning), and the
- * best global IPv6 candidate (IPv6-only peers). A real IPv4 literal is
- * preferred over an mDNS name for the host slot. */
+ * best IPv4 srflx (internet path), up to two LAN host candidates (same-LAN
+ * pairs where the srflx address is unreachable without hairpinning; two
+ * slots cover machines on several subnets/interfaces), and the best global
+ * IPv6 candidate (IPv6-only peers). */
 function selectCodeCandidates(all: ParsedCandidate[]): ParsedCandidate[] {
   const selected: ParsedCandidate[] = [];
   const push = (c: ParsedCandidate | undefined) => {
@@ -376,8 +392,12 @@ function selectCodeCandidates(all: ParsedCandidate[]): ParsedCandidate[] {
     selected.push(c);
   };
   push(all.find((c) => c.typ === 'srflx' && c.family === 4));
-  const hostLans = all.filter((c) => c.typ === 'host' && (c.family === 4 || c.family === 'name'));
-  push(hostLans.find((c) => c.ipBytes) ?? hostLans[0]);
+  const hostLans = all
+    .filter((c) => c.typ === 'host' && (c.family === 4 || c.family === 'name'))
+    .map((c, index) => ({ c, index, score: hostLanScore(c) }))
+    .sort((x, y) => x.score - y.score || x.index - y.index);
+  push(hostLans[0]?.c);
+  push(hostLans[1]?.c);
   push(
     all.find(
       (c) =>
@@ -386,7 +406,7 @@ function selectCodeCandidates(all: ParsedCandidate[]): ParsedCandidate[] {
     )
   );
   if (selected.length === 0) push(all[0]);
-  return selected.slice(0, 3);
+  return selected.slice(0, 4);
 }
 
 interface SdpCodeFields {
@@ -687,21 +707,38 @@ function waitIceGathered(pc: RTCPeerConnection, timeoutMs = 10000): Promise<void
   }
   const started = Date.now();
   return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
+    let done = false;
+    let graceTimer: number | undefined;
+    const timer = window.setTimeout(() => finish('TIMEOUT'), timeoutMs);
+    const finish = (why: string) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      if (graceTimer !== undefined) window.clearTimeout(graceTimer);
       dbg(
         'ice',
-        `gathering TIMEOUT after ${Date.now() - started}ms state=${pc.iceGatheringState} cands=[${candidateSummary(pc.localDescription?.sdp)}]`
+        `gathering ${why} in ${Date.now() - started}ms state=${pc.iceGatheringState} cands=[${candidateSummary(pc.localDescription?.sdp)}]`
       );
       resolve();
-    }, timeoutMs);
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         const c = e.candidate;
         dbg('ice', `candidate ${c.type ?? '?'} ${c.address ?? '?'}:${c.port} ${c.protocol}`);
+        // With manual code exchange the peer's ICE clock starts ticking as
+        // soon as the remote description is applied (~15s to failure in
+        // Chromium), so every second spent waiting for gathering eats the
+        // window the other side has to relay the answer code back. Once an
+        // srflx candidate is in, remaining host candidates are normally
+        // already gathered; a short grace covers the rest. (Full gathering
+        // can otherwise drag on for tens of seconds when one configured
+        // STUN server is unreachable.)
+        if (c.type === 'srflx' && graceTimer === undefined) {
+          graceTimer = window.setTimeout(() => finish('srflx+grace'), 1200);
+          dbg('ice', 'srflx arrived; grace 1200ms for remaining candidates');
+        }
       } else {
-        window.clearTimeout(timer);
-        dbg('ice', `gathering complete in ${Date.now() - started}ms`);
-        resolve();
+        finish('complete');
       }
     };
   });

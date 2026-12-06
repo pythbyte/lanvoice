@@ -92,11 +92,13 @@
       const { answerCode: code, opened } = await acceptOfferCode(offerInput);
       answerCode = code;
       answerForCode = offerInput.trim();
-      codeStatus = 'Отправьте ответный код другу и дождитесь подключения…';
+      codeStatus =
+        'Отправьте ответный код другу и попросите сразу принять его: ICE даёт на это лишь ~15 секунд, потом соединение упадёт и придётся выпускать новый код…';
       void opened
         .then(() => connectP2p($settings.name, password))
         .catch(() => {
-          codeStatus = 'P2P-соединение закрыто, подключиться не удалось (NAT?)';
+          codeStatus =
+            'P2P-соединение не состоялось (ICE-таймаут): попросите хоста создать новый код приглашения и попробуйте ещё раз';
         });
     } catch (e) {
       codeStatus = `Ошибка: ${String(e)}`;
