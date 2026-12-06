@@ -20,12 +20,25 @@ const AUDIO_BITRATE = 64_000;
  * Google STUN is unreachable from mainland China, so a peer there can
  * only learn its public mapping via a reachable local STUN (Tencent /
  * Xiaomi). ICE tries every configured server; unreachable ones just
- * time out and are skipped. */
-export const STUN_SERVERS: RTCIceServer[] = [
+ * time out and are skipped.
+ *
+ * The TURN entries are a last-resort relay for NAT topologies where hole
+ * punching cannot work at all — carrier CGNAT behind a mobile hotspot
+ * (double NAT with endpoint-dependent mapping): the srflx candidate then
+ * exists only as a mapping toward the STUN server, and the peer's checks
+ * to it are dropped. Relay candidates have the lowest ICE priority, so
+ * direct paths are always tried first; media is still DTLS-encrypted
+ * end-to-end (the relay only forwards ciphertext). These are Metered's
+ * public demo TURN servers; if they are unreachable or rate-limited,
+ * gathering simply yields no relay candidates and direct paths are
+ * unaffected. A self-hosted coturn can be substituted here. */
+export const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.qq.com:3478' },
-  { urls: 'stun:stun.miwifi.com:3478' }
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelaym78', credential: 'openrelaym78' },
+  { urls: 'turns:openrelay.metered.ca:443', username: 'openrelaym78', credential: 'openrelaym78' }
 ];
 
 /** Per-track numbers from the last `getStats()` poll. Bitrates/loss are
@@ -108,7 +121,7 @@ class PeerLink {
     private events: RtcEvents
   ) {
     this.polite = manager.selfId > id;
-    this.pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
+    this.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
 
     // Transceivers are created by one side only. If both peers add their own
     // transceivers and offer at the same time, the answerer cannot associate

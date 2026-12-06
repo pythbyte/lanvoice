@@ -1,4 +1,4 @@
-import { STUN_SERVERS } from './rtc';
+import { ICE_SERVERS } from './rtc';
 
 // Manual-signaling P2P pairing for connections outside the LAN:
 // the host creates an offer code (SDP with gathered ICE/STUN candidates),
@@ -89,7 +89,7 @@ async function statsSnapshot(pc: RTCPeerConnection): Promise<string> {
       switch (s.type) {
         case 'candidate-pair':
           lines.push(
-            `pair state=${statStr(s.state)} nominated=${statStr(s.nominated)} local=[${addrOf(s.localCandidateId)}] remote=[${addrOf(s.remoteCandidateId)}] sent=${statStr(s.bytesSent)} recv=${statStr(s.bytesReceived)} checks=${statStr(s.requestsSent)}/${statStr(s.responsesReceived)} consent=${statStr(s.consentRequestsSent)}/${statStr(s.consentResponsesReceived)}`
+            `pair state=${statStr(s.state)} nominated=${statStr(s.nominated)} local=[${addrOf(s.localCandidateId)}] remote=[${addrOf(s.remoteCandidateId)}] sent=${statStr(s.bytesSent)} recv=${statStr(s.bytesReceived)} checks=${statStr(s.requestsSent)}/${statStr(s.responsesReceived)} reqRecv=${statStr(s.requestsReceived)} respSent=${statStr(s.responsesSent)} consent=${statStr(s.consentRequestsSent)}/${statStr(s.consentResponsesReceived)}`
           );
           break;
         case 'local-candidate':
@@ -153,7 +153,7 @@ async function pairStatsTick(
     );
     const shown = pairs.slice(0, 8).map(
       (s) =>
-        `${statStr(s.state)}${s.nominated ? ' NOM' : ''} [${endpoint(s.localCandidateId)} -> ${endpoint(s.remoteCandidateId)}] req=${statStr(s.requestsSent)}/${statStr(s.responsesReceived)} consent=${statStr(s.consentRequestsSent)}/${statStr(s.consentResponsesReceived)} bytes=${statStr(s.bytesSent)}/${statStr(s.bytesReceived)}`
+        `${statStr(s.state)}${s.nominated ? ' NOM' : ''} [${endpoint(s.localCandidateId)} -> ${endpoint(s.remoteCandidateId)}] req=${statStr(s.requestsSent)}/${statStr(s.responsesReceived)} reqRecv=${statStr(s.requestsReceived)} respSent=${statStr(s.responsesSent)} consent=${statStr(s.consentRequestsSent)}/${statStr(s.consentResponsesReceived)} bytes=${statStr(s.bytesSent)}/${statStr(s.bytesReceived)}`
     );
     dbg(
       'stats',
@@ -270,7 +270,7 @@ function minifySdp(sdp: string): string {
 
 // --- L2 binary code format -------------------------------------------------
 // `O.`/`A.` + base64url(binary payload) instead of the few-hundred-char
-// L1 text codes above; typically ~110-145 chars (credentials + 2-4
+// L1 text codes above; typically ~110-160 chars (credentials + 2-5
 // candidates). Layout (all integers big-endian):
 //   flags:u8 (bit0 = pair number present)
 //   pair:u16 (optional; small sequential invitation number, echoed back)
@@ -279,12 +279,14 @@ function minifySdp(sdp: string): string {
 //   candidateCount:u8, per candidate: kind:u8, address (4/16 bytes or
 //     u8len+ascii hostname), port:u16
 //   crc16:u16 over everything before it (CRC-16/CCITT-FALSE)
-// Up to four candidates go into the code — the best srflx, up to two LAN
-// host candidates and a global IPv6 one — mirroring the proven raw-UDP
-// pairing analog (external + LAN addresses): trickle is impossible after
-// the manual exchange, and a single srflx candidate leaves same-LAN peers
-// (routers without hairpinning), IPv6-only peers and multi-interface
-// machines with no reachable path. The rest of the SDP is a fixed template both sides
+// Up to five candidates go into the code — the best srflx, up to two LAN
+// host candidates, a global IPv6 one and a TURN relay — mirroring the
+// proven raw-UDP pairing analog (external + LAN addresses): trickle is
+// impossible after the manual exchange, and a single srflx candidate
+// leaves same-LAN peers (routers without hairpinning), IPv6-only peers,
+// multi-interface machines and CGNAT/symmetric-NAT peers (mobile hotspot
+// double NAT, where the srflx mapping exists only toward the STUN
+// server) with no reachable path. The rest of the SDP is a fixed template both sides
 // already know (one data channel, mid 0, sctp-port 5000 in WebView2), and
 // candidate priority/foundation are synthesised when the SDP is rebuilt on
 // decode. The fingerprint and the ICE credentials are incompressible
@@ -459,8 +461,9 @@ function hostLanScore(c: ParsedCandidate): number {
 /** The candidate set carried in a code (see the L2 format note above):
  * best IPv4 srflx (internet path), up to two LAN host candidates (same-LAN
  * pairs where the srflx address is unreachable without hairpinning; two
- * slots cover machines on several subnets/interfaces), and the best global
- * IPv6 candidate (IPv6-only peers). */
+ * slots cover machines on several subnets/interfaces), the best global
+ * IPv6 candidate (IPv6-only peers) and a TURN relay (CGNAT/symmetric-NAT
+ * peers where no direct path exists). */
 function selectCodeCandidates(all: ParsedCandidate[]): ParsedCandidate[] {
   const selected: ParsedCandidate[] = [];
   const push = (c: ParsedCandidate | undefined) => {
@@ -482,8 +485,11 @@ function selectCodeCandidates(all: ParsedCandidate[]): ParsedCandidate[] {
         (c.typ === 'srflx' || (c.typ === 'host' && c.ipBytes !== null && isGlobalIPv6(c.ipBytes)))
     )
   );
+  // Relay last: only reachable when direct paths fail (CGNAT/symmetric
+  // NAT), but then it is the only path that works at all.
+  push(all.find((c) => c.typ === 'relay' && c.family === 4) ?? all.find((c) => c.typ === 'relay'));
   if (selected.length === 0) push(all[0]);
-  return selected.slice(0, 4);
+  return selected.slice(0, 5);
 }
 
 interface SdpCodeFields {
@@ -798,6 +804,11 @@ function waitIceGathered(pc: RTCPeerConnection, timeoutMs = 10000): Promise<void
       );
       resolve();
     };
+    const armGrace = (ms: number, why: string) => {
+      if (graceTimer !== undefined) window.clearTimeout(graceTimer);
+      graceTimer = window.setTimeout(() => finish(why), ms);
+      dbg('ice', `${why} arrived; grace ${ms}ms for remaining candidates`);
+    };
     pc.onicecandidate = (e) => {
       if (e.candidate) {
         const c = e.candidate;
@@ -807,12 +818,15 @@ function waitIceGathered(pc: RTCPeerConnection, timeoutMs = 10000): Promise<void
         // Chromium), so every second spent waiting for gathering eats the
         // window the other side has to relay the answer code back. Once an
         // srflx candidate is in, remaining host candidates are normally
-        // already gathered; a short grace covers the rest. (Full gathering
-        // can otherwise drag on for tens of seconds when one configured
-        // STUN server is unreachable.)
+        // already gathered; a short grace covers the rest. A relay
+        // candidate (TURN allocation) usually lands a bit later, so it
+        // re-arms a shorter grace to make sure it is included in the code.
+        // (Full gathering can otherwise drag on for tens of seconds when
+        // one configured STUN/TURN server is unreachable.)
         if (c.type === 'srflx' && graceTimer === undefined) {
-          graceTimer = window.setTimeout(() => finish('srflx+grace'), 1200);
-          dbg('ice', 'srflx arrived; grace 1200ms for remaining candidates');
+          armGrace(2500, 'srflx+grace');
+        } else if (c.type === 'relay') {
+          armGrace(1200, 'relay+grace');
         }
       } else {
         finish('complete');
@@ -852,7 +866,7 @@ export async function acceptOfferCode(
   const payload = await decodeCode(code, 'offer');
   dbg('guest', `offer code decoded pair=${payload.pair ?? '-'} ${sdpFieldsSummary(payload.sdp.sdp)}`);
   closeGuest();
-  const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   guestPc = pc;
   let resolveOpen!: () => void;
   let rejectOpen!: (e: Error) => void;
@@ -968,7 +982,7 @@ export async function createHostOfferCode(
   onState?: (status: string) => void
 ): Promise<{ code: string; pairId: string }> {
   const pairId = allocatePairId();
-  const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   const pairing: HostPairing = { pc, ws: null };
   hostPairings.set(pairId, pairing);
   dbg('host', `creating invitation pair=${pairId}`);
