@@ -40,6 +40,10 @@ export interface Settings {
   soundVolume: number;
   /** Interface scale factor (CSS zoom), 0.75..1.25 in 5% steps. */
   uiScale: number;
+  /** First-run setup (profile + devices) completed. */
+  onboardingDone: boolean;
+  /** Post-first-join appearance sheet already shown/dismissed. */
+  themePromptSeen: boolean;
 }
 
 export interface ScreenQuality {
@@ -88,7 +92,9 @@ const defaults: Settings = {
   serverName: '',
   soundsEnabled: true,
   soundVolume: 0.6,
-  uiScale: 1
+  uiScale: 1,
+  onboardingDone: false,
+  themePromptSeen: false
 };
 
 const KEY = 'lanvoice.settings';
@@ -106,6 +112,9 @@ function load(): Settings {
     };
     const bool = (k: keyof Settings): boolean =>
       typeof raw[k] === 'boolean' ? (raw[k] as boolean) : (defaults[k] as boolean);
+    // Existing users (settings saved before onboarding existed) skip the
+    // first-run flow entirely; only a truly fresh profile sees it.
+    const migrated = Object.keys(raw).length > 0;
     const merged: Settings = {
       name: str('name'),
       avatar:
@@ -142,7 +151,10 @@ function load(): Settings {
       serverName: str('serverName').trim().slice(0, 48),
       soundsEnabled: bool('soundsEnabled'),
       soundVolume: num('soundVolume', 0, 1),
-      uiScale: Math.round(num('uiScale', 0.75, 1.25) * 20) / 20
+      uiScale: Math.round(num('uiScale', 0.75, 1.25) * 20) / 20,
+      onboardingDone: typeof raw.onboardingDone === 'boolean' ? raw.onboardingDone : migrated,
+      themePromptSeen:
+        typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated
     };
     return merged;
   } catch {

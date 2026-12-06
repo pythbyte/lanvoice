@@ -1,10 +1,12 @@
 <script lang="ts">
   import { leave } from '../core/controller';
+  import { settings } from '../core/settings';
   import { local, peers, session } from '../core/state';
   import Chat from './Chat.svelte';
   import ChannelTree from './ChannelTree.svelte';
   import ControlBar from './ControlBar.svelte';
   import Stage from './Stage.svelte';
+  import ThemeWelcome from './ThemeWelcome.svelte';
 
   let { onsettings }: { onsettings: () => void } = $props();
 
@@ -47,10 +49,15 @@
   </div>
 
   <ControlBar {onsettings} />
+
+  {#if $settings.onboardingDone && !$settings.themePromptSeen}
+    <ThemeWelcome />
+  {/if}
 </div>
 
 <style>
   .wrap {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;

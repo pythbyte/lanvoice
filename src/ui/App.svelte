@@ -7,34 +7,71 @@
   import { session } from '../core/state';
   import ConnectScreen from './ConnectScreen.svelte';
   import ContextMenu from './ContextMenu.svelte';
+  import FirstRunSetup from './FirstRunSetup.svelte';
   import Room from './Room.svelte';
   import Settings from './Settings.svelte';
   import TitleBar from './TitleBar.svelte';
 
   let showSettings = $state(false);
 
-  // The connect screen is just a small form, so the app starts in a compact
-  // window. Entering a room needs the full layout, and leaving the room
-  // returns to the compact connect window. This only runs on the
-  // offline <-> online transition, so manual resizes are left alone.
+  // Debug re-entry into the first-run wizard (Settings -> Profile ->
+  // "Отладка"). Deliberately NOT settings.onboardingDone = false: that flag
+  // is persisted, and online it would not even show (Room takes priority
+  // below) — after leaving the room the wizard would ambush the user.
+  // An ephemeral overlay instead: the room/connect screen underneath stays
+  // mounted, and «Выйти»/«Завершить настройку» just drops the overlay.
+  let debugFirstRun = $state(false);
+
+  // The connect screen is just a small form, so it gets a compact window.
+  // The room and the first-run wizard (two-column layout, camera preview)
+  // need the full-size window; leaving either returns to compact. This only
+  // runs on mode transitions, so manual resizes are left alone.
   //
   // Subscribed explicitly instead of an $effect over $session: our stores are
   // a tiny custom writable, and subscribe() is the reliable contract.
   // Window commands need matching ACL permissions in
   // src-tauri/capabilities/default.json (allow-set-size etc.).
-  let appliedOnline: boolean | null = null;
+  let appliedMode: 'compact' | 'full' | null = null;
   let appliedScale: number | null = null;
 
   const scaled = (w: number, h: number, scale: number) =>
     new LogicalSize(Math.round(w * scale), Math.round(h * scale));
 
-  async function applyWindowSize(inRoom: boolean): Promise<void> {
+  /** Full-size for the room and for the first-run wizard (the real one
+   * shown offline, or the debug overlay); compact only for the connect
+   * screen. Mirrors the {#if} priority in the template below. */
+  function windowMode(): 'compact' | 'full' {
+    const s = session.get();
+    if (s.status === 'online' || s.status === 'reconnecting') return 'full';
+    if (debugFirstRun || !settings.get().onboardingDone) return 'full';
+    return 'compact';
+  }
+
+  function syncWindowSize(): void {
+    const mode = windowMode();
+    if (appliedMode === mode) return;
+    appliedMode = mode;
+    void applyWindowSize(mode);
+  }
+
+  function openDebugFirstRun(): void {
+    showSettings = false;
+    debugFirstRun = true;
+    syncWindowSize();
+  }
+
+  function closeDebugFirstRun(): void {
+    debugFirstRun = false;
+    syncWindowSize();
+  }
+
+  async function applyWindowSize(mode: 'compact' | 'full'): Promise<void> {
     if (!isTauri()) return;
     const appWindow = getCurrentWindow();
     const scale = settings.get().uiScale;
     try {
       if (await appWindow.isMaximized()) await appWindow.unmaximize();
-      if (inRoom) {
+      if (mode === 'full') {
         await appWindow.setSize(scaled(1180, 740, scale));
         await appWindow.setMinSize(scaled(860, 560, scale));
       } else {
@@ -54,10 +91,9 @@
     if (!isTauri()) return;
     const appWindow = getCurrentWindow();
     const scale = settings.get().uiScale;
-    const inRoom =
-      session.get().status === 'online' || session.get().status === 'reconnecting';
-    const minW = Math.round((inRoom ? 860 : 420) * scale);
-    const minH = Math.round((inRoom ? 560 : 480) * scale);
+    const full = windowMode() === 'full';
+    const minW = Math.round((full ? 860 : 420) * scale);
+    const minH = Math.round((full ? 560 : 480) * scale);
     try {
       await appWindow.setMinSize(new LogicalSize(minW, minH));
       const factor = await appWindow.scaleFactor();
@@ -73,19 +109,20 @@
   }
 
   onMount(() => {
-    const unsubSession = session.subscribe((s) => {
+    const unsubSession = session.subscribe(() => {
       // 'reconnecting' stays in the room layout: the session is being
-      // restored, not left.
-      const inRoom = s.status === 'online' || s.status === 'reconnecting';
-      if (appliedOnline === inRoom) return;
-      appliedOnline = inRoom;
-      void applyWindowSize(inRoom);
+      // restored, not left (windowMode treats it as full-size).
+      syncWindowSize();
     });
     const unsubSettings = settings.subscribe((s) => {
-      if (appliedScale === s.uiScale) return;
-      const first = appliedScale === null;
-      appliedScale = s.uiScale;
-      if (!first) void ensureWindowFitsScale();
+      if (appliedScale !== s.uiScale) {
+        const first = appliedScale === null;
+        appliedScale = s.uiScale;
+        if (!first) void ensureWindowFitsScale();
+      }
+      // onboardingDone flips when the wizard finishes, which also switches
+      // the window mode (full wizard -> compact connect screen).
+      syncWindowSize();
     });
     return () => {
       unsubSession();
@@ -99,6 +136,8 @@
   <div class="content">
     {#if $session.status === 'online' || $session.status === 'reconnecting'}
       <Room onsettings={() => (showSettings = true)} />
+    {:else if !$settings.onboardingDone}
+      <FirstRunSetup />
     {:else}
       <ConnectScreen onsettings={() => (showSettings = true)} />
     {/if}
@@ -108,7 +147,16 @@
 <ContextMenu />
 
 {#if showSettings}
-  <Settings onclose={() => (showSettings = false)} />
+  <Settings
+    onclose={() => (showSettings = false)}
+    ondebugfirstrun={openDebugFirstRun}
+  />
+{/if}
+
+{#if debugFirstRun}
+  <div class="debug-first-run">
+    <FirstRunSetup onexit={closeDebugFirstRun} onfinish={closeDebugFirstRun} />
+  </div>
 {/if}
 
 <style>
@@ -120,5 +168,12 @@
   .content {
     flex: 1;
     min-height: 0;
+  }
+  .debug-first-run {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: var(--bg);
+    overflow-y: auto;
   }
 </style>

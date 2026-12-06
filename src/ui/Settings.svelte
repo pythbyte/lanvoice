@@ -25,7 +25,8 @@
   type Tab = 'profile' | 'audio' | 'keys' | 'stream' | 'look';
   type KeyField = 'pttKey' | 'muteKey' | 'deafenKey';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, ondebugfirstrun }: { onclose: () => void; ondebugfirstrun?: () => void } =
+    $props();
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'profile', label: 'Профиль' },
@@ -224,6 +225,22 @@
           <span class="dim">О себе</span>
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
+
+        {#if ondebugfirstrun}
+          <div class="box">
+            <b>Отладка</b>
+            <div class="dim small-text">
+              Открыть мастер первичной настройки поверх текущего экрана, не сбрасывая
+              сохранённый флаг пройденного онбординга. Правки имени, аватара и устройств
+              применяются так же, как в обычном мастере.
+            </div>
+            <div>
+              <button class="btn small" onclick={ondebugfirstrun}>
+                Запустить первичную настройку
+              </button>
+            </div>
+          </div>
+        {/if}
 
       {:else if tab === 'audio'}
         <label>

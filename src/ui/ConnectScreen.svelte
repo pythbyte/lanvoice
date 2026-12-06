@@ -10,7 +10,6 @@
   let { onsettings }: { onsettings: () => void } = $props();
 
   let mode = $state<'join' | 'host' | 'code'>('join');
-  let name = $state($settings.name);
   let addr = $state($settings.lastAddr);
   let port = $state($settings.hostPort);
   let password = $state('');
@@ -38,7 +37,6 @@
 
   const canGo = $derived(
     !busy &&
-      name.trim().length > 0 &&
       (mode === 'host' ||
         ((selectedAddr !== '' || showManual) &&
           targetAddr.trim().length > 0 &&
@@ -80,7 +78,6 @@
 
   async function makeAnswer() {
     if (!offerInput.trim() || codeBusy) return;
-    await updateSettings({ name: name.trim() });
     codeBusy = true;
     codeStatus = 'Создание ответного кода… (сбор ICE-кандидатов через STUN)';
     try {
@@ -88,7 +85,7 @@
       answerCode = code;
       codeStatus = 'Отправьте ответный код другу и дождитесь подключения…';
       void opened
-        .then(() => connectP2p(name, password))
+        .then(() => connectP2p($settings.name, password))
         .catch(() => {
           codeStatus = 'P2P-соединение закрыто, подключиться не удалось (NAT?)';
         });
@@ -104,14 +101,13 @@
     const target = mode === 'host' ? addr.trim() : targetAddr.trim();
     addr = target;
     await updateSettings({
-      name: name.trim(),
       lastAddr: target,
       hostPort: port,
       serverName: mode === 'host' ? serverName.trim() : $settings.serverName
     });
     await connect({
       addr: target,
-      name,
+      name: $settings.name,
       password,
       host: mode === 'host',
       port,
@@ -132,11 +128,6 @@
       <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать</button>
       <button class:active={mode === 'code'} onclick={() => (mode = 'code')}>По коду</button>
     </div>
-
-    <label>
-      <span class="dim">Ваше имя</span>
-      <input class="input" bind:value={name} maxlength="32" />
-    </label>
 
     {#if mode === 'join'}
       <div class="section-head">
