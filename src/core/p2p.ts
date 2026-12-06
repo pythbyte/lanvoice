@@ -10,6 +10,9 @@ import { STUN_SERVERS } from './rtc';
 interface CodePayload {
   kind: 'offer' | 'answer';
   sdp: RTCSessionDescriptionInit;
+  /** Host pairing id echoed by the answer, so one host can pair with
+   * several friends at once and route each answer to its offer. */
+  pair?: string;
 }
 
 /** Strip a datachannel-only SDP to the lines signaling actually needs
@@ -81,11 +84,11 @@ async function decompressBytes(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** Compact code format: `L1.` + base64url(gzip("<kind>\n<minified SDP>")),
+/** Compact code format: `L1.` + base64url(gzip("<kind>\n<pair|->\n<minified SDP>")),
  * typically a few hundred characters instead of several KB. */
 async function encodeCode(payload: CodePayload): Promise<string> {
   const sdp = typeof payload.sdp.sdp === 'string' ? minifySdp(payload.sdp.sdp) : '';
-  const text = `${payload.kind}\n${sdp}`;
+  const text = `${payload.kind}\n${payload.pair ?? '-'}\n${sdp}`;
   const compressed = await compressBytes(new TextEncoder().encode(text));
   return 'L1.' + bytesToB64Url(compressed);
 }
@@ -104,10 +107,16 @@ async function decodeCode(code: string, expected: CodePayload['kind']): Promise<
     if (trimmed.startsWith('L1.')) {
       const plain = await decompressBytes(b64UrlToBytes(trimmed.slice(3)));
       const text = new TextDecoder().decode(plain);
-      const nl = text.indexOf('\n');
-      const kind = text.slice(0, nl) as CodePayload['kind'];
-      if (nl < 0 || kind !== expected) throw wrongKindError(expected);
-      return { kind, sdp: { type: kind, sdp: text.slice(nl + 1) } };
+      const first = text.indexOf('\n');
+      const second = first >= 0 ? text.indexOf('\n', first + 1) : -1;
+      const kind = text.slice(0, first) as CodePayload['kind'];
+      if (first < 0 || second < 0 || kind !== expected) throw wrongKindError(expected);
+      const pairRaw = text.slice(first + 1, second);
+      return {
+        kind,
+        pair: pairRaw === '-' ? undefined : pairRaw,
+        sdp: { type: kind, sdp: text.slice(second + 1) }
+      };
     }
     // Legacy format: base64url(JSON payload) from the first version.
     const parsed = JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed))) as Partial<CodePayload>;
@@ -192,58 +201,80 @@ export async function acceptOfferCode(
   await waitIceGathered(pc);
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать ответный код');
-  return { answerCode: await encodeCode({ kind: 'answer', sdp: local.toJSON() }), opened };
+  return {
+    answerCode: await encodeCode({ kind: 'answer', sdp: local.toJSON(), pair: payload.pair }),
+    opened
+  };
 }
 
 // --- Host side: bridge the DataChannel to the embedded room server ---
 
-let hostPc: RTCPeerConnection | null = null;
-let hostWs: WebSocket | null = null;
-
-function closeHostPairing(): void {
-  try {
-    hostWs?.close();
-  } catch {
-    // already closed
-  }
-  try {
-    hostPc?.close();
-  } catch {
-    // already closed
-  }
-  hostWs = null;
-  hostPc = null;
+interface HostPairing {
+  pc: RTCPeerConnection;
+  ws: WebSocket | null;
 }
 
+const hostPairings = new Map<string, HostPairing>();
+
+export function closeHostPairing(pairId?: string): void {
+  const closeOne = (p: HostPairing) => {
+    try {
+      p.ws?.close();
+    } catch {
+      // already closed
+    }
+    try {
+      p.pc.close();
+    } catch {
+      // already closed
+    }
+  };
+  if (pairId) {
+    const pairing = hostPairings.get(pairId);
+    if (pairing) {
+      closeOne(pairing);
+      hostPairings.delete(pairId);
+    }
+    return;
+  }
+  for (const pairing of hostPairings.values()) closeOne(pairing);
+  hostPairings.clear();
+}
+
+/** Create one more invitation. Each call is an independent pairing: the
+ * host can hand out codes to several friends and bridge them all into
+ * the same embedded room simultaneously. */
 export async function createHostOfferCode(
   localWsUrl: string,
   onState?: (status: string) => void
-): Promise<string> {
-  closeHostPairing();
+): Promise<{ code: string; pairId: string }> {
+  const pairId = crypto.randomUUID().replaceAll('-', '');
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
-  hostPc = pc;
+  const pairing: HostPairing = { pc, ws: null };
+  hostPairings.set(pairId, pairing);
   const dc = pc.createDataChannel('lanvoice-signaling', { ordered: true });
   dc.onopen = () => {
     onState?.('Друг подключился, канал открыт');
     const ws = new WebSocket(localWsUrl);
-    hostWs = ws;
+    pairing.ws = ws;
     ws.onmessage = (e) => {
       if (dc.readyState === 'open' && typeof e.data === 'string') dc.send(e.data);
     };
     ws.onerror = () => onState?.('Ошибка соединения с локальным сервером комнаты');
   };
   dc.onmessage = (e) => {
-    if (hostWs?.readyState === WebSocket.OPEN && typeof e.data === 'string') {
-      hostWs.send(e.data);
+    if (pairing.ws?.readyState === WebSocket.OPEN && typeof e.data === 'string') {
+      pairing.ws.send(e.data);
     }
   };
   dc.onclose = () => {
     try {
-      hostWs?.close();
+      pairing.ws?.close();
     } catch {
       // already closed
     }
-    hostWs = null;
+    pairing.ws = null;
+    onState?.('Отключён');
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'failed') onState?.('ICE-подключение не удалось');
@@ -255,11 +286,22 @@ export async function createHostOfferCode(
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать код приглашения');
   onState?.('Код готов — отправьте его другу');
-  return encodeCode({ kind: 'offer', sdp: local.toJSON() });
+  return { code: await encodeCode({ kind: 'offer', sdp: local.toJSON(), pair: pairId }), pairId };
 }
 
 export async function acceptAnswerCode(code: string): Promise<void> {
-  if (!hostPc) throw new Error('Сначала создайте код приглашения');
+  if (hostPairings.size === 0) throw new Error('Сначала создайте код приглашения');
   const payload = await decodeCode(code, 'answer');
-  await hostPc.setRemoteDescription(payload.sdp);
+  let pairing: HostPairing | undefined;
+  if (payload.pair) {
+    pairing = hostPairings.get(payload.pair);
+    if (!pairing) {
+      throw new Error('Ответный код не соответствует ни одному активному приглашению');
+    }
+  } else if (hostPairings.size === 1) {
+    pairing = hostPairings.values().next().value as HostPairing;
+  } else {
+    throw new Error('Неопределённость: код без метки приглашения, а приглашений несколько');
+  }
+  await pairing.pc.setRemoteDescription(payload.sdp);
 }

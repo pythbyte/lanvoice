@@ -1,46 +1,78 @@
 <script lang="ts">
-  import { acceptAnswerCode, createHostOfferCode } from '../core/p2p';
+  import { acceptAnswerCode, closeHostPairing, createHostOfferCode } from '../core/p2p';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
-  let offerCode = $state('');
-  let answerInput = $state('');
-  let status = $state('Создайте код приглашения и отправьте его другу.');
-  let busy = $state(false);
+  interface Pairing {
+    pairId: string;
+    offerCode: string;
+    answerInput: string;
+    status: string;
+    busy: boolean;
+  }
+
+  let pairings = $state<Pairing[]>([]);
+  let creating = $state(false);
+
+  function setStatus(pairId: string, status: string) {
+    const p = pairings.find((x) => x.pairId === pairId);
+    if (p) p.status = status;
+  }
 
   async function createCode() {
-    busy = true;
-    status = 'Создание кода… (сбор ICE-кандидатов через STUN)';
+    creating = true;
     try {
-      offerCode = await createHostOfferCode(`ws://${$session.addr}/ws`, (s) => (status = s));
+      let pairId = '';
+      const { code, pairId: id } = await createHostOfferCode(`ws://${$session.addr}/ws`, (s) => {
+        if (pairId) setStatus(pairId, s);
+      });
+      pairId = id;
+      pairings = [
+        ...pairings,
+        { pairId, offerCode: code, answerInput: '', status: 'Код готов — отправьте его другу', busy: false }
+      ];
     } catch (e) {
-      status = `Ошибка: ${String(e)}`;
+      pairings = [
+        ...pairings,
+        {
+          pairId: `failed-${Date.now()}`,
+          offerCode: '',
+          answerInput: '',
+          status: `Ошибка создания кода: ${String(e)}`,
+          busy: false
+        }
+      ];
     } finally {
-      busy = false;
+      creating = false;
     }
   }
 
-  async function connectFriend() {
-    busy = true;
-    status = 'Применение ответного кода…';
+  async function connectFriend(p: Pairing) {
+    p.busy = true;
+    p.status = 'Применение ответного кода…';
     try {
-      await acceptAnswerCode(answerInput);
-      status = 'Ответ принят, ожидаем подключения друга…';
+      await acceptAnswerCode(p.answerInput);
+      p.status = 'Ответ принят, ожидаем подключения друга…';
     } catch (e) {
-      status = `Ошибка: ${String(e)}`;
+      p.status = `Ошибка: ${String(e)}`;
     } finally {
-      busy = false;
+      p.busy = false;
     }
   }
 
-  async function copy(text: string) {
+  function removePairing(p: Pairing) {
+    closeHostPairing(p.pairId);
+    pairings = pairings.filter((x) => x.pairId !== p.pairId);
+  }
+
+  async function copy(text: string, p: Pairing) {
     try {
       await navigator.clipboard.writeText(text);
-      status = 'Код скопирован в буфер обмена';
+      p.status = 'Код скопирован в буфер обмена';
     } catch {
-      status = 'Не удалось скопировать — выделите и скопируйте вручную';
+      p.status = 'Не удалось скопировать — выделите и скопируйте вручную';
     }
   }
 </script>
@@ -56,53 +88,62 @@
     tabindex="-1"
   >
     <div class="head">
-      <h2>Друг вне локальной сети (P2P)</h2>
+      <h2>Друзья вне локальной сети (P2P)</h2>
       <button class="icon-btn small" title="Закрыть" onclick={onclose}>
         <Icon name="close" size={16} />
       </button>
     </div>
 
     <p class="dim small-text">
-      Создайте код и отправьте его другу любым способом. Друг вставит код в
-      LanVoice (вкладка «По коду»), пришлёт ответный — вставьте его сюда.
-      Соединение между вами установится напрямую (STUN + UDP hole punching),
-      локальный сервер комнаты туннелируется в DataChannel.
+      Для каждого друга — отдельный код приглашения: друг вставит его в
+      LanVoice (вкладка «По коду») и вернёт ответный. Соединения
+      устанавливаются напрямую (STUN + UDP hole punching), локальный
+      сервер комнаты туннелируется в DataChannel — все друзья могут быть
+      в комнате одновременно.
     </p>
 
-    <button class="btn primary" disabled={busy} onclick={() => void createCode()}>
-      Создать код приглашения
+    <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
+      {creating ? 'Создание кода…' : 'Создать код приглашения'}
     </button>
 
-    {#if offerCode}
-      <label>
-        <span class="dim">Код приглашения (другу)</span>
-        <textarea class="input code-box" readonly rows="4" value={offerCode}></textarea>
-      </label>
-      <div>
-        <button class="btn small" onclick={() => void copy(offerCode)}>Копировать код</button>
+    {#each pairings as p, i (p.pairId)}
+      <div class="pairing">
+        <div class="pairing-head">
+          <b>Друг {i + 1}</b>
+          <span class="dim small-text status">{p.status}</span>
+          <button class="icon-btn small" title="Убрать приглашение" onclick={() => removePairing(p)}>
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+        {#if p.offerCode}
+          <label>
+            <span class="dim">Код приглашения (другу)</span>
+            <textarea class="input code-box" readonly rows="4" value={p.offerCode}></textarea>
+          </label>
+          <div class="btn-row">
+            <button class="btn small" onclick={() => void copy(p.offerCode, p)}>Копировать код</button>
+          </div>
+        {/if}
+        <label>
+          <span class="dim">Ответный код от друга</span>
+          <textarea
+            class="input code-box"
+            bind:value={p.answerInput}
+            rows="4"
+            placeholder="Вставьте ответный код сюда"
+          ></textarea>
+        </label>
+        <div class="btn-row">
+          <button
+            class="btn small primary"
+            disabled={p.busy || !p.answerInput.trim()}
+            onclick={() => void connectFriend(p)}
+          >
+            Подключить друга
+          </button>
+        </div>
       </div>
-    {/if}
-
-    <label>
-      <span class="dim">Ответный код от друга</span>
-      <textarea
-        class="input code-box"
-        bind:value={answerInput}
-        rows="4"
-        placeholder="Вставьте ответный код сюда"
-      ></textarea>
-    </label>
-    <div>
-      <button
-        class="btn small primary"
-        disabled={busy || !answerInput.trim()}
-        onclick={() => void connectFriend()}
-      >
-        Подключить друга
-      </button>
-    </div>
-
-    <div class="dim small-text status">{status}</div>
+    {/each}
   </div>
 </div>
 
@@ -152,14 +193,39 @@
   .modal > .btn {
     align-self: flex-start;
   }
+  .btn-row {
+    display: flex;
+    gap: 8px;
+  }
+  .pairing {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+  }
+  .pairing-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .pairing-head .icon-btn {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    margin-left: auto;
+  }
+  .status {
+    flex: 1;
+    min-width: 0;
+  }
   .code-box {
     font-family: ui-monospace, Consolas, monospace;
     font-size: 11px;
     color: var(--text);
     word-break: break-all;
     resize: vertical;
-  }
-  .status {
-    min-height: 1.2em;
   }
 </style>
