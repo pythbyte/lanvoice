@@ -129,7 +129,7 @@
 
     <div class="tabs">
       <button class:active={mode === 'join'} onclick={() => (mode = 'join')}>Подключиться</button>
-      <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать комнату</button>
+      <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать</button>
       <button class:active={mode === 'code'} onclick={() => (mode = 'code')}>По коду</button>
     </div>
 
@@ -319,6 +319,7 @@
   .code-box {
     font-family: ui-monospace, Consolas, monospace;
     font-size: 11px;
+    color: var(--text);
     word-break: break-all;
     resize: vertical;
   }
@@ -336,6 +337,13 @@
     background: transparent;
     border-radius: 8px;
     cursor: pointer;
+    font-size: 12px;
+    line-height: 1.15;
+    min-height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
   }
   .tabs button.active {
     background: var(--accent);

@@ -12,8 +12,46 @@ interface CodePayload {
   sdp: RTCSessionDescriptionInit;
 }
 
-function encodeCode(payload: CodePayload): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+/** Strip a datachannel-only SDP to the lines signaling actually needs
+ * and keep only the best UDP candidates (srflx first, then host, max 8):
+ * the full SDP with every gathered candidate is several KB of codes. */
+function minifySdp(sdp: string): string {
+  const lines = sdp.split(/\r?\n/).filter(Boolean);
+  const keep = [
+    'v=',
+    'o=',
+    's=',
+    't=',
+    'm=application',
+    'c=IN',
+    'a=ice-ufrag:',
+    'a=ice-pwd:',
+    'a=fingerprint:',
+    'a=setup:',
+    'a=sctp-port:',
+    'a=mid:',
+    'a=end-of-candidates'
+  ];
+  const rank = (line: string) => {
+    const parts = line.split(/\s+/);
+    const typ = parts[parts.indexOf('typ') + 1] ?? '';
+    const typeRank = typ === 'srflx' ? 0 : typ === 'host' ? 1 : typ === 'relay' ? 2 : 3;
+    const family = (parts[4] ?? '').includes(':') ? 1 : 0;
+    return typeRank * 2 + family;
+  };
+  const candidates = lines
+    .filter((l) => l.startsWith('a=candidate:') && /\sudp\s/i.test(l))
+    .map((line, i) => ({ line, i, r: rank(line) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .slice(0, 8)
+    .map((c) => c.line);
+  const base = lines.filter((l) => keep.some((p) => l.startsWith(p)));
+  const eoc = base.findIndex((l) => l.startsWith('a=end-of-candidates'));
+  const out = eoc >= 0 ? [...base.slice(0, eoc), ...candidates, ...base.slice(eoc)] : [...base, ...candidates];
+  return out.join('\r\n') + '\r\n';
+}
+
+function bytesToB64Url(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
     bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -21,26 +59,66 @@ function encodeCode(payload: CodePayload): string {
   return btoa(bin).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-function decodeCode(code: string, expected: CodePayload['kind']): CodePayload {
+function b64UrlToBytes(code: string): Uint8Array {
   const normalized = code.trim().replaceAll('-', '+').replaceAll('_', '/');
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-  let parsed: unknown;
+  const bin = atob(padded);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+async function compressBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  const Ctor = (globalThis as { CompressionStream?: typeof CompressionStream }).CompressionStream;
+  if (!Ctor) return bytes;
+  const stream = new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new Ctor('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function decompressBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+  const Ctor = (globalThis as { DecompressionStream?: typeof DecompressionStream }).DecompressionStream;
+  if (!Ctor) return bytes;
+  const stream = new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new Ctor('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Compact code format: `L1.` + base64url(gzip("<kind>\n<minified SDP>")),
+ * typically a few hundred characters instead of several KB. */
+async function encodeCode(payload: CodePayload): Promise<string> {
+  const sdp = typeof payload.sdp.sdp === 'string' ? minifySdp(payload.sdp.sdp) : '';
+  const text = `${payload.kind}\n${sdp}`;
+  const compressed = await compressBytes(new TextEncoder().encode(text));
+  return 'L1.' + bytesToB64Url(compressed);
+}
+
+function wrongKindError(expected: CodePayload['kind']): Error {
+  return new Error(
+    expected === 'offer'
+      ? 'Не похоже на код приглашения (нужен код от хоста)'
+      : 'Не похоже на ответный код (нужен код от друга)'
+  );
+}
+
+async function decodeCode(code: string, expected: CodePayload['kind']): Promise<CodePayload> {
+  const trimmed = code.trim();
   try {
-    const bin = atob(padded);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    parsed = JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
+    if (trimmed.startsWith('L1.')) {
+      const plain = await decompressBytes(b64UrlToBytes(trimmed.slice(3)));
+      const text = new TextDecoder().decode(plain);
+      const nl = text.indexOf('\n');
+      const kind = text.slice(0, nl) as CodePayload['kind'];
+      if (nl < 0 || kind !== expected) throw wrongKindError(expected);
+      return { kind, sdp: { type: kind, sdp: text.slice(nl + 1) } };
+    }
+    // Legacy format: base64url(JSON payload) from the first version.
+    const parsed = JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed))) as Partial<CodePayload>;
+    if (!parsed || parsed.kind !== expected || !parsed.sdp || typeof parsed.sdp !== 'object') {
+      throw wrongKindError(expected);
+    }
+    return parsed as CodePayload;
+  } catch (e) {
+    if (e instanceof Error && e.message.includes('Не похоже')) throw e;
     throw new Error('Некорректный код подключения');
   }
-  const p = parsed as Partial<CodePayload>;
-  if (!p || p.kind !== expected || !p.sdp || typeof p.sdp !== 'object') {
-    throw new Error(
-      expected === 'offer'
-        ? 'Не похоже на код приглашения (нужен код от хоста)'
-        : 'Не похоже на ответный код (нужен код от друга)'
-    );
-  }
-  return p as CodePayload;
 }
 
 /** Wait until ICE gathering finishes (or a timeout), so the code carries
@@ -86,7 +164,7 @@ function closeGuest(): void {
 export async function acceptOfferCode(
   code: string
 ): Promise<{ answerCode: string; opened: Promise<void> }> {
-  const payload = decodeCode(code, 'offer');
+  const payload = await decodeCode(code, 'offer');
   closeGuest();
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
   guestPc = pc;
@@ -114,7 +192,7 @@ export async function acceptOfferCode(
   await waitIceGathered(pc);
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать ответный код');
-  return { answerCode: encodeCode({ kind: 'answer', sdp: local.toJSON() }), opened };
+  return { answerCode: await encodeCode({ kind: 'answer', sdp: local.toJSON() }), opened };
 }
 
 // --- Host side: bridge the DataChannel to the embedded room server ---
@@ -182,6 +260,6 @@ export async function createHostOfferCode(
 
 export async function acceptAnswerCode(code: string): Promise<void> {
   if (!hostPc) throw new Error('Сначала создайте код приглашения');
-  const payload = decodeCode(code, 'answer');
+  const payload = await decodeCode(code, 'answer');
   await hostPc.setRemoteDescription(payload.sdp);
 }

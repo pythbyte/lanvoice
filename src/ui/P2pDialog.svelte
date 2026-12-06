@@ -149,9 +149,13 @@
     flex-direction: column;
     gap: 5px;
   }
+  .modal > .btn {
+    align-self: flex-start;
+  }
   .code-box {
     font-family: ui-monospace, Consolas, monospace;
     font-size: 11px;
+    color: var(--text);
     word-break: break-all;
     resize: vertical;
   }
