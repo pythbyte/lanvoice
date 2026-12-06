@@ -3,7 +3,6 @@
   import {
     cancelDownload,
     download,
-    openLocalFile,
     pauseDownload,
     rejectOffer,
     revealFile,
@@ -29,8 +28,117 @@
     return convertFileSrc(transfer.path);
   });
   let previewBroken = $state(false);
+
+  // Images render as photo messages, not file cards.
+  const isImage = $derived(/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(transfer.name));
+  let lightboxOpen = $state(false);
+  const statusText = $derived(
+    transfer.status === 'cancelled'
+      ? 'Отменено'
+      : transfer.status === 'declined'
+        ? transfer.direction === 'in'
+          ? 'Отклонено'
+          : 'Получатель отклонил'
+        : transfer.status === 'revoked'
+          ? 'Доступ отозван'
+          : ''
+  );
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (lightboxOpen && e.key === 'Escape') lightboxOpen = false;
+  }}
+/>
+
+{#if isImage}
+  <div class="image-msg">
+    {#if previewSrc && !previewBroken}
+      <button
+        class="preview-btn"
+        title="На весь экран"
+        onclick={() => (lightboxOpen = true)}
+      >
+        <img
+          class="preview"
+          src={previewSrc}
+          alt={transfer.name}
+          loading="lazy"
+          onerror={() => (previewBroken = true)}
+        />
+      </button>
+    {:else}
+      <div class="image-placeholder">
+        <Icon name="image" size={28} />
+        {#if transfer.status === 'preparing'}
+          <progress max="1"></progress>
+          <span>Подготовка изображения…</span>
+        {:else if transfer.status === 'queued'}
+          <span>В очереди…</span>
+          <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+        {:else if transfer.status === 'downloading'}
+          <progress max={transfer.size || 1} value={transfer.received}></progress>
+          <span>Загрузка · {percent}%</span>
+          <span class="placeholder-actions">
+            <button class="btn small" onclick={() => void pauseDownload(transfer.id)}>
+              <Icon name="pause" size={13} />Пауза
+            </button>
+            <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+          </span>
+        {:else if transfer.status === 'paused'}
+          <span>Пауза · {percent}%</span>
+          <span class="placeholder-actions">
+            <button class="btn small primary" onclick={() => download(transfer.id)}>
+              <Icon name="play" size={13} />Продолжить
+            </button>
+            <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+          </span>
+        {:else if transfer.status === 'error'}
+          <span class="error">{transfer.error}</span>
+          {#if transfer.direction === 'in'}
+            <span class="placeholder-actions">
+              <button class="btn small" onclick={() => download(transfer.id)}>
+                <Icon name="download" size={13} />{transfer.received > 0 ? 'Продолжить' : 'Скачать'}
+              </button>
+              <button class="btn small" onclick={() => rejectOffer(transfer.id)}>Отклонить</button>
+            </span>
+          {/if}
+        {:else if transfer.status === 'offered' && transfer.direction === 'in'}
+          <button class="btn small primary" onclick={() => download(transfer.id)}>
+            <Icon name="download" size={13} />Показать изображение
+          </button>
+        {:else}
+          <span>{statusText}</span>
+        {/if}
+      </div>
+    {/if}
+    <div class="image-meta dim">
+      {#if transfer.direction === 'out'}{transfer.to ? `Вы → ${transfer.toName}` : 'Вы'}{:else}{transfer.fromName}{transfer.to ? ' · лично вам' : ''}{/if}
+      · {formatTime(transfer.ts)}{#if statusText} · {statusText}{/if}
+    </div>
+
+    {#if lightboxOpen && previewSrc && !previewBroken}
+      <div
+        class="lightbox"
+        role="dialog"
+        aria-modal="true"
+        aria-label={transfer.name}
+        tabindex="-1"
+        title="Закрыть"
+        onclick={() => (lightboxOpen = false)}
+        onkeydown={(e) => {
+          if (e.key === 'Escape') lightboxOpen = false;
+        }}
+      >
+        <img class="lightbox-img" src={previewSrc} alt={transfer.name} />
+        <span class="lightbox-caption">{transfer.name}</span>
+        <button class="lightbox-close" title="Закрыть" onclick={() => (lightboxOpen = false)}>
+          <Icon name="close" size={18} />
+        </button>
+      </div>
+    {/if}
+  </div>
+{:else}
 <div class="file panel">
   <div class="top">
     <span class="badge" aria-hidden="true"><Icon name="clip" size={17} /></span>
@@ -42,22 +150,6 @@
       </div>
     </div>
   </div>
-
-  {#if previewSrc && !previewBroken}
-    <button
-      class="preview-btn"
-      title="Открыть изображение"
-      onclick={() => void openLocalFile(transfer.path)}
-    >
-      <img
-        class="preview"
-        src={previewSrc}
-        alt={transfer.name}
-        loading="lazy"
-        onerror={() => (previewBroken = true)}
-      />
-    </button>
-  {/if}
 
   {#if transfer.status === 'preparing'}
     <progress max="1"></progress>
@@ -121,6 +213,7 @@
     {/if}
   </div>
 </div>
+{/if}
 
 <style>
   .file {
@@ -173,6 +266,82 @@
     object-fit: contain;
     border-radius: 8px;
     background: #000;
+  }
+  .image-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 420px;
+  }
+  .image-placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 18px 14px;
+    border-radius: 10px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    text-align: center;
+  }
+  .image-placeholder progress {
+    width: 100%;
+  }
+  .placeholder-actions {
+    display: inline-flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .image-meta {
+    font-size: 12px;
+  }
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(0, 0, 0, 0.92);
+    display: grid;
+    place-items: center;
+    cursor: zoom-out;
+  }
+  .lightbox-img {
+    max-width: 100vw;
+    max-height: 100vh;
+    object-fit: contain;
+  }
+  .lightbox-caption {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 13px;
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lightbox-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    cursor: pointer;
+  }
+  .lightbox-close:hover {
+    background: rgba(255, 255, 255, 0.28);
   }
   .actions {
     display: flex;
