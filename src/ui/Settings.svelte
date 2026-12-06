@@ -192,7 +192,6 @@
         <label>
           <span class="dim">Режим микрофона</span>
           <select class="input" value={$settings.micMode} onchange={(e) => updateSettings({ micMode: e.currentTarget.value as Settings['micMode'] })}>
-            <option value="open">Открытый микрофон</option>
             <option value="voice">Активация по голосу</option>
             <option value="ptt">Push-to-talk</option>
           </select>

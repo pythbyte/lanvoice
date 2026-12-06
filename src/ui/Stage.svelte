@@ -30,7 +30,7 @@
       list.push({
         key: 'local-screen',
         stream: $local.screen,
-        label: 'Ваш экран',
+        label: `${$session.meName} — экран`,
         wide: true,
         preset: localPreset,
         stats: {
@@ -48,7 +48,7 @@
       list.push({
         key: 'local-cam',
         stream: $local.cam,
-        label: 'Вы',
+        label: $session.meName,
         mirror: true,
         stats: {
           rttMs: $localStats.rttMs,

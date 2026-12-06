@@ -73,6 +73,10 @@ struct Hub {
 struct Shared {
     hub: Arc<Mutex<Hub>>,
     stop: watch::Receiver<bool>,
+    /// Random per-process instance id, advertised in discovery/health so
+    /// scanners can collapse one server answering on several interface
+    /// addresses into a single entry.
+    id: String,
 }
 
 impl Hub {
@@ -358,6 +362,7 @@ pub async fn serve(
     let shared = Shared {
         hub: Arc::new(Mutex::new(Hub::new(password, server_name))),
         stop: stop_rx,
+        id: uuid::Uuid::new_v4().simple().to_string(),
     };
     // Discovery is best-effort: if the UDP port is taken or blocked, the
     // signaling server must still come up (scanners fall back to /health).
@@ -392,6 +397,7 @@ async fn discovery_loop(
     tcp_port: u16,
     stop: &mut watch::Receiver<bool>,
 ) {
+    let id_json = serde_json::to_string(&shared.id).unwrap_or_else(|_| "\"\"".to_string());
     let mut buf = [0u8; 512];
     loop {
         tokio::select! {
@@ -407,7 +413,7 @@ async fn discovery_loop(
                 let name_json =
                     serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
                 let body = format!(
-                    "{{\"app\":\"lanvoice\",\"version\":{VERSION},\"tcp_port\":{tcp_port},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers}}}"
+                    "{{\"app\":\"lanvoice\",\"version\":{VERSION},\"id\":{id_json},\"tcp_port\":{tcp_port},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers}}}"
                 );
                 let _ = socket.send_to(body.as_bytes(), sender).await;
             }
@@ -430,8 +436,9 @@ async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
         )
     };
     let name_json = serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
+    let id_json = serde_json::to_string(&shared.id).unwrap_or_else(|_| "\"\"".to_string());
     let body = format!(
-        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
+        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"id\":{id_json},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
     );
     (
         [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -879,6 +886,7 @@ mod tests {
                 Some("Игровая".into()),
             ))),
             stop: stop_rx,
+            id: "test-instance".to_string(),
         };
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = server.local_addr().unwrap();

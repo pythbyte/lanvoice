@@ -46,6 +46,11 @@ pub struct DiscoveredServer {
     pub password_protected: bool,
     pub peers: usize,
     pub version: u64,
+    /// Per-process server instance id (empty for servers too old to
+    /// advertise one): one server bound to 0.0.0.0 answers on every
+    /// interface address, and scanners collapse those to a single entry
+    /// by this id instead of listing the room once per address.
+    pub instance_id: String,
 }
 
 /// Upper bound on distinct /24s a scan will sweep (machines with many
@@ -148,7 +153,61 @@ async fn probe_health(
             .unwrap_or(false),
         peers: value.get("peers").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
         version: value.get("version").and_then(|v| v.as_u64()).unwrap_or(0),
+        instance_id: value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
     })
+}
+
+/// Identity used to collapse scan results: the server instance id when
+/// advertised, otherwise the concrete address (older servers).
+fn server_dedupe_key(server: &DiscoveredServer) -> String {
+    if server.instance_id.is_empty() {
+        server.addr.clone()
+    } else {
+        format!("id:{}", server.instance_id)
+    }
+}
+
+/// Preference between several addresses of the same server: the address in
+/// the earliest-scanned /24 wins (scan order is virtual/VPN adapters first,
+/// then physical), unlisted prefixes last.
+fn server_rank(addr: &str, networks: &[[u8; 3]]) -> usize {
+    let Some((ip, _port)) = addr.rsplit_once(':') else {
+        return usize::MAX;
+    };
+    let Ok(v4) = ip.parse::<std::net::Ipv4Addr>() else {
+        return usize::MAX;
+    };
+    let o = v4.octets();
+    networks
+        .iter()
+        .position(|p| *p == [o[0], o[1], o[2]])
+        .unwrap_or(usize::MAX)
+}
+
+/// Collapse possibly several addresses of each server into one entry
+/// (best-ranked address kept), sorted by that rank.
+fn dedupe_servers(
+    servers: Vec<DiscoveredServer>,
+    networks: &[[u8; 3]],
+) -> Vec<DiscoveredServer> {
+    let mut out: Vec<DiscoveredServer> = Vec::new();
+    for server in servers {
+        let key = server_dedupe_key(&server);
+        match out.iter_mut().find(|e| server_dedupe_key(e) == key) {
+            Some(existing) => {
+                if server_rank(&server.addr, networks) < server_rank(&existing.addr, networks) {
+                    *existing = server;
+                }
+            }
+            None => out.push(server),
+        }
+    }
+    out.sort_by_key(|s| server_rank(&s.addr, networks));
+    out
 }
 
 /// Discover LanVoice rooms on every local /24 (physical and virtual
@@ -227,35 +286,41 @@ pub async fn scan_lan(app: AppHandle) -> Result<Vec<DiscoveredServer>, String> {
             }
         }
     }
+    // One server bound to 0.0.0.0 answers on every interface address the
+    // scan touches: collapse those to a single entry (best address) before
+    // emitting, so the room is not listed once per interface.
+    let mut phase1_servers: Vec<DiscoveredServer> = Vec::new();
     for (ip, port) in udp_hits {
         if let Some(server) = probe_health(&client, ip, port, probe_timeout).await {
-            if emitted.insert(server.addr.clone()) {
-                let _ = app.emit("lan-found", server.clone());
-                found.push(server);
-            }
+            phase1_servers.push(server);
         }
+    }
+    for server in dedupe_servers(phase1_servers, &networks) {
+        emitted.insert(server_dedupe_key(&server));
+        let _ = app.emit("lan-found", server.clone());
+        found.push(server);
     }
 
     // Phase 2: fallback for servers without UDP discovery (older builds,
     // blocked UDP) — the classic /health sweep on the default port.
+    // Collected first (not emitted per-probe) so the same dedupe applies.
     let fallback: Vec<DiscoveredServer> = stream::iter(candidates.clone())
         .map(|ip| {
-            let app = app.clone();
             let client = client.clone();
-            async move {
-                let server = probe_health(&client, ip, SCAN_PORT, probe_timeout).await?;
-                let _ = app.emit("lan-found", server.clone());
-                Some(server)
-            }
+            async move { probe_health(&client, ip, SCAN_PORT, probe_timeout).await }
         })
         .buffer_unordered(concurrency)
         .filter_map(|r| async move { r })
         .collect()
         .await;
-    for server in fallback {
-        if emitted.insert(server.addr.clone()) {
-            found.push(server);
-        }
+    let phase2_servers: Vec<DiscoveredServer> = fallback
+        .into_iter()
+        .filter(|s| !emitted.contains(&server_dedupe_key(s)))
+        .collect();
+    for server in dedupe_servers(phase2_servers, &networks) {
+        emitted.insert(server_dedupe_key(&server));
+        let _ = app.emit("lan-found", server.clone());
+        found.push(server);
     }
     Ok(found)
 }
@@ -472,6 +537,39 @@ mod tests {
         assert_eq!(prefixes[0], [172, 31, 7]);
         assert_eq!(prefixes[1], [192, 168, 56]);
         assert_eq!(prefixes[2], [192, 168, 1]);
+    }
+
+    fn found(addr: &str, instance_id: &str) -> DiscoveredServer {
+        DiscoveredServer {
+            addr: addr.to_string(),
+            name: "LanVoice".to_string(),
+            password_protected: false,
+            peers: 0,
+            version: 1,
+            instance_id: instance_id.to_string(),
+        }
+    }
+
+    #[test]
+    fn dedupe_servers_collapses_interfaces_of_one_instance() {
+        // Virtual prefix scanned first: the VPN address of the same server
+        // must win over its physical-LAN address, and appear only once.
+        let networks = vec![[10, 8, 0], [192, 168, 1]];
+        let servers = vec![
+            found("192.168.1.20:7777", "srv-1"),
+            found("10.8.0.20:7777", "srv-1"),
+            found("192.168.1.21:7777", "srv-1"),
+            found("192.168.1.30:7777", "srv-2"),
+            // Older server without an instance id: keyed by address.
+            found("192.168.1.40:7777", ""),
+            found("192.168.1.40:7777", ""),
+        ];
+        let out = dedupe_servers(servers, &networks);
+        let addrs: Vec<&str> = out.iter().map(|s| s.addr.as_str()).collect();
+        assert_eq!(
+            addrs,
+            vec!["10.8.0.20:7777", "192.168.1.30:7777", "192.168.1.40:7777"]
+        );
     }
 
     #[test]

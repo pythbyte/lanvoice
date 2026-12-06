@@ -1079,6 +1079,10 @@ async function teardown(
   activeGeneration = ++sessionGeneration;
   const before = session.get();
   if (before.status === 'idle') return;
+  // Stop our own embedded server BEFORE going idle: the connect screen
+  // mounts (and rescans) as soon as status flips to idle, and must not
+  // find the room we just left still answering discovery/health probes.
+  if (before.hosting) await ipc.hostStop().catch(() => undefined);
   playSound('disconnect');
   session.set({ ...initialSession, error });
   unread.set(0);
@@ -1089,7 +1093,6 @@ async function teardown(
   channels.set([]);
   dmTarget.set(null);
   await ipc.disconnect().catch(() => undefined);
-  if (before.hosting) await ipc.hostStop().catch(() => undefined);
   if (micTesting) await startMic();
 }
 

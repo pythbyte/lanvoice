@@ -1,7 +1,7 @@
 import { isThemeId, type ThemeId } from '../theme/themes';
 import { writable } from './store';
 
-export type MicMode = 'ptt' | 'open' | 'voice';
+export type MicMode = 'ptt' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type StreamHint = 'motion' | 'detail';
 
@@ -82,7 +82,7 @@ const defaults: Settings = {
   micId: '',
   speakerId: '',
   cameraId: '',
-  micMode: 'open',
+  micMode: 'voice',
   pttKey: 'F8',
   muteKey: '',
   deafenKey: '',
@@ -151,7 +151,7 @@ function load(): Settings {
       micId: str('micId'),
       speakerId: str('speakerId'),
       cameraId: str('cameraId'),
-      micMode: (['ptt', 'open', 'voice'] as const).includes(raw.micMode as MicMode)
+      micMode: (['ptt', 'voice'] as const).includes(raw.micMode as MicMode)
         ? (raw.micMode as MicMode)
         : defaults.micMode,
       pttKey: str('pttKey'),

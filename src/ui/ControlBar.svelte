@@ -39,10 +39,8 @@
       <span class="forced">Отключён администратором</span>
     {:else if $settings.micMode === 'ptt'}
       <span class="ptt" class:on={$local.pttDown}>PTT: {formatCombo($settings.pttKey)}</span>
-    {:else if $settings.micMode === 'voice'}
-      <span class="ptt" class:on={$local.speaking}>По голосу · {$settings.voiceThresholdDb} дБ</span>
     {:else}
-      Открытый микрофон
+      <span class="ptt" class:on={$local.speaking}>По голосу · {$settings.voiceThresholdDb} дБ</span>
     {/if}
   </div>
 

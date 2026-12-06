@@ -29,6 +29,9 @@ export interface DiscoveredServer {
   password_protected: boolean;
   peers: number;
   version: number;
+  /** Per-process server instance id (empty for older servers): the same
+   * server answering on several interface addresses shares one id. */
+  instance_id: string;
 }
 
 interface NetMsgPayload {

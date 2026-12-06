@@ -59,7 +59,11 @@
     try {
       const found = await scanLan((server) => {
         if (token !== scanToken) return;
-        if (!discovered.some((s) => s.addr === server.addr)) {
+        if (
+          !discovered.some((s) =>
+            server.instance_id ? s.instance_id === server.instance_id : s.addr === server.addr
+          )
+        ) {
           discovered = [...discovered, server];
         }
       });

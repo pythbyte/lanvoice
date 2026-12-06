@@ -189,7 +189,7 @@
         <button
           class="m-card"
           title={m.isMe
-            ? m.about || 'Вы'
+            ? m.about
             : `Упомянуть в чате${m.about ? ` · ${m.about}` : ''}`}
           onclick={() => !m.isMe && mentionUser(m.name)}
           oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
@@ -229,9 +229,7 @@
               </span>
             </span>
             <span class="m-meta">
-              {#if m.isMe}
-                <span class="dim">вы</span>
-              {:else if ping !== null}
+              {#if !m.isMe && ping !== null}
                 <span class="ping {pingClass(ping)}" title="Пинг до участника">
                   <span class="dot"></span>{Math.round(ping)} мс
                 </span>
