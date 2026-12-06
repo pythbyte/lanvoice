@@ -84,34 +84,51 @@ export async function applyScreenQuality(track: MediaStreamTrack, q: ScreenQuali
   }
 }
 
-export async function prepareAvatar(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file);
+/** Square crop over the source bitmap: zoom 1 shows the whole
+ * min(width, height) square; offsets (source pixels from the image centre)
+ * are clamped so the visible square always stays inside the bitmap. */
+export interface AvatarCrop {
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export async function loadAvatarBitmap(file: File): Promise<ImageBitmap> {
+  return createImageBitmap(file);
+}
+
+export function encodeAvatarCrop(bitmap: ImageBitmap, crop: AvatarCrop): string {
   const size = 128;
-  const side = Math.min(bitmap.width, bitmap.height);
+  const zoom = Math.max(1, crop.zoom);
+  const side = Math.min(bitmap.width, bitmap.height) / zoom;
+  const half = side / 2;
+  const clampCenter = (center: number, extent: number): number =>
+    Math.min(Math.max(center, half), extent - half);
+  const centerX = clampCenter(bitmap.width / 2 + crop.offsetX, bitmap.width);
+  const centerY = clampCenter(bitmap.height / 2 + crop.offsetY, bitmap.height);
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas недоступен');
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(
-    bitmap,
-    (bitmap.width - side) / 2,
-    (bitmap.height - side) / 2,
-    side,
-    side,
-    0,
-    0,
-    size,
-    size
-  );
-  bitmap.close();
+  ctx.drawImage(bitmap, centerX - half, centerY - half, side, side, 0, 0, size, size);
   for (const quality of [0.85, 0.7, 0.5, 0.35]) {
     let data = canvas.toDataURL('image/webp', quality);
     if (!data.startsWith('data:image/webp')) data = canvas.toDataURL('image/jpeg', quality);
     if (data.length <= 55_000) return data;
   }
   throw new Error('Изображение слишком сложное, выберите другое');
+}
+
+/** Center-crop shorthand (zoom 1, no offset) kept for one-shot callers. */
+export async function prepareAvatar(file: File): Promise<string> {
+  const bitmap = await loadAvatarBitmap(file);
+  try {
+    return encodeAvatarCrop(bitmap, { zoom: 1, offsetX: 0, offsetY: 0 });
+  } finally {
+    bitmap.close();
+  }
 }
 
 export async function listDevices(): Promise<Devices> {

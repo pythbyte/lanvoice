@@ -7,11 +7,12 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import { acquireCamera, prepareAvatar, stopStream } from '../core/media';
+  import { acquireCamera, stopStream } from '../core/media';
   import { settings } from '../core/settings';
   import { playSound } from '../core/sounds';
   import { devices, local, meter, monitor } from '../core/state';
   import Avatar from './Avatar.svelte';
+  import AvatarPicker from './AvatarPicker.svelte';
   import Icon from './Icon.svelte';
 
   // First-run wizard (Act 1): profile, then devices/audio with a live
@@ -26,7 +27,6 @@
   let step = $state(0);
   let name = $state($settings.name);
   let about = $state($settings.about);
-  let avatarError = $state('');
   let camStream = $state<MediaStream | null>(null);
   let camError = $state('');
   let camEl = $state<HTMLVideoElement>();
@@ -54,18 +54,6 @@
   $effect(() => {
     if (camEl && camEl.srcObject !== camStream) camEl.srcObject = camStream;
   });
-
-  async function pickAvatar(e: Event & { currentTarget: HTMLInputElement }) {
-    const file = e.currentTarget.files?.[0];
-    e.currentTarget.value = '';
-    if (!file) return;
-    avatarError = '';
-    try {
-      await updateSettings({ avatar: await prepareAvatar(file) });
-    } catch (err) {
-      avatarError = err instanceof Error ? err.message : String(err);
-    }
-  }
 
   function percent(db: number): number {
     return Math.max(0, Math.min(100, ((db + 80) / 80) * 100));
@@ -113,17 +101,12 @@
       <div class="form">
         {#if step === 0}
           <div class="profile">
-            <Avatar name={displayName} src={$settings.avatar} size={84} speaking={$meter.open} />
-            <div class="avatar-actions">
-              <label class="btn small upload">
-                <Icon name="image" size={14} />Загрузить аватар
-                <input type="file" accept="image/*" onchange={pickAvatar} hidden />
-              </label>
-              {#if $settings.avatar}
-                <button class="btn small" onclick={() => updateSettings({ avatar: null })}>Убрать</button>
-              {/if}
-            </div>
-            {#if avatarError}<div class="error small-text">{avatarError}</div>{/if}
+            <AvatarPicker
+              name={displayName}
+              src={$settings.avatar}
+              speaking={$meter.open}
+              onchange={(avatar) => void updateSettings({ avatar })}
+            />
           </div>
 
           <label>
@@ -319,15 +302,6 @@
     align-items: center;
     gap: 14px;
     flex-wrap: wrap;
-  }
-  .avatar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .upload {
-    cursor: pointer;
   }
   .actions {
     display: flex;

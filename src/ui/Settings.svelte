@@ -8,7 +8,6 @@
     updateSettings
   } from '../core/controller';
   import { formatCombo, onMouseButton } from '../core/hotkeys';
-  import { prepareAvatar } from '../core/media';
   import {
     resolveScreenQuality,
     screenPresets,
@@ -19,7 +18,7 @@
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, localStats, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
-  import Avatar from './Avatar.svelte';
+  import AvatarPicker from './AvatarPicker.svelte';
   import Icon from './Icon.svelte';
 
   type Tab = 'profile' | 'audio' | 'keys' | 'stream' | 'look';
@@ -46,7 +45,6 @@
   let tab = $state<Tab>('profile');
   let capturingField = $state<KeyField | null>(null);
   let keyError = $state('');
-  let avatarError = $state('');
 
   const quality = $derived(resolveScreenQuality($settings));
 
@@ -151,18 +149,6 @@
     void updateSettings({ [field]: '' } as Partial<Settings>);
   }
 
-  async function pickAvatar(e: Event & { currentTarget: HTMLInputElement }) {
-    const file = e.currentTarget.files?.[0];
-    e.currentTarget.value = '';
-    if (!file) return;
-    avatarError = '';
-    try {
-      await updateSettings({ avatar: await prepareAvatar(file) });
-    } catch (err) {
-      avatarError = err instanceof Error ? err.message : String(err);
-    }
-  }
-
   function setPreset(preset: QualityPreset) {
     if (preset === 'custom') {
       void updateSettings({
@@ -203,17 +189,11 @@
     <div class="content">
       {#if tab === 'profile'}
         <div class="profile">
-          <Avatar name={$settings.name} src={$settings.avatar} size={84} />
-          <div class="avatar-actions">
-            <label class="btn small upload">
-              <Icon name="image" size={14} />Загрузить
-              <input type="file" accept="image/*" onchange={pickAvatar} hidden />
-            </label>
-            {#if $settings.avatar}
-              <button class="btn small" onclick={() => updateSettings({ avatar: null })}>Убрать</button>
-            {/if}
-            {#if avatarError}<div class="error small-text">{avatarError}</div>{/if}
-          </div>
+          <AvatarPicker
+            name={$settings.name}
+            src={$settings.avatar}
+            onchange={(avatar) => void updateSettings({ avatar })}
+          />
         </div>
 
         <label>
@@ -585,15 +565,6 @@
     display: flex;
     align-items: center;
     gap: 16px;
-  }
-  .avatar-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  .upload {
-    cursor: pointer;
   }
   .box {
     padding: 12px;
