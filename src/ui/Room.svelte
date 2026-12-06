@@ -93,10 +93,10 @@
   }
   @media (max-width: 920px) {
     .room {
-      grid-template-columns: 190px minmax(0, 1fr) 220px;
+      grid-template-columns: 210px minmax(0, 1fr) 220px;
     }
     .room.no-stage {
-      grid-template-columns: 190px minmax(0, 1fr);
+      grid-template-columns: 210px minmax(0, 1fr);
     }
   }
   .side {

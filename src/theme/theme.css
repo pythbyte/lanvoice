@@ -13,7 +13,7 @@
   --ok: #43c06b;
   --speaking: #43c06b;
   --radius: 10px;
-  --sidebar-w: clamp(180px, 26vw, 270px);
+  --sidebar-w: clamp(210px, 26vw, 270px);
   --panel-w: clamp(210px, 32vw, 330px);
   --font: 'Segoe UI', system-ui, sans-serif;
   color-scheme: dark;
