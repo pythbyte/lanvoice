@@ -116,6 +116,81 @@ async function statsSnapshot(pc: RTCPeerConnection): Promise<string> {
   }
 }
 
+/** While a pairing PC is in ICE `checking`, periodically append compact
+ * candidate-pair stats to the debug log. Chromium drops pair stats after
+ * the agent fails, so a snapshot taken afterwards cannot show whether
+ * connectivity checks were sent/answered — this rolling log can. */
+const pairWatches = new Map<RTCPeerConnection, { timer: number; inflight: boolean }>();
+
+async function pairStatsTick(
+  pc: RTCPeerConnection,
+  label: string,
+  watch?: { inflight: boolean }
+): Promise<void> {
+  if (watch) {
+    if (watch.inflight) return;
+    watch.inflight = true;
+  }
+  try {
+    const report = await pc.getStats();
+    const byId = new Map<string, Record<string, unknown>>();
+    report.forEach((entry) => {
+      byId.set(entry.id, entry as unknown as Record<string, unknown>);
+    });
+    const endpoint = (id: unknown): string => {
+      const e = typeof id === 'string' ? byId.get(id) : undefined;
+      return e ? `${statStr(e.candidateType)} ${statStr(e.address)}:${statStr(e.port)}` : '?';
+    };
+    const pairs: Array<Record<string, unknown>> = [];
+    report.forEach((entry) => {
+      const s = entry as unknown as Record<string, unknown>;
+      if (s.type === 'candidate-pair') pairs.push(s);
+    });
+    pairs.sort(
+      (a, b) =>
+        Number(b.requestsSent ?? 0) - Number(a.requestsSent ?? 0) ||
+        Number(b.responsesReceived ?? 0) - Number(a.responsesReceived ?? 0)
+    );
+    const shown = pairs.slice(0, 8).map(
+      (s) =>
+        `${statStr(s.state)}${s.nominated ? ' NOM' : ''} [${endpoint(s.localCandidateId)} -> ${endpoint(s.remoteCandidateId)}] req=${statStr(s.requestsSent)}/${statStr(s.responsesReceived)} consent=${statStr(s.consentRequestsSent)}/${statStr(s.consentResponsesReceived)} bytes=${statStr(s.bytesSent)}/${statStr(s.bytesReceived)}`
+    );
+    dbg(
+      'stats',
+      `${label} ice=${pc.iceConnectionState} pairs(${pairs.length}): ${shown.length ? shown.join(' ; ') : '(none)'}`
+    );
+  } catch (e) {
+    dbg('stats', `${label} getStats failed: ${String(e)}`);
+  } finally {
+    if (watch) watch.inflight = false;
+  }
+}
+
+function startPairWatch(pc: RTCPeerConnection, label: string): void {
+  if (pairWatches.has(pc)) return;
+  const watch = { inflight: false, timer: 0 };
+  watch.timer = window.setInterval(() => {
+    void pairStatsTick(pc, label, watch);
+  }, 4000);
+  pairWatches.set(pc, watch);
+}
+
+function stopPairWatch(pc: RTCPeerConnection, label: string): void {
+  const watch = pairWatches.get(pc);
+  if (!watch) return;
+  pairWatches.delete(pc);
+  window.clearInterval(watch.timer);
+  void pairStatsTick(pc, label, watch);
+}
+
+function noteIceState(pc: RTCPeerConnection, label: string): void {
+  const state = pc.iceConnectionState;
+  if (state === 'checking') startPairWatch(pc, label);
+  else if (state === 'connected' || state === 'completed' || state === 'failed' || state === 'closed') {
+    stopPairWatch(pc, label);
+  }
+}
+
 /** Full diagnostic text for the P2pDebug dialog: event log plus a live
  * getStats() dump for the guest PC and every host pairing. */
 export async function getP2pDebugSnapshot(): Promise<string> {
@@ -807,6 +882,7 @@ export async function acceptOfferCode(
   };
   pc.oniceconnectionstatechange = () => {
     dbg('guest', `iceConnectionState=${pc.iceConnectionState} conn=${pc.connectionState}`);
+    noteIceState(pc, 'guest');
   };
   try {
     await pc.setRemoteDescription(payload.sdp);
@@ -929,6 +1005,7 @@ export async function createHostOfferCode(
   };
   pc.oniceconnectionstatechange = () => {
     dbg('host', `pair ${pairId}: iceConnectionState=${pc.iceConnectionState} conn=${pc.connectionState}`);
+    noteIceState(pc, `host pair ${pairId}`);
   };
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
