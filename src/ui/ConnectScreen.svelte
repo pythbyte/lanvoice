@@ -2,37 +2,25 @@
   import { onMount } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
-  import { acceptOfferCode } from '../core/p2p';
   import { settings } from '../core/settings';
+  import { joinRoom } from '../core/signaling';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
   import P2pDebug from './P2pDebug.svelte';
-  import P2pWarning from './P2pWarning.svelte';
 
-  let mode = $state<'join' | 'host' | 'code'>('join');
+  let mode = $state<'join' | 'host' | 'remote'>('join');
   let addr = $state($settings.lastAddr);
   let port = $state($settings.hostPort);
   let password = $state('');
   let showPassword = $state(false);
   let serverName = $state($settings.serverName);
 
-  let offerInput = $state('');
-  let answerCode = $state('');
-  let answerForCode = $state('');
+  let roomCode = $state('');
   let codeStatus = $state('');
+  let codeError = $state('');
   let codeBusy = $state(false);
-  // True when the guest ICE died before the channel opened: the answer
-  // code became useless, so regenerating for the same offer is allowed
-  // again (a fresh guest PC + fresh credentials; the host must use the
-  // newest answer code).
-  let answerDead = $state(false);
   let showDebug = $state(false);
-  let showP2pWarning = $state(false);
-  // P2P limitations warning is shown once per visit to this screen (or
-  // never, once opted out in settings) — before the answer code is
-  // created, because creating it starts the guest's ~15s ICE clock.
-  let p2pWarnedThisVisit = false;
 
   let discovered = $state<DiscoveredServer[]>([]);
   let scanning = $state(false);
@@ -93,62 +81,26 @@
     addr = serverAddr;
   }
 
-  async function makeAnswer() {
-    if (!offerInput.trim() || codeBusy) return;
-    if (!$settings.p2pWarningDismissed && !p2pWarnedThisVisit) {
-      showP2pWarning = true;
-      return;
-    }
-    await doMakeAnswer();
-  }
-
-  function confirmP2pWarning(remember: boolean) {
-    p2pWarnedThisVisit = true;
-    showP2pWarning = false;
-    if (remember) void updateSettings({ p2pWarningDismissed: true });
-    void doMakeAnswer();
-  }
-
-  function cancelP2pWarning() {
-    showP2pWarning = false;
-    codeStatus = 'Создание ответного кода отменено';
-  }
-
-  async function doMakeAnswer() {
-    if (!offerInput.trim() || codeBusy) return;
-    // Regenerating an answer for the same offer closes the previous guest
-    // PC, which would strand the answer the host already applied — unless
-    // that ICE already died (answerDead), in which case a fresh answer is
-    // the only way forward and the host must use the newest code.
-    if (answerCode && offerInput.trim() === answerForCode && !answerDead) {
-      codeStatus = 'Ответный код для этого приглашения уже создан — отправьте его хосту';
-      return;
-    }
+  async function joinByCode() {
+    if (codeBusy || !roomCode.trim() || busy) return;
     codeBusy = true;
-    answerDead = false;
-    codeStatus = 'Создание ответного кода… (сбор ICE-кандидатов через STUN)';
+    codeError = '';
+    codeStatus = 'Подключаемся…';
     try {
-      const { answerCode: code, opened } = await acceptOfferCode(offerInput);
-      answerCode = code;
-      answerForCode = offerInput.trim();
-      codeStatus =
-        'Отправьте ответный код другу и попросите сразу принять его: ICE даёт на это лишь ~15 секунд, потом соединение упадёт — тогда нажмите «Создать ответный код» ещё раз и пришлите хосту новый код…';
-      void opened
-        .then(() => connectP2p($settings.name, password))
-        .catch(() => {
-          answerDead = true;
-          codeStatus =
-            'P2P-соединение не состоялось (ICE-таймаут): нажмите «Создать ответный код» ещё раз и пришлите хосту новый код (или попросите хоста выпустить новое приглашение)';
-        });
+      await joinRoom(roomCode, (s) => (codeStatus = s));
+      codeStatus = 'Входим в комнату…';
+      await connectP2p($settings.name, password);
+      codeStatus = '';
     } catch (e) {
-      codeStatus = `Ошибка: ${String(e)}`;
+      codeStatus = '';
+      codeError = e instanceof Error ? e.message : String(e);
     } finally {
       codeBusy = false;
     }
   }
 
   async function go() {
-    if (mode === 'code' || !canGo) return;
+    if (mode === 'remote' || !canGo) return;
     const target = mode === 'host' ? addr.trim() : targetAddr.trim();
     addr = target;
     await updateSettings({
@@ -179,7 +131,7 @@
     <div class="tabs">
       <button class:active={mode === 'join'} onclick={() => (mode = 'join')}>Подключиться</button>
       <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать</button>
-      <button class:active={mode === 'code'} onclick={() => (mode = 'code')}>P2P</button>
+      <button class:active={mode === 'remote'} onclick={() => (mode = 'remote')}>Онлайн</button>
     </div>
 
     {#if mode === 'join'}
@@ -235,43 +187,36 @@
           />
         </label>
       {/if}
-    {:else if mode === 'code'}
+    {:else if mode === 'remote'}
       <label>
-        <span class="dim">Код приглашения от друга</span>
-        <textarea
-          class="input code-box"
-          bind:value={offerInput}
-          rows="4"
-          placeholder="Вставьте код от хоста сюда"
-        ></textarea>
+        <span class="dim">Код комнаты</span>
+        <input
+          class="input code-input"
+          bind:value={roomCode}
+          maxlength="12"
+          placeholder="K7QX-9M2P"
+          autocomplete="off"
+          spellcheck="false"
+          onkeydown={(e) => e.key === 'Enter' && void joinByCode()}
+        />
       </label>
-      <div>
-        <button
-          class="btn small primary"
-          disabled={codeBusy || !offerInput.trim() || (!!answerCode && offerInput === answerForCode && !answerDead)}
-          onclick={() => void makeAnswer()}
-        >
-          Создать ответный код
-        </button>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+      <div class="dim small-text">
+        Чтобы пригласить друзей самому, создайте комнату на вкладке «Создать» и нажмите «Пригласить
+        друга» внутри комнаты.
       </div>
-      {#if answerCode}
-        <label>
-          <span class="dim">Ответный код (отправьте другу)</span>
-          <textarea class="input code-box" readonly rows="4" value={answerCode}></textarea>
-        </label>
-        <div>
-          <button
-            class="btn small"
-            onclick={() => void navigator.clipboard.writeText(answerCode).catch(() => undefined)}
-          >
-            Копировать ответный код
-          </button>
-        </div>
-      {/if}
       {#if codeStatus}
         <div class="dim small-text">{codeStatus}</div>
       {/if}
+      {#if codeError}
+        <div class="error">{codeError}</div>
+        <div class="dim small-text">
+          Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
+          понадобиться TURN-сервер (Настройки → Сеть).
+        </div>
+      {/if}
+      <div>
+        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+      </div>
     {:else}
       <label>
         <span class="dim">Название комнаты</span>
@@ -290,14 +235,18 @@
 
     <label>
       <span class="dim"
-        >{mode === 'join' && targetProtected ? 'Пароль комнаты' : 'Пароль (необязательно)'}</span
+        >{mode === 'join' && targetProtected
+          ? 'Пароль комнаты'
+          : mode === 'remote'
+            ? 'Пароль комнаты (если задан хостом)'
+            : 'Пароль (необязательно)'}</span
       >
       <span class="pw-field">
         <input
           class="input"
           type={showPassword ? 'text' : 'password'}
           bind:value={password}
-          onkeydown={(e) => e.key === 'Enter' && go()}
+          onkeydown={(e) => e.key === 'Enter' && (mode === 'remote' ? void joinByCode() : go())}
         />
         <button
           type="button"
@@ -315,7 +264,15 @@
       <div class="error">{$session.error}</div>
     {/if}
 
-    {#if mode !== 'code'}
+    {#if mode === 'remote'}
+      <button
+        class="btn primary"
+        disabled={codeBusy || busy || !roomCode.trim()}
+        onclick={() => void joinByCode()}
+      >
+        {codeBusy || busy ? 'Подключение…' : 'Подключиться'}
+      </button>
+    {:else}
       <button class="btn primary" disabled={!canGo} onclick={go}>
         {busy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
       </button>
@@ -324,10 +281,6 @@
 
   {#if showDebug}
     <P2pDebug onclose={() => (showDebug = false)} />
-  {/if}
-
-  {#if showP2pWarning}
-    <P2pWarning onconfirm={confirmP2pWarning} oncancel={cancelP2pWarning} />
   {/if}
 </div>
 
@@ -374,12 +327,12 @@
     flex-direction: column;
     gap: 5px;
   }
-  .code-box {
+  .code-input {
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
-    color: var(--text);
-    word-break: break-all;
-    resize: vertical;
+    font-size: 18px;
+    letter-spacing: 3px;
+    text-align: center;
+    text-transform: uppercase;
   }
   .tabs {
     display: grid;

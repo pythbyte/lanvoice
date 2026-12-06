@@ -8,6 +8,7 @@
     updateSettings
   } from '../core/controller';
   import {
+    normalizeSignalingUrl,
     resetAppToFirstRun,
     resolveScreenQuality,
     screenPresets,
@@ -423,9 +424,21 @@
           />
         </label>
         <div class="dim small-text">
-          Применяется к новым соединениям. Для P2P-кодов relay-кандидат кладётся
-          в код, поэтому свой TURN должен быть указан на обеих машинах, когда обе
-          стороны за жёстким NAT.
+          Применяется к новым соединениям. Если обе стороны за жёстким NAT,
+          свой TURN должен быть указан на обеих машинах.
+        </div>
+        <label>
+          <span class="dim">Сервер сигналинга (для подключения по коду)</span>
+          <input
+            class="input"
+            value={$settings.signalingUrl}
+            placeholder="wss://lanvoice-signaling.fly.dev/signal"
+            onchange={(e) => updateSettings({ signalingUrl: normalizeSignalingUrl(e.currentTarget.value) })}
+          />
+        </label>
+        <div class="dim small-text">
+          Через сервер сигналинга идут только служебные данные для установки соединения; голос,
+          видео, чат и файлы ходят напрямую. Принимается wss:// (и ws:// для localhost).
         </div>
       {:else}
         <label>

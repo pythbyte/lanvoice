@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/protocol", "crates/server", "src-tauri"]
+members = ["crates/protocol", "crates/server", "crates/signaling", "src-tauri"]
 
 [workspace.package]
 version = "0.2.0"

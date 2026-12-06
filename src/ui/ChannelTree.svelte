@@ -10,7 +10,7 @@
   import { channels, local, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
-  import P2pDialog from './P2pDialog.svelte';
+  import InviteDialog from './InviteDialog.svelte';
 
   // Left sidebar layout:
   //  - top: compact server address bar, then big participant cards for the
@@ -169,7 +169,7 @@
       </button>
       {#if $session.hosting}
         <button class="btn small p2p-btn" onclick={() => (showP2p = true)}>
-          <Icon name="send" size={16} />Пригласить (P2P)
+          <Icon name="send" size={16} />Пригласить друга
         </button>
       {/if}
     </div>
@@ -340,7 +340,7 @@
 </div>
 
 {#if showP2p}
-  <P2pDialog onclose={() => (showP2p = false)} />
+  <InviteDialog onclose={() => (showP2p = false)} />
 {/if}
 
 <style>

@@ -1,0 +1,201 @@
+<script lang="ts">
+  import { closeInvite, hostInvite, inviteText, startHosting } from '../core/signaling';
+  import { session } from '../core/state';
+  import Icon from './Icon.svelte';
+  import P2pDebug from './P2pDebug.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
+
+  let creating = $state(false);
+  let error = $state('');
+  let note = $state('');
+  let showDebug = $state(false);
+
+  async function createCode() {
+    if (creating) return;
+    creating = true;
+    error = '';
+    note = '';
+    try {
+      await startHosting(`ws://${$session.addr}/ws`);
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      creating = false;
+    }
+  }
+
+  function closeAccess() {
+    closeInvite();
+    note = 'Доступ по коду закрыт. Уже подключённые друзья остаются в комнате.';
+  }
+
+  async function copy(text: string, what: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      note = `${what} скопировано`;
+    } catch {
+      note = 'Не удалось скопировать — выделите и скопируйте вручную';
+    }
+  }
+</script>
+
+<div class="backdrop" role="presentation" onclick={onclose}>
+  <div
+    class="modal panel"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Пригласить друга"
+    onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => e.key === 'Escape' && onclose()}
+    tabindex="-1"
+  >
+    <div class="head">
+      <h2>Пригласить друга</h2>
+      <button class="icon-btn small" title="Закрыть" onclick={onclose}>
+        <Icon name="close" size={16} />
+      </button>
+    </div>
+
+    {#if $hostInvite?.code}
+      <p class="dim small-text">
+        Отправьте друзьям этот код: они вводят его в LanVoice на вкладке «Онлайн». Один код
+        подходит для всех друзей, пока эта комната открыта. Пароль комнаты, если он задан, друзья
+        вводят отдельно.
+      </p>
+      <div class="code">{$hostInvite.code}</div>
+      <div class="btn-row">
+        <button class="btn small" onclick={() => void copy($hostInvite?.code ?? '', 'Код')}>
+          Копировать код
+        </button>
+        <button
+          class="btn small primary"
+          onclick={() => void copy(inviteText($hostInvite?.code ?? ''), 'Приглашение')}
+        >
+          Копировать приглашение
+        </button>
+      </div>
+      <div class="dim small-text">{$hostInvite.status}</div>
+
+      <div class="guests">
+        <b>Зашли по коду</b>
+        {#if $hostInvite.guests.length === 0}
+          <span class="dim small-text">Пока никого</span>
+        {/if}
+        {#each $hostInvite.guests as g (g.peerId)}
+          <div class="guest">
+            <span>{g.label}</span>
+            <span class="dim small-text">{g.status}</span>
+          </div>
+        {/each}
+      </div>
+
+      <div class="btn-row">
+        <button class="btn small" onclick={closeAccess}>Закрыть доступ по коду</button>
+        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+      </div>
+    {:else}
+      <p class="dim small-text">
+        Создайте код комнаты и отправьте его другу: он введёт код в LanVoice, и вы соединитесь
+        напрямую, без обмена длинными кодами. Через сервер сигналинга идёт только установка
+        соединения.
+      </p>
+      {#if $hostInvite}
+        <div class="dim small-text">{$hostInvite.status}</div>
+      {/if}
+      <div class="btn-row">
+        <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
+          {creating ? 'Создание кода…' : 'Создать код'}
+        </button>
+        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+      </div>
+    {/if}
+
+    {#if error}
+      <div class="error">{error}</div>
+    {/if}
+    {#if note}
+      <div class="dim small-text">{note}</div>
+    {/if}
+    <div class="dim small-text">
+      Если друг не может подключиться из мобильного интернета или из-за строгого NAT, может
+      понадобиться TURN-сервер (Настройки → Сеть).
+    </div>
+  </div>
+
+  {#if showDebug}
+    <P2pDebug onclose={() => (showDebug = false)} />
+  {/if}
+</div>
+
+<style>
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: grid;
+    place-items: center;
+    z-index: 110;
+    padding: 16px;
+  }
+  .modal {
+    width: min(480px, 100%);
+    max-height: 92vh;
+    overflow-y: auto;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .head .icon-btn {
+    width: 36px;
+    height: 36px;
+    flex: none;
+  }
+  h2 {
+    margin: 0;
+    font-size: 17px;
+  }
+  .small-text {
+    font-size: 13px;
+    margin: 0;
+  }
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .code {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: 4px;
+    text-align: center;
+    padding: 14px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+    user-select: all;
+  }
+  .guests {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+  }
+  .guest {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+</style>

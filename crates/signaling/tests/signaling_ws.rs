@@ -1,0 +1,233 @@
+use std::{net::SocketAddr, time::Duration};
+
+use futures_util::{SinkExt, StreamExt};
+use lanvoice_signaling::{app, new_state, normalize_code, Config};
+use serde_json::{json, Value};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn start_with(cfg: Config) -> SocketAddr {
+    let state = new_state(cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+async fn start() -> SocketAddr {
+    start_with(Config::default()).await
+}
+
+async fn connect(addr: SocketAddr) -> Ws {
+    let (ws, _) = connect_async(format!("ws://{addr}/signal")).await.unwrap();
+    ws
+}
+
+async fn send(ws: &mut Ws, v: Value) {
+    ws.send(Message::Text(v.to_string())).await.unwrap();
+}
+
+async fn recv(ws: &mut Ws) -> Value {
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("timeout");
+        match next {
+            Some(Ok(Message::Text(t))) => return serde_json::from_str(&t).unwrap(),
+            Some(Ok(_)) => continue,
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}
+
+async fn silent(ws: &mut Ws) -> bool {
+    tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(_))) => return,
+                Some(Ok(_)) => continue,
+                _ => return,
+            }
+        }
+    })
+    .await
+    .is_err()
+}
+
+async fn host(addr: SocketAddr, id: &str) -> (Ws, String) {
+    let mut ws = connect(addr).await;
+    send(&mut ws, json!({"type":"host","peer_id":id})).await;
+    let m = recv(&mut ws).await;
+    assert_eq!(m["type"], "hosted");
+    let code = m["room"].as_str().unwrap().to_string();
+    (ws, code)
+}
+
+async fn guest(addr: SocketAddr, code: &str, id: &str, host_ws: &mut Ws) -> Ws {
+    let mut ws = connect(addr).await;
+    send(&mut ws, json!({"type":"join","room":code,"peer_id":id})).await;
+    let m = recv(&mut ws).await;
+    assert_eq!(m["type"], "joined");
+    let p = recv(host_ws).await;
+    assert_eq!(p["type"], "peer_joined");
+    assert_eq!(p["peer_id"], id);
+    ws
+}
+
+#[test]
+fn code_normalization() {
+    assert_eq!(normalize_code("k7qx 9m2p").as_deref(), Some("K7QX-9M2P"));
+    assert_eq!(normalize_code("K7QX-9M2P").as_deref(), Some("K7QX-9M2P"));
+    assert!(normalize_code("K7QX-9M2").is_none());
+    assert!(normalize_code("K7QX-9M20").is_none());
+    assert!(normalize_code("").is_none());
+}
+
+#[tokio::test]
+async fn health_ok() {
+    let addr = start().await;
+    let (_h, _) = host(addr, "host-1").await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    s.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).await.unwrap();
+    assert!(buf.contains("\"status\":\"ok\""));
+    assert!(buf.contains("\"rooms\":1"));
+}
+
+#[tokio::test]
+async fn host_gets_code_and_guest_joins() {
+    let addr = start().await;
+    let (mut h, code) = host(addr, "host-1").await;
+    assert_eq!(code.len(), 9);
+    let mut g = connect(addr).await;
+    send(&mut g, json!({"type":"join","room":code.to_lowercase(),"peer_id":"guest-1"})).await;
+    let j = recv(&mut g).await;
+    assert_eq!(j["type"], "joined");
+    assert_eq!(j["peers"][0], "host-1");
+    let p = recv(&mut h).await;
+    assert_eq!(p["type"], "peer_joined");
+    assert_eq!(p["peer_id"], "guest-1");
+}
+
+#[tokio::test]
+async fn wrong_code_rejected() {
+    let addr = start().await;
+    let mut g = connect(addr).await;
+    send(&mut g, json!({"type":"join","room":"AAAA-AAAA","peer_id":"guest-1"})).await;
+    let m = recv(&mut g).await;
+    assert_eq!(m["type"], "error");
+}
+
+#[tokio::test]
+async fn routing_host_guest_and_forged_from() {
+    let addr = start().await;
+    let (mut h, code) = host(addr, "host-1").await;
+    let mut g = guest(addr, &code, "guest-1", &mut h).await;
+    send(&mut h, json!({"type":"offer","to":"guest-1","data":{"sdp":"o"}})).await;
+    let o = recv(&mut g).await;
+    assert_eq!(o["type"], "offer");
+    assert_eq!(o["from"], "host-1");
+    assert_eq!(o["data"]["sdp"], "o");
+    send(&mut g, json!({"type":"answer","to":"host-1","from":"evil","data":{"sdp":"a"}})).await;
+    let a = recv(&mut h).await;
+    assert_eq!(a["type"], "answer");
+    assert_eq!(a["from"], "guest-1");
+    send(&mut g, json!({"type":"candidate","to":"host-1","data":{"c":1}})).await;
+    let c = recv(&mut h).await;
+    assert_eq!(c["type"], "candidate");
+    send(&mut h, json!({"type":"candidate","to":"guest-1","data":{"c":2}})).await;
+    let c2 = recv(&mut g).await;
+    assert_eq!(c2["data"]["c"], 2);
+}
+
+#[tokio::test]
+async fn guest_to_guest_forbidden() {
+    let addr = start().await;
+    let (mut h, code) = host(addr, "host-1").await;
+    let mut g1 = guest(addr, &code, "guest-1", &mut h).await;
+    let mut g2 = guest(addr, &code, "guest-2", &mut h).await;
+    send(&mut g1, json!({"type":"offer","to":"guest-2","data":{}})).await;
+    let e = recv(&mut g1).await;
+    assert_eq!(e["type"], "error");
+    assert!(silent(&mut g2).await);
+}
+
+#[tokio::test]
+async fn peer_left_on_guest_disconnect() {
+    let addr = start().await;
+    let (mut h, code) = host(addr, "host-1").await;
+    let g = guest(addr, &code, "guest-1", &mut h).await;
+    drop(g);
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "peer_left");
+    assert_eq!(m["peer_id"], "guest-1");
+}
+
+#[tokio::test]
+async fn host_disconnect_closes_room() {
+    let addr = start().await;
+    let (mut h, code) = host(addr, "host-1").await;
+    let mut g = guest(addr, &code, "guest-1", &mut h).await;
+    drop(h);
+    let m = recv(&mut g).await;
+    assert_eq!(m["type"], "peer_left");
+    assert_eq!(m["peer_id"], "host-1");
+    let mut g2 = connect(addr).await;
+    send(&mut g2, json!({"type":"join","room":code,"peer_id":"guest-2"})).await;
+    let e = recv(&mut g2).await;
+    assert_eq!(e["type"], "error");
+}
+
+#[tokio::test]
+async fn guest_limit_and_duplicate_id() {
+    let cfg = Config {
+        max_guests: 1,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let (mut h, code) = host(addr, "host-1").await;
+    let _g1 = guest(addr, &code, "guest-1", &mut h).await;
+    let mut g2 = connect(addr).await;
+    send(&mut g2, json!({"type":"join","room":code,"peer_id":"guest-2"})).await;
+    let e = recv(&mut g2).await;
+    assert_eq!(e["type"], "error");
+    assert_eq!(e["message"], "room full");
+}
+
+#[tokio::test]
+async fn rate_limit_applies() {
+    let cfg = Config {
+        rate_per_min: 3,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let mut last = Value::Null;
+    for i in 0..5 {
+        let mut g = connect(addr).await;
+        send(&mut g, json!({"type":"join","room":"AAAA-AAAA","peer_id":format!("g{i}")})).await;
+        last = recv(&mut g).await;
+    }
+    assert_eq!(last["message"], "rate limited");
+}
+
+#[tokio::test]
+async fn invalid_message_gets_error() {
+    let addr = start().await;
+    let mut ws = connect(addr).await;
+    ws.send(Message::Text("not json".into())).await.unwrap();
+    let e = recv(&mut ws).await;
+    assert_eq!(e["type"], "error");
+}

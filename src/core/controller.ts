@@ -22,7 +22,7 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
-import { getActiveP2pChannel } from './p2p';
+import { closeAllHosting, getActiveP2pChannel } from './signaling';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { playSound, setLocalSoundsSuppressed, unlockSounds } from './sounds';
 import {
@@ -1093,7 +1093,10 @@ async function teardown(
   // Stop our own embedded server BEFORE going idle: the connect screen
   // mounts (and rescans) as soon as status flips to idle, and must not
   // find the room we just left still answering discovery/health probes.
-  if (before.hosting) await ipc.hostStop().catch(() => undefined);
+  if (before.hosting) {
+    closeAllHosting();
+    await ipc.hostStop().catch(() => undefined);
+  }
   playSound('disconnect');
   session.set({ ...initialSession, error });
   unread.set(0);
@@ -1209,7 +1212,7 @@ async function reconnectLoop(token: number): Promise<void> {
 async function beginReconnect(generation: number): Promise<void> {
   if (generation !== activeGeneration) return;
   const before = session.get();
-  // A P2P code session cannot re-pair by itself (codes are one-shot):
+  // A P2P room-code session cannot re-pair by itself yet:
   // a closed channel is terminal, not a reconnect attempt.
   if (before.status !== 'online' || !lastConnectParams || before.addr === 'p2p') {
     await teardown('Соединение закрыто', generation);
@@ -1448,7 +1451,7 @@ export async function connect(o: {
   }
 }
 
-/** Guest side of a P2P code pairing: the DataChannel (already open) is
+/** Guest side of a P2P room-code join: the DataChannel (already open) is
  * attached as the transport and we Hello through it to the host's
  * embedded room server, exactly like a LAN WebSocket session. */
 export async function connectP2p(nameRaw: string, password: string): Promise<void> {

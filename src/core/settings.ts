@@ -54,9 +54,22 @@ export interface Settings {
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
-  /** User opted out of the P2P limitations warning shown before creating
-   * an invitation / answer code. */
-  p2pWarningDismissed: boolean;
+  signalingUrl: string;
+}
+
+export const DEFAULT_SIGNALING_URL = 'wss://lanvoice-signaling.fly.dev/signal';
+
+export function normalizeSignalingUrl(raw: string): string {
+  const v = raw.trim();
+  if (!v) return DEFAULT_SIGNALING_URL;
+  try {
+    const u = new URL(v);
+    if (u.protocol === 'wss:') return v;
+    if (u.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return v;
+  } catch {
+    return DEFAULT_SIGNALING_URL;
+  }
+  return DEFAULT_SIGNALING_URL;
 }
 
 export interface ScreenQuality {
@@ -111,7 +124,7 @@ const defaults: Settings = {
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
-  p2pWarningDismissed: false,
+  signalingUrl: DEFAULT_SIGNALING_URL,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -189,7 +202,7 @@ function load(): Settings {
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
-      p2pWarningDismissed: raw.p2pWarningDismissed === true
+      signalingUrl: normalizeSignalingUrl(str('signalingUrl'))
     };
     return merged;
   } catch {
