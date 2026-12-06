@@ -322,6 +322,10 @@ function synthesizedPriority(typ: CandidateType): string {
   return String(((typePref[typ] << 24) + (65535 << 8) + 255) >>> 0);
 }
 
+/** Rebuild the SDP exactly in the shape Chromium generates: the m-line
+ * proto `UDP/DTLS/SCTP` pairs with `a=sctp-port:` — the legacy
+ * `DTLS/SCTP` proto expects `a=sctpmap:` instead, and Chromium rejects
+ * the mixed form ("sctp-port attribute can't be used with sctpmap"). */
 function buildSdpFromCode(
   kind: CodePayload['kind'],
   fields: { ufrag: string; pwd: string; fingerprint: Uint8Array; candidates: CodeCandidate[] }
@@ -334,7 +338,7 @@ function buildSdpFromCode(
     'o=- 0 0 IN IP4 127.0.0.1',
     's=-',
     't=0 0',
-    'm=application 9 DTLS/SCTP 5000',
+    'm=application 9 UDP/DTLS/SCTP 5000',
     'c=IN IP4 0.0.0.0',
     `a=ice-ufrag:${fields.ufrag}`,
     `a=ice-pwd:${fields.pwd}`,
