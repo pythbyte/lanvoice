@@ -60,8 +60,11 @@ import {
 
 type Payload<T extends Message['type']> = Extract<Message, { type: T }>['payload'];
 
-const SPEAK_THRESHOLD = 0.02;
-const SPEAK_OFF_THRESHOLD = 0.008;
+// ~-42 dBFS on, ~-50 dBFS off: aligned with the sender-side voice gate
+// (-45 dB default), so quiet speech the gate lets through also lights
+// the ring on receivers (the old 0.02 ≈ -34 dB missed quiet talkers).
+const SPEAK_THRESHOLD = 0.008;
+const SPEAK_OFF_THRESHOLD = 0.003;
 const DEFAULT_PORT = 7777;
 /** Backoff between reconnect attempts; the last value repeats indefinitely. */
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000];

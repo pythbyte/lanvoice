@@ -4,6 +4,8 @@ interface Playback {
   analyser: AnalyserNode;
   el: HTMLAudioElement;
   buf: Uint8Array<ArrayBuffer>;
+  /** Decaying peak level for speaking detection (see level()). */
+  level: number;
 }
 
 export interface GateConfig {
@@ -245,15 +247,22 @@ export class AudioEngine {
     gain.gain.value = this.effective(owner(key));
     const analyser = this.ctx.createAnalyser();
     analyser.fftSize = 512;
-    src.connect(gain);
+    // Analyser must sit IN the rendered path (src -> analyser -> gain ->
+    // master): as a dead-end branch off the source it is not rendered by
+    // the graph at all, and level() would only ever see silence while the
+    // peer is perfectly audible through the gain. Measuring before the
+    // gain also keeps detection independent of the listener's volume /
+    // local-mute settings for that peer.
     src.connect(analyser);
+    analyser.connect(gain);
     gain.connect(this.master);
     this.playbacks.set(key, {
       src,
       gain,
       analyser,
       el,
-      buf: new Uint8Array(new ArrayBuffer(analyser.fftSize))
+      buf: new Uint8Array(new ArrayBuffer(analyser.fftSize)),
+      level: 0
     });
   }
 
@@ -261,6 +270,7 @@ export class AudioEngine {
     const p = this.playbacks.get(key);
     if (!p) return;
     p.src.disconnect();
+    p.analyser.disconnect();
     p.gain.disconnect();
     p.el.srcObject = null;
     this.playbacks.delete(key);
@@ -293,7 +303,11 @@ export class AudioEngine {
 
   level(key: string): number {
     const p = this.playbacks.get(key);
-    return p ? rms(p.analyser, p.buf) : 0;
+    if (!p) return 0;
+    // Instantaneous RMS sampled at 10 Hz flickers with syllable gaps;
+    // decay the peak between polls so brief speech holds the indicator.
+    p.level = Math.max(rms(p.analyser, p.buf), p.level * 0.72);
+    return p.level;
   }
 
   reset(): void {
