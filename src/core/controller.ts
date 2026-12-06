@@ -560,6 +560,11 @@ async function startMic(): Promise<void> {
   }
   eng.setMic(micStream);
   local.update((l) => ({ ...l, micAvailable: micStream !== null }));
+  // getUserMedia just granted permission: enumerateDevices() called before
+  // it returns no ids/labels (privacy gate), and no 'devicechange' fires
+  // for a pure permission grant — refresh now or device pickers stay empty
+  // until some later screen happens to re-enumerate (e.g. Settings).
+  await refreshDevices();
   applyGate();
 }
 
@@ -1540,6 +1545,9 @@ async function toggleCameraLocked(): Promise<void> {
       if (local.get().cam) void toggleCamera();
     };
     local.update((l) => ({ ...l, cam: camStream }));
+    // Same permission-gated enumeration as the mic: refresh so device
+    // labels/ids appear in pickers right after the grant.
+    await refreshDevices();
     rtc?.setCamera(track);
     playSound('cameraStart');
   }
