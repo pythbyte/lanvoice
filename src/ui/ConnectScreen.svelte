@@ -3,6 +3,7 @@
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { acceptOfferCode } from '../core/p2p';
+  import { downloadAnswerFile, parseInviteFile } from '../core/p2pFiles';
   import { settings } from '../core/settings';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
@@ -17,6 +18,7 @@
 
   let offerInput = $state('');
   let answerCode = $state('');
+  let answerPairId = $state('');
   let codeStatus = $state('');
   let codeBusy = $state(false);
 
@@ -76,12 +78,18 @@
   }
 
   async function makeAnswer() {
-    if (!offerInput.trim() || codeBusy) return;
+    await makeAnswerFrom(offerInput);
+  }
+
+  async function makeAnswerFrom(rawCode: string) {
+    if (!rawCode.trim() || codeBusy) return;
+    offerInput = rawCode;
     codeBusy = true;
     codeStatus = 'Создание ответного кода… (сбор ICE-кандидатов через STUN)';
     try {
-      const { answerCode: code, opened } = await acceptOfferCode(offerInput);
+      const { answerCode: code, opened, pairId } = await acceptOfferCode(rawCode);
       answerCode = code;
+      answerPairId = pairId ?? '';
       codeStatus = 'Отправьте ответный код другу и дождитесь подключения…';
       void opened
         .then(() => connectP2p($settings.name, password))
@@ -92,6 +100,32 @@
       codeStatus = `Ошибка: ${String(e)}`;
     } finally {
       codeBusy = false;
+    }
+  }
+
+  async function openInviteFile(e: Event & { currentTarget: HTMLInputElement }) {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = '';
+    if (!file) return;
+    try {
+      const parsed = parseInviteFile(await file.text());
+      codeStatus = parsed.roomName
+        ? `Приглашение от «${parsed.roomName}» — создаю ответный код…`
+        : 'Файл приглашения открыт — создаю ответный код…';
+      await makeAnswerFrom(parsed.code);
+    } catch (err) {
+      codeStatus = `Ошибка файла приглашения: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  async function downloadAnswer() {
+    try {
+      const saved = await downloadAnswerFile({ code: answerCode, pairId: answerPairId || undefined });
+      codeStatus = saved
+        ? 'Ответный файл сохранён — отправьте его хосту'
+        : 'Сохранение отменено';
+    } catch (err) {
+      codeStatus = `Ошибка сохранения файла: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
 
@@ -193,7 +227,7 @@
           placeholder="Вставьте код от хоста сюда"
         ></textarea>
       </label>
-      <div>
+      <div class="btn-row">
         <button
           class="btn small primary"
           disabled={codeBusy || !offerInput.trim()}
@@ -201,18 +235,30 @@
         >
           Создать ответный код
         </button>
+        <label class="btn small upload">
+          <Icon name="folder" size={14} />Открыть файл приглашения
+          <input
+            type="file"
+            accept=".lvinvite,.json,.txt"
+            onchange={openInviteFile}
+            hidden
+          />
+        </label>
       </div>
       {#if answerCode}
         <label>
           <span class="dim">Ответный код (отправьте другу)</span>
           <textarea class="input code-box" readonly rows="4" value={answerCode}></textarea>
         </label>
-        <div>
+        <div class="btn-row">
           <button
             class="btn small"
             onclick={() => void navigator.clipboard.writeText(answerCode).catch(() => undefined)}
           >
             Копировать ответный код
+          </button>
+          <button class="btn small" onclick={() => void downloadAnswer()}>
+            Скачать ответный файл
           </button>
         </div>
       {/if}
@@ -319,6 +365,14 @@
     color: var(--text);
     word-break: break-all;
     resize: vertical;
+  }
+  .btn-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .upload {
+    cursor: pointer;
   }
   .tabs {
     display: grid;

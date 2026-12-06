@@ -1,5 +1,6 @@
 <script lang="ts">
   import { acceptAnswerCode, closeHostPairing, createHostOfferCode } from '../core/p2p';
+  import { downloadInviteFile, parseAnswerFile } from '../core/p2pFiles';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
 
@@ -11,6 +12,7 @@
     answerInput: string;
     status: string;
     busy: boolean;
+    createdAt: number;
   }
 
   let pairings = $state<Pairing[]>([]);
@@ -31,7 +33,14 @@
       pairId = id;
       pairings = [
         ...pairings,
-        { pairId, offerCode: code, answerInput: '', status: 'Код готов — отправьте его другу', busy: false }
+        {
+          pairId,
+          offerCode: code,
+          answerInput: '',
+          status: 'Код готов — отправьте его другу',
+          busy: false,
+          createdAt: Date.now()
+        }
       ];
     } catch (e) {
       pairings = [
@@ -41,7 +50,8 @@
           offerCode: '',
           answerInput: '',
           status: `Ошибка создания кода: ${String(e)}`,
-          busy: false
+          busy: false,
+          createdAt: Date.now()
         }
       ];
     } finally {
@@ -65,6 +75,38 @@
   function removePairing(p: Pairing) {
     closeHostPairing(p.pairId);
     pairings = pairings.filter((x) => x.pairId !== p.pairId);
+  }
+
+  async function downloadInvite(p: Pairing) {
+    try {
+      const saved = await downloadInviteFile({
+        code: p.offerCode,
+        pairId: p.pairId,
+        roomName: $session.serverName || undefined,
+        createdAt: p.createdAt
+      });
+      p.status = saved
+        ? 'Файл приглашения сохранён — отправьте его другу'
+        : 'Сохранение отменено';
+    } catch (err) {
+      p.status = `Ошибка сохранения файла: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  async function openAnswerFile(e: Event & { currentTarget: HTMLInputElement }, p: Pairing) {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = '';
+    if (!file) return;
+    try {
+      const parsed = parseAnswerFile(await file.text());
+      if (parsed.pairId && parsed.pairId !== p.pairId) {
+        throw new Error('Этот ответный файл от другого приглашения — выберите файл для именно этого друга');
+      }
+      p.answerInput = parsed.code;
+      await connectFriend(p);
+    } catch (err) {
+      p.status = `Ошибка файла ответа: ${err instanceof Error ? err.message : String(err)}`;
+    }
   }
 
   async function copy(text: string, p: Pairing) {
@@ -95,8 +137,9 @@
     </div>
 
     <p class="dim small-text">
-      Для каждого друга — отдельный код приглашения: друг вставит его в
-      LanVoice (вкладка «P2P») и вернёт ответный. Соединения
+      Для каждого друга — отдельное приглашение: скачайте файл приглашения
+      и отправьте другу — он откроет его во вкладке «P2P» и пришлёт ответный
+      файл (текстовые коды ниже работают как запасной вариант). Соединения
       устанавливаются напрямую (STUN + UDP hole punching), локальный
       сервер комнаты туннелируется в DataChannel — все друзья могут быть
       в комнате одновременно.
@@ -122,6 +165,9 @@
           </label>
           <div class="btn-row">
             <button class="btn small" onclick={() => void copy(p.offerCode, p)}>Копировать код</button>
+            <button class="btn small" onclick={() => void downloadInvite(p)}>
+              Скачать приглашение
+            </button>
           </div>
         {/if}
         <label>
@@ -134,6 +180,15 @@
           ></textarea>
         </label>
         <div class="btn-row">
+          <label class="btn small upload">
+            <Icon name="folder" size={14} />Открыть ответный файл
+            <input
+              type="file"
+              accept=".lvinvite,.json,.txt"
+              onchange={(e) => void openAnswerFile(e, p)}
+              hidden
+            />
+          </label>
           <button
             class="btn small primary"
             disabled={p.busy || !p.answerInput.trim()}
@@ -196,6 +251,10 @@
   .btn-row {
     display: flex;
     gap: 8px;
+    flex-wrap: wrap;
+  }
+  .upload {
+    cursor: pointer;
   }
   .pairing {
     display: flex;

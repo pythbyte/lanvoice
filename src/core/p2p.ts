@@ -184,7 +184,7 @@ function closeGuest(): void {
  * and ICE connected), rejects if it closes beforehand. */
 export async function acceptOfferCode(
   code: string
-): Promise<{ answerCode: string; opened: Promise<void> }> {
+): Promise<{ answerCode: string; opened: Promise<void>; pairId?: string }> {
   const payload = await decodeCode(code, 'offer');
   closeGuest();
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
@@ -215,7 +215,8 @@ export async function acceptOfferCode(
   if (!local) throw new Error('Не удалось сформировать ответный код');
   return {
     answerCode: await encodeCode({ kind: 'answer', sdp: local.toJSON(), pair: payload.pair }),
-    opened
+    opened,
+    pairId: payload.pair
   };
 }
 

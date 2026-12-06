@@ -874,6 +874,34 @@ pub async fn cache_chat_image(app: AppHandle, path: String) -> Result<String, St
     Ok(dest.to_string_lossy().into_owned())
 }
 
+/// Write small generated text (P2P invite/answer files) to a path the
+/// user picked in the save dialog. Extensions are restricted so this
+/// command cannot be used to scribble over arbitrary files.
+#[tauri::command]
+pub async fn save_text_file(path: String, content: String) -> Result<(), String> {
+    const MAX_BYTES: usize = 1_000_000;
+    if content.len() > MAX_BYTES {
+        return Err("Файл слишком большой".into());
+    }
+    let dest = PathBuf::from(&path);
+    let ext = dest
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "lvinvite" | "json" | "txt") {
+        return Err("Неподдерживаемое расширение файла".into());
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(&dest, content)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn reveal_file(path: String) {
     #[cfg(windows)]
