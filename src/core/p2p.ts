@@ -66,6 +66,346 @@ function minifySdp(sdp: string): string {
   return out.join('\r\n') + '\r\n';
 }
 
+// --- L2 binary code format -------------------------------------------------
+// `O.`/`A.` + base64url(binary payload), ~100 chars for the typical case
+// (4-char ufrag, 22-char pwd, one IPv4 srflx candidate) instead of the
+// few-hundred-char L1 text codes above. Layout (all integers big-endian):
+//   flags:u8 (bit0 = pair number present)
+//   pair:u16 (optional; small sequential invitation number, echoed back)
+//   ufrag:u8len + ascii, pwd:u8len + ascii
+//   fingerprint:32 raw bytes (SHA-256 of the DTLS certificate)
+//   candidateCount:u8, per candidate: kind:u8, address (4/16 bytes or
+//     u8len+ascii hostname), port:u16
+//   crc16:u16 over everything before it (CRC-16/CCITT-FALSE)
+// Only the single best candidate is put in the code: the rest of the SDP is
+// a fixed template both sides already know (one data channel, mid 0,
+// sctp-port 5000 in WebView2), and candidate priority/foundation are
+// synthesised when the SDP is rebuilt on decode. The fingerprint and the
+// ICE credentials are incompressible randomness, so this is close to the
+// floor for a self-contained code (32 + ~26 + ~7 bytes of entropy).
+
+type CandidateType = 'host' | 'srflx' | 'relay' | 'prflx';
+
+interface ParsedCandidate {
+  typ: CandidateType;
+  /** IP literal (canonical) or hostname (e.g. mDNS `.local`). */
+  address: string;
+  ipBytes: Uint8Array | null;
+  family: 4 | 6 | 'name';
+  port: number;
+}
+
+interface CodeCandidate {
+  typ: CandidateType;
+  address: string;
+  port: number;
+}
+
+const CANDIDATE_KINDS: Array<{ typ: CandidateType; family: 4 | 6 | 'name' }> = [
+  { typ: 'host', family: 4 },
+  { typ: 'srflx', family: 4 },
+  { typ: 'relay', family: 4 },
+  { typ: 'host', family: 6 },
+  { typ: 'srflx', family: 6 },
+  { typ: 'relay', family: 6 },
+  { typ: 'prflx', family: 4 },
+  { typ: 'prflx', family: 6 },
+  { typ: 'host', family: 'name' },
+  { typ: 'srflx', family: 'name' },
+  { typ: 'relay', family: 'name' },
+  { typ: 'prflx', family: 'name' }
+];
+
+function parseIPv4(addr: string): Uint8Array | null {
+  const parts = addr.split('.');
+  if (parts.length !== 4) return null;
+  const bytes = new Uint8Array(4);
+  for (let i = 0; i < 4; i++) {
+    if (!/^\d{1,3}$/.test(parts[i]) || Number(parts[i]) > 255) return null;
+    bytes[i] = Number(parts[i]);
+  }
+  return bytes;
+}
+
+function parseIPv6(addr: string): Uint8Array | null {
+  let text = addr.trim().toLowerCase();
+  if (!text.includes(':')) return null;
+  if (text.includes('.')) {
+    const idx = text.lastIndexOf(':');
+    const v4 = parseIPv4(text.slice(idx + 1));
+    if (idx < 0 || !v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    text = `${text.slice(0, idx + 1)}${hi}:${lo}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const parsePart = (part: string): number[] | null => {
+    if (part === '') return [];
+    const vals: number[] = [];
+    for (const g of part.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      vals.push(parseInt(g, 16));
+    }
+    return vals;
+  };
+  const left = parsePart(halves[0]);
+  if (!left) return null;
+  let groups: number[];
+  if (halves.length === 1) {
+    if (left.length !== 8) return null;
+    groups = left;
+  } else {
+    const right = parsePart(halves[1]);
+    if (!right) return null;
+    const missing = 8 - left.length - right.length;
+    if (missing < 1) return null;
+    groups = [...left, ...Array<number>(missing).fill(0), ...right];
+  }
+  const bytes = new Uint8Array(16);
+  groups.forEach((g, i) => {
+    bytes[i * 2] = g >> 8;
+    bytes[i * 2 + 1] = g & 0xff;
+  });
+  return bytes;
+}
+
+function formatIp(bytes: Uint8Array): string {
+  if (bytes.length === 4) return [...bytes].join('.');
+  const groups: string[] = [];
+  for (let i = 0; i < 16; i += 2) groups.push(((bytes[i] << 8) | bytes[i + 1]).toString(16));
+  return groups.join(':');
+}
+
+function isGlobalIPv6(bytes: Uint8Array): boolean {
+  if (bytes.every((b) => b === 0)) return false;
+  if (bytes.slice(0, 15).every((b) => b === 0) && bytes[15] === 1) return false; // ::1
+  if (bytes[0] === 0xff) return false; // multicast
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return false; // fe80::/10 link-local
+  if ((bytes[0] & 0xfe) === 0xfc) return false; // fc00::/7 unique-local
+  return true;
+}
+
+/** Preference for the ONE candidate carried in the code: publicly reachable
+ * srflx mappings first (that's what makes outside-LAN pairing work), then a
+ * global IPv6 host, then LAN host candidates, relays last. */
+function candidateRank(c: ParsedCandidate): number {
+  if (c.typ === 'srflx') return c.family === 4 ? 0 : c.family === 6 ? 1 : 9;
+  if (c.typ === 'prflx') return c.family === 4 ? 2 : 4;
+  if (c.typ === 'host') {
+    if (c.family === 6) return c.ipBytes && isGlobalIPv6(c.ipBytes) ? 3 : 6;
+    return 5;
+  }
+  return c.family === 4 ? 7 : 8; // relay
+}
+
+function bestCodeCandidate(sdp: string): ParsedCandidate {
+  const seen = new Set<string>();
+  const parsed: Array<ParsedCandidate & { rank: number; index: number }> = [];
+  sdp.split(/\r?\n/).forEach((line, index) => {
+    if (!line.startsWith('a=candidate:')) return;
+    const parts = line.slice('a=candidate:'.length).split(/\s+/);
+    if (parts.length < 8 || parts[2].toLowerCase() !== 'udp') return;
+    const typRaw = parts[parts.indexOf('typ') + 1]?.toLowerCase() ?? '';
+    if (typRaw !== 'host' && typRaw !== 'srflx' && typRaw !== 'relay' && typRaw !== 'prflx') return;
+    const port = Number(parts[5]);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) return;
+    const rawAddress = parts[4];
+    const ipBytes = rawAddress.includes(':') ? parseIPv6(rawAddress) : parseIPv4(rawAddress);
+    const family: ParsedCandidate['family'] = ipBytes ? (ipBytes.length === 16 ? 6 : 4) : 'name';
+    if (family === 'name' && !/^[A-Za-z0-9._-]+$/.test(rawAddress)) return;
+    const address = ipBytes ? formatIp(ipBytes) : rawAddress;
+    const key = `${typRaw}:${address.toLowerCase()}:${port}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const candidate: ParsedCandidate = { typ: typRaw, address, ipBytes, family, port };
+    parsed.push({ ...candidate, rank: candidateRank(candidate), index });
+  });
+  parsed.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  const best = parsed[0];
+  if (!best) throw new Error('Не удалось найти ICE-кандидат для кода подключения');
+  return best;
+}
+
+interface SdpCodeFields {
+  ufrag: string;
+  pwd: string;
+  fingerprint: Uint8Array;
+  candidate: ParsedCandidate;
+}
+
+function parseSdpCodeFields(sdp: string): SdpCodeFields {
+  const lines = sdp.split(/\r?\n/).filter(Boolean);
+  const valueOf = (prefix: string): string | undefined =>
+    lines.find((l) => l.startsWith(prefix))?.slice(prefix.length).trim();
+  const ufrag = valueOf('a=ice-ufrag:');
+  const pwd = valueOf('a=ice-pwd:');
+  if (!ufrag || !pwd) throw new Error('Не удалось найти ICE-учётные данные для кода подключения');
+  const fpParts = valueOf('a=fingerprint:')?.split(/\s+/) ?? [];
+  const hex = (fpParts[1] ?? '').replaceAll(':', '');
+  if (fpParts[0]?.toLowerCase() !== 'sha-256' || !/^[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error('Не удалось прочитать отпечаток сертификата для кода подключения');
+  }
+  const fingerprint = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) fingerprint[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return { ufrag, pwd, fingerprint, candidate: bestCodeCandidate(sdp) };
+}
+
+function crc16ccitt(bytes: Uint8Array): number {
+  let crc = 0xffff;
+  for (const b of bytes) {
+    crc ^= b << 8;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc;
+}
+
+function u16be(v: number): Uint8Array {
+  return Uint8Array.of((v >> 8) & 0xff, v & 0xff);
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+function encodeBinaryCode(payload: CodePayload): string {
+  const sdp = payload.sdp.sdp;
+  if (typeof sdp !== 'string') throw new Error('Не удалось сформировать код подключения');
+  const fields = parseSdpCodeFields(sdp);
+  const enc = new TextEncoder();
+  const ufragBytes = enc.encode(fields.ufrag);
+  const pwdBytes = enc.encode(fields.pwd);
+  if (ufragBytes.length > 255 || pwdBytes.length > 255) {
+    throw new Error('Не удалось сформировать код подключения');
+  }
+  const kindIndex = CANDIDATE_KINDS.findIndex(
+    (k) => k.typ === fields.candidate.typ && k.family === fields.candidate.family
+  );
+  if (kindIndex < 0) throw new Error('Не удалось сформировать код подключения');
+
+  const pairSeq = payload.pair === undefined ? null : Number(payload.pair);
+  const candidateParts: Uint8Array[] = [Uint8Array.of(kindIndex)];
+  if (fields.candidate.family === 'name') {
+    const nameBytes = enc.encode(fields.candidate.address);
+    if (nameBytes.length > 255) throw new Error('Не удалось сформировать код подключения');
+    candidateParts.push(Uint8Array.of(nameBytes.length), nameBytes);
+  } else {
+    candidateParts.push(fields.candidate.ipBytes as Uint8Array);
+  }
+  candidateParts.push(u16be(fields.candidate.port));
+
+  const body = concatBytes([
+    Uint8Array.of(pairSeq === null ? 0 : 1),
+    ...(pairSeq === null ? [] : [u16be(pairSeq)]),
+    Uint8Array.of(ufragBytes.length),
+    ufragBytes,
+    Uint8Array.of(pwdBytes.length),
+    pwdBytes,
+    fields.fingerprint,
+    Uint8Array.of(1), // candidate count: exactly one, the best
+    ...candidateParts
+  ]);
+  const full = concatBytes([body, u16be(crc16ccitt(body))]);
+  return `${payload.kind === 'offer' ? 'O.' : 'A.'}${bytesToB64Url(full)}`;
+}
+
+function synthesizedPriority(typ: CandidateType): string {
+  const typePref: Record<CandidateType, number> = { host: 126, srflx: 100, prflx: 110, relay: 0 };
+  return String(((typePref[typ] << 24) + (65535 << 8) + 255) >>> 0);
+}
+
+function buildSdpFromCode(
+  kind: CodePayload['kind'],
+  fields: { ufrag: string; pwd: string; fingerprint: Uint8Array; candidates: CodeCandidate[] }
+): string {
+  const fingerprint = [...fields.fingerprint]
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+    .join(':');
+  const lines = [
+    'v=0',
+    'o=- 0 0 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    'm=application 9 DTLS/SCTP 5000',
+    'c=IN IP4 0.0.0.0',
+    `a=ice-ufrag:${fields.ufrag}`,
+    `a=ice-pwd:${fields.pwd}`,
+    `a=fingerprint:sha-256 ${fingerprint}`,
+    `a=setup:${kind === 'offer' ? 'actpass' : 'active'}`,
+    'a=mid:0',
+    'a=sctp-port:5000',
+    ...fields.candidates.map(
+      (c, i) => `a=candidate:${i + 1} 1 udp ${synthesizedPriority(c.typ)} ${c.address} ${c.port} typ ${c.typ}`
+    ),
+    'a=end-of-candidates'
+  ];
+  return lines.join('\r\n') + '\r\n';
+}
+
+function decodeBinaryCode(bytes: Uint8Array, kind: CodePayload['kind']): CodePayload {
+  const truncated = () => new Error('Код подключения обрезан — скопируйте его целиком');
+  if (bytes.length < 2) throw truncated();
+  const body = bytes.slice(0, -2);
+  const storedCrc = (bytes[bytes.length - 2] << 8) | bytes[bytes.length - 1];
+  if (crc16ccitt(body) !== storedCrc) {
+    throw new Error('Код подключения повреждён (не совпала контрольная сумма) — скопируйте его целиком');
+  }
+  let pos = 0;
+  const need = (n: number) => {
+    if (pos + n > body.length) throw truncated();
+  };
+  const readU8 = (): number => {
+    need(1);
+    return body[pos++];
+  };
+  const readU16 = (): number => {
+    need(2);
+    const v = (body[pos] << 8) | body[pos + 1];
+    pos += 2;
+    return v;
+  };
+  const readBytes = (n: number): Uint8Array => {
+    need(n);
+    const v = body.slice(pos, pos + n);
+    pos += n;
+    return v;
+  };
+  const readText = (): string => new TextDecoder().decode(readBytes(readU8()));
+
+  const flags = readU8();
+  const pair = flags & 1 ? String(readU16()) : undefined;
+  const ufrag = readText();
+  const pwd = readText();
+  const fingerprint = readBytes(32);
+  const count = readU8();
+  if (!ufrag || !pwd || count === 0) throw new Error('Некорректный код подключения');
+  const candidates: CodeCandidate[] = [];
+  for (let i = 0; i < count; i++) {
+    const kindIndex = readU8();
+    const spec = CANDIDATE_KINDS[kindIndex];
+    if (!spec) throw new Error('Некорректный код подключения');
+    const address =
+      spec.family === 'name'
+        ? readText()
+        : formatIp(readBytes(spec.family === 6 ? 16 : 4));
+    candidates.push({ typ: spec.typ, address, port: readU16() });
+  }
+  if (pos !== body.length) throw new Error('Некорректный код подключения');
+  return {
+    kind,
+    pair,
+    sdp: { type: kind, sdp: buildSdpFromCode(kind, { ufrag, pwd, fingerprint, candidates }) }
+  };
+}
+
 function bytesToB64Url(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -96,13 +436,26 @@ async function decompressBytes(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** Compact code format: `L1.` + base64url(gzip("<kind>\n<pair|->\n<minified SDP>")),
- * typically a few hundred characters instead of several KB. */
-async function encodeCode(payload: CodePayload): Promise<string> {
+/** Legacy L1 code format: `L1.` + base64url(gzip("<kind>\n<pair|->\n<minified SDP>")),
+ * typically a few hundred characters instead of several KB. Kept as a
+ * fallback for pairings started by an older build (their pair id is a UUID,
+ * which does not fit the L2 numeric field) and for decoding old codes. */
+async function encodeLegacyCode(payload: CodePayload): Promise<string> {
   const sdp = typeof payload.sdp.sdp === 'string' ? minifySdp(payload.sdp.sdp) : '';
   const text = `${payload.kind}\n${payload.pair ?? '-'}\n${sdp}`;
   const compressed = await compressBytes(new TextEncoder().encode(text));
   return 'L1.' + bytesToB64Url(compressed);
+}
+
+/** L2 binary codes are the default (~100 chars); pairings inherited from an
+ * old build carry a UUID pair id, so their answers stay L1 and the old
+ * host can still read them. */
+async function encodeCode(payload: CodePayload): Promise<string> {
+  if (payload.pair !== undefined) {
+    const seq = /^\d+$/.test(payload.pair) ? Number(payload.pair) : NaN;
+    if (!Number.isSafeInteger(seq) || seq > 0xffff) return encodeLegacyCode(payload);
+  }
+  return encodeBinaryCode(payload);
 }
 
 function wrongKindError(expected: CodePayload['kind']): Error {
@@ -115,9 +468,17 @@ function wrongKindError(expected: CodePayload['kind']): Error {
 
 async function decodeCode(code: string, expected: CodePayload['kind']): Promise<CodePayload> {
   const trimmed = code.trim();
+  // Codes pasted from a messenger may be wrapped with newlines/spaces inside;
+  // base64url payloads never legitimately contain whitespace.
+  const compact = trimmed.replaceAll(/\s/g, '');
   try {
-    if (trimmed.startsWith('L1.')) {
-      const plain = await decompressBytes(b64UrlToBytes(trimmed.slice(3)));
+    if (compact.startsWith('O.') || compact.startsWith('A.')) {
+      const kind: CodePayload['kind'] = compact.startsWith('O.') ? 'offer' : 'answer';
+      if (kind !== expected) throw wrongKindError(expected);
+      return decodeBinaryCode(b64UrlToBytes(compact.slice(2)), kind);
+    }
+    if (compact.startsWith('L1.')) {
+      const plain = await decompressBytes(b64UrlToBytes(compact.slice(3)));
       const text = new TextDecoder().decode(plain);
       const first = text.indexOf('\n');
       const second = first >= 0 ? text.indexOf('\n', first + 1) : -1;
@@ -131,13 +492,15 @@ async function decodeCode(code: string, expected: CodePayload['kind']): Promise<
       };
     }
     // Legacy format: base64url(JSON payload) from the first version.
-    const parsed = JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed))) as Partial<CodePayload>;
+    const parsed = JSON.parse(new TextDecoder().decode(b64UrlToBytes(compact))) as Partial<CodePayload>;
     if (!parsed || parsed.kind !== expected || !parsed.sdp || typeof parsed.sdp !== 'object') {
       throw wrongKindError(expected);
     }
     return parsed as CodePayload;
   } catch (e) {
-    if (e instanceof Error && e.message.includes('Не похоже')) throw e;
+    if (e instanceof Error && (e.message.includes('Не похоже') || e.message.includes('Код подключения'))) {
+      throw e;
+    }
     throw new Error('Некорректный код подключения');
   }
 }
@@ -213,10 +576,14 @@ export async function acceptOfferCode(
   await waitIceGathered(pc);
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать ответный код');
-  return {
-    answerCode: await encodeCode({ kind: 'answer', sdp: local.toJSON(), pair: payload.pair }),
-    opened
-  };
+  let answerCode: string;
+  try {
+    answerCode = await encodeCode({ kind: 'answer', sdp: local.toJSON(), pair: payload.pair });
+  } catch (e) {
+    closeGuest();
+    throw e;
+  }
+  return { answerCode, opened };
 }
 
 // --- Host side: bridge the DataChannel to the embedded room server ---
@@ -227,6 +594,23 @@ interface HostPairing {
 }
 
 const hostPairings = new Map<string, HostPairing>();
+
+/** Invitation numbers in L2 codes are a small sequential counter instead of
+ * a UUID: the answer just echoes it back so the host can route it to the
+ * right pairing. Predictability is harmless — the number alone proves
+ * nothing without the fingerprint/credentials, and a stale number simply
+ * finds no live pairing. Keyed as a decimal string for the map/UI. */
+let nextPairSeq = 1;
+
+function allocatePairId(): string {
+  for (let i = 0; i < 0x10000; i++) {
+    const seq = nextPairSeq;
+    nextPairSeq = nextPairSeq >= 0xffff ? 1 : nextPairSeq + 1;
+    const id = String(seq);
+    if (!hostPairings.has(id)) return id;
+  }
+  throw new Error('Не хватает свободных номеров приглашений');
+}
 
 export function closeHostPairing(pairId?: string): void {
   const closeOne = (p: HostPairing) => {
@@ -260,7 +644,7 @@ export async function createHostOfferCode(
   localWsUrl: string,
   onState?: (status: string) => void
 ): Promise<{ code: string; pairId: string }> {
-  const pairId = crypto.randomUUID().replaceAll('-', '');
+  const pairId = allocatePairId();
   const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
   const pairing: HostPairing = { pc, ws: null };
   hostPairings.set(pairId, pairing);
@@ -297,8 +681,15 @@ export async function createHostOfferCode(
   await waitIceGathered(pc);
   const local = pc.localDescription;
   if (!local) throw new Error('Не удалось сформировать код приглашения');
+  let code: string;
+  try {
+    code = await encodeCode({ kind: 'offer', sdp: local.toJSON(), pair: pairId });
+  } catch (e) {
+    closeHostPairing(pairId);
+    throw e;
+  }
   onState?.('Код готов — отправьте его другу');
-  return { code: await encodeCode({ kind: 'offer', sdp: local.toJSON(), pair: pairId }), pairId };
+  return { code, pairId };
 }
 
 export async function acceptAnswerCode(code: string): Promise<void> {
