@@ -67,9 +67,9 @@ function minifySdp(sdp: string): string {
 }
 
 // --- L2 binary code format -------------------------------------------------
-// `O.`/`A.` + base64url(binary payload), ~100 chars for the typical case
-// (4-char ufrag, 22-char pwd, one IPv4 srflx candidate) instead of the
-// few-hundred-char L1 text codes above. Layout (all integers big-endian):
+// `O.`/`A.` + base64url(binary payload) instead of the few-hundred-char
+// L1 text codes above; typically ~110-135 chars (4-char ufrag, 22-char
+// pwd, 2-3 candidates). Layout (all integers big-endian):
 //   flags:u8 (bit0 = pair number present)
 //   pair:u16 (optional; small sequential invitation number, echoed back)
 //   ufrag:u8len + ascii, pwd:u8len + ascii
@@ -77,12 +77,16 @@ function minifySdp(sdp: string): string {
 //   candidateCount:u8, per candidate: kind:u8, address (4/16 bytes or
 //     u8len+ascii hostname), port:u16
 //   crc16:u16 over everything before it (CRC-16/CCITT-FALSE)
-// Only the single best candidate is put in the code: the rest of the SDP is
-// a fixed template both sides already know (one data channel, mid 0,
-// sctp-port 5000 in WebView2), and candidate priority/foundation are
-// synthesised when the SDP is rebuilt on decode. The fingerprint and the
-// ICE credentials are incompressible randomness, so this is close to the
-// floor for a self-contained code (32 + ~26 + ~7 bytes of entropy).
+// Up to three candidates go into the code — the best srflx, a LAN host
+// candidate and a global IPv6 one — mirroring the proven raw-UDP pairing
+// analog (external + LAN addresses): trickle is impossible after the manual
+// exchange, and a single srflx candidate leaves same-LAN peers (routers
+// without hairpinning), IPv6-only peers and multi-interface machines with
+// no reachable path. The rest of the SDP is a fixed template both sides
+// already know (one data channel, mid 0, sctp-port 5000 in WebView2), and
+// candidate priority/foundation are synthesised when the SDP is rebuilt on
+// decode. The fingerprint and the ICE credentials are incompressible
+// randomness (32 + ~26 bytes of entropy before candidates).
 
 type CandidateType = 'host' | 'srflx' | 'relay' | 'prflx';
 
@@ -186,9 +190,10 @@ function isGlobalIPv6(bytes: Uint8Array): boolean {
   return true;
 }
 
-/** Preference for the ONE candidate carried in the code: publicly reachable
- * srflx mappings first (that's what makes outside-LAN pairing work), then a
- * global IPv6 host, then LAN host candidates, relays last. */
+/** Preference order over candidates: publicly reachable srflx mappings
+ * first (that's what makes outside-LAN pairing work), then a global IPv6
+ * host, then LAN host candidates, relays last. `selectCodeCandidates`
+ * picks one per family/role from this ordering. */
 function candidateRank(c: ParsedCandidate): number {
   if (c.typ === 'srflx') return c.family === 4 ? 0 : c.family === 6 ? 1 : 9;
   if (c.typ === 'prflx') return c.family === 4 ? 2 : 4;
@@ -199,7 +204,7 @@ function candidateRank(c: ParsedCandidate): number {
   return c.family === 4 ? 7 : 8; // relay
 }
 
-function bestCodeCandidate(sdp: string): ParsedCandidate {
+function parseCodeCandidates(sdp: string): ParsedCandidate[] {
   const seen = new Set<string>();
   const parsed: Array<ParsedCandidate & { rank: number; index: number }> = [];
   sdp.split(/\r?\n/).forEach((line, index) => {
@@ -222,16 +227,47 @@ function bestCodeCandidate(sdp: string): ParsedCandidate {
     parsed.push({ ...candidate, rank: candidateRank(candidate), index });
   });
   parsed.sort((a, b) => a.rank - b.rank || a.index - b.index);
-  const best = parsed[0];
-  if (!best) throw new Error('Не удалось найти ICE-кандидат для кода подключения');
-  return best;
+  if (parsed.length === 0) throw new Error('Не удалось найти ICE-кандидат для кода подключения');
+  return parsed.map((c) => ({
+    typ: c.typ,
+    address: c.address,
+    ipBytes: c.ipBytes,
+    family: c.family,
+    port: c.port
+  }));
+}
+
+/** The candidate set carried in a code (see the L2 format note above):
+ * best IPv4 srflx (internet path), best LAN host candidate (same-LAN pairs
+ * where the srflx address is unreachable without hairpinning), and the
+ * best global IPv6 candidate (IPv6-only peers). A real IPv4 literal is
+ * preferred over an mDNS name for the host slot. */
+function selectCodeCandidates(all: ParsedCandidate[]): ParsedCandidate[] {
+  const selected: ParsedCandidate[] = [];
+  const push = (c: ParsedCandidate | undefined) => {
+    if (!c) return;
+    if (selected.some((s) => s.address.toLowerCase() === c.address.toLowerCase() && s.port === c.port)) return;
+    selected.push(c);
+  };
+  push(all.find((c) => c.typ === 'srflx' && c.family === 4));
+  const hostLans = all.filter((c) => c.typ === 'host' && (c.family === 4 || c.family === 'name'));
+  push(hostLans.find((c) => c.ipBytes) ?? hostLans[0]);
+  push(
+    all.find(
+      (c) =>
+        c.family === 6 &&
+        (c.typ === 'srflx' || (c.typ === 'host' && c.ipBytes !== null && isGlobalIPv6(c.ipBytes)))
+    )
+  );
+  if (selected.length === 0) push(all[0]);
+  return selected.slice(0, 3);
 }
 
 interface SdpCodeFields {
   ufrag: string;
   pwd: string;
   fingerprint: Uint8Array;
-  candidate: ParsedCandidate;
+  candidates: ParsedCandidate[];
 }
 
 function parseSdpCodeFields(sdp: string): SdpCodeFields {
@@ -248,7 +284,7 @@ function parseSdpCodeFields(sdp: string): SdpCodeFields {
   }
   const fingerprint = new Uint8Array(32);
   for (let i = 0; i < 32; i++) fingerprint[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return { ufrag, pwd, fingerprint, candidate: bestCodeCandidate(sdp) };
+  return { ufrag, pwd, fingerprint, candidates: selectCodeCandidates(parseCodeCandidates(sdp)) };
 }
 
 function crc16ccitt(bytes: Uint8Array): number {
@@ -286,21 +322,23 @@ function encodeBinaryCode(payload: CodePayload): string {
   if (ufragBytes.length > 255 || pwdBytes.length > 255) {
     throw new Error('Не удалось сформировать код подключения');
   }
-  const kindIndex = CANDIDATE_KINDS.findIndex(
-    (k) => k.typ === fields.candidate.typ && k.family === fields.candidate.family
-  );
-  if (kindIndex < 0) throw new Error('Не удалось сформировать код подключения');
-
   const pairSeq = payload.pair === undefined ? null : Number(payload.pair);
-  const candidateParts: Uint8Array[] = [Uint8Array.of(kindIndex)];
-  if (fields.candidate.family === 'name') {
-    const nameBytes = enc.encode(fields.candidate.address);
-    if (nameBytes.length > 255) throw new Error('Не удалось сформировать код подключения');
-    candidateParts.push(Uint8Array.of(nameBytes.length), nameBytes);
-  } else {
-    candidateParts.push(fields.candidate.ipBytes as Uint8Array);
+  const candidateParts: Uint8Array[] = [];
+  for (const candidate of fields.candidates) {
+    const kindIndex = CANDIDATE_KINDS.findIndex(
+      (k) => k.typ === candidate.typ && k.family === candidate.family
+    );
+    if (kindIndex < 0) throw new Error('Не удалось сформировать код подключения');
+    candidateParts.push(Uint8Array.of(kindIndex));
+    if (candidate.family === 'name') {
+      const nameBytes = enc.encode(candidate.address);
+      if (nameBytes.length > 255) throw new Error('Не удалось сформировать код подключения');
+      candidateParts.push(Uint8Array.of(nameBytes.length), nameBytes);
+    } else {
+      candidateParts.push(candidate.ipBytes as Uint8Array);
+    }
+    candidateParts.push(u16be(candidate.port));
   }
-  candidateParts.push(u16be(fields.candidate.port));
 
   const body = concatBytes([
     Uint8Array.of(pairSeq === null ? 0 : 1),
@@ -310,7 +348,7 @@ function encodeBinaryCode(payload: CodePayload): string {
     Uint8Array.of(pwdBytes.length),
     pwdBytes,
     fields.fingerprint,
-    Uint8Array.of(1), // candidate count: exactly one, the best
+    Uint8Array.of(fields.candidates.length),
     ...candidateParts
   ]);
   const full = concatBytes([body, u16be(crc16ccitt(body))]);
@@ -515,7 +553,7 @@ async function decodeCode(code: string, expected: CodePayload['kind']): Promise<
 
 /** Wait until ICE gathering finishes (or a timeout), so the code carries
  * srflx candidates already and no trickle phase is needed afterwards. */
-function waitIceGathered(pc: RTCPeerConnection, timeoutMs = 5000): Promise<void> {
+function waitIceGathered(pc: RTCPeerConnection, timeoutMs = 10000): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     const timer = window.setTimeout(resolve, timeoutMs);
