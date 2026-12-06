@@ -39,6 +39,7 @@
 
   const me = $derived({
     id: $session.meId,
+    clientId: $settings.clientId,
     name: $session.meName,
     channel: $session.channel,
     muted: $local.muted || $local.deafened,
@@ -62,6 +63,7 @@
           .filter((p) => p.channel === c.id)
           .map((p) => ({
             id: p.id,
+            clientId: p.clientId,
             name: p.name,
             channel: p.channel,
             muted: p.state.muted,
@@ -140,20 +142,16 @@
 
 <div class="tree">
   {#if $session.shareAddr}
-    <div class="server-bar">
-      <button class="addr-main" onclick={copyAddr} title="Скопировать адрес">
-        <span class="server-name">{$session.serverName || 'Адрес комнаты'}</span>
-        <span class="addr-value">{copied ? 'Скопировано' : $session.shareAddr}</span>
-        <Icon name="copy" size={14} />
+    <div class="server-block">
+      <div class="server-name" title={$session.serverName || undefined}>
+        {$session.serverName || 'LanVoice'}
+      </div>
+      <button class="addr" onclick={copyAddr} title="Скопировать адрес">
+        <span class="value">{copied ? 'Скопировано' : $session.shareAddr}<Icon name="copy" size={14} /></span>
       </button>
       {#if $session.hosting}
-        <button
-          class="icon-btn p2p-btn"
-          title="Код для друга вне сети (P2P)"
-          aria-label="Код для друга вне сети (P2P)"
-          onclick={() => (showP2p = true)}
-        >
-          <Icon name="send" size={15} />
+        <button class="btn small p2p-btn" onclick={() => (showP2p = true)}>
+          <Icon name="send" size={16} />Пригласить (P2P)
         </button>
       {/if}
     </div>
@@ -328,52 +326,46 @@
     font-size: 12px;
   }
 
-  /* --- compact server address bar --- */
-  .server-bar {
+  /* --- server name + address card: one wrapper owns all outer spacing
+     (12px from both sidebar edges, 14px above the name, 12px below the
+     block, 8px between rows) so every row aligns exactly. --- */
+  .server-block {
     display: flex;
-    gap: 6px;
-    margin: 10px 12px 0;
-  }
-  .addr-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 14px 12px 12px;
+  }
+  .server-name {
+    text-align: center;
+    font-size: 17px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .addr {
+    padding: 10px 12px;
+    text-align: left;
     background: var(--bg-input);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     cursor: pointer;
-    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     color: var(--text);
   }
-  .addr-main:hover {
-    border-color: var(--accent);
-  }
-  .server-name {
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .addr-value {
-    flex: 1;
-    min-width: 0;
-    color: var(--text-dim);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .addr-main :global(svg) {
-    flex: none;
-    color: var(--text-dim);
-  }
   .p2p-btn {
-    flex: none;
-    width: 36px;
-    height: auto;
-    align-self: stretch;
+    align-self: flex-start;
+  }
+  .addr .value {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
 
   /* --- current channel header --- */
@@ -382,6 +374,8 @@
     align-items: center;
     gap: 8px;
     padding: 12px 14px 4px;
+    /* Divider between the server/P2P block above and the channel header. */
+    border-top: 1px solid var(--border);
   }
   .ch-title {
     display: flex;
@@ -403,6 +397,9 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* Never a horizontal bar here: any fractional overflow (speaking
+       ring shadow, delete badges) must not spawn a grey scrollbar. */
+    overflow-x: hidden;
     padding: 6px 10px 10px;
     display: flex;
     flex-direction: column;
@@ -568,7 +565,12 @@
     overflow-x: auto;
     /* Room for the chip delete badges that stick out past the chip. */
     padding: 6px 6px 2px 2px;
-    scrollbar-width: thin;
+    /* No visible scrollbar — it flashed grey whenever switching channels
+       scrolled the active chip into view. Wheel/shift-wheel still scroll. */
+    scrollbar-width: none;
+  }
+  .chips::-webkit-scrollbar {
+    display: none;
   }
   .chip-wrap {
     position: relative;

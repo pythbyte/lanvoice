@@ -168,6 +168,21 @@ fn clean_reply(reply: Option<ReplyInfo>) -> Option<ReplyInfo> {
     })
 }
 
+/// Sanitize a client-supplied stable identity: ASCII alphanumerics and
+/// dashes only, at least 8 chars to count as an identity at all.
+fn clean_client_id(id: String) -> String {
+    let cleaned: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(64)
+        .collect();
+    if cleaned.len() >= 8 {
+        cleaned
+    } else {
+        String::new()
+    }
+}
+
 fn clean_avatar(avatar: Option<String>) -> Option<String> {
     let avatar = avatar?;
     if avatar.len() > MAX_AVATAR {
@@ -444,7 +459,7 @@ async fn session(socket: WebSocket, shared: Shared) {
     let mut stop = shared.stop.clone();
 
     let hello = tokio::time::timeout(Duration::from_secs(10), read_envelope(&mut stream)).await;
-    let (version, name, password, avatar, about, color) = match hello {
+    let (version, name, password, avatar, about, color, client_id) = match hello {
         Ok(Some(Envelope {
             v,
             msg:
@@ -454,6 +469,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                     avatar,
                     about,
                     color,
+                    client_id,
                 },
         })) => (
             v,
@@ -462,6 +478,7 @@ async fn session(socket: WebSocket, shared: Shared) {
             clean_avatar(avatar),
             clean(&about, 120),
             clean_color(&color),
+            clean_client_id(client_id),
         ),
         _ => return,
     };
@@ -512,6 +529,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                 color,
                 admin: hub.peers.is_empty(),
                 server_muted: false,
+                client_id,
             };
             let peers: Vec<PeerInfo> = hub.peers.values().map(|p| p.info.clone()).collect();
             hub.broadcast(&Message::PeerJoined { peer: info.clone() }, |_| true);
@@ -698,11 +716,13 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
             avatar,
             about,
             color,
+            client_id,
         } => {
             let name = clean(&name, 32);
             let avatar = clean_avatar(avatar);
             let about = clean(&about, 120);
             let color = clean_color(&color);
+            let client_id = clean_client_id(client_id);
             let updated = hub.peers.get_mut(id).map(|p| {
                 if !name.is_empty() {
                     p.info.name = name;
@@ -710,6 +730,9 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 p.info.avatar = avatar;
                 p.info.about = about;
                 p.info.color = color;
+                if !client_id.is_empty() {
+                    p.info.client_id = client_id;
+                }
                 p.info.clone()
             });
             if let Some(peer) = updated {

@@ -59,6 +59,65 @@ export function loadHistory(key: string): ChatItem[] | null {
   }
 }
 
+/** Last-seen profile per stable client id for one server. Persisted
+ * separately from the messages so history from previous visits can show
+ * author avatars even when the author is offline now — the per-connection
+ * session id in old messages changes on every rejoin, the client id
+ * does not. */
+export interface StoredAuthor {
+  name: string;
+  avatar: string | null;
+  updatedAt: number;
+}
+
+const AUTHORS_PREFIX = 'lanvoice.authors.v1:';
+const MAX_AUTHORS_BYTES = 1_500_000;
+
+function authorsStoreKey(key: string): string {
+  return AUTHORS_PREFIX + encodeURIComponent(key);
+}
+
+export function loadAuthors(key: string): Record<string, StoredAuthor> {
+  try {
+    const raw = localStorage.getItem(authorsStoreKey(key));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, StoredAuthor> = {};
+    for (const [clientId, value] of Object.entries(parsed)) {
+      if (!clientId || clientId.length > 64) continue;
+      const v = value as Partial<StoredAuthor>;
+      if (typeof v?.name !== 'string') continue;
+      const avatar =
+        typeof v.avatar === 'string' && v.avatar.length <= 262_144 ? v.avatar : null;
+      out[clientId] = {
+        name: v.name,
+        avatar,
+        updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveAuthors(key: string, authors: Record<string, StoredAuthor>): void {
+  try {
+    const entries = Object.entries(authors).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    let json = JSON.stringify(Object.fromEntries(entries));
+    while (json.length > MAX_AUTHORS_BYTES && entries.length > 1) {
+      entries.pop();
+      json = JSON.stringify(Object.fromEntries(entries));
+    }
+    if (json.length <= MAX_AUTHORS_BYTES) {
+      localStorage.setItem(authorsStoreKey(key), json);
+    }
+  } catch {
+    // Storage full/blocked: the cache is best-effort.
+  }
+}
+
 export function saveHistory(key: string, serverName: string, items: ChatItem[]): void {
   try {
     let trimmed = items.slice(-MAX_ITEMS);

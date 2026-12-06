@@ -42,6 +42,10 @@ export interface Settings {
   uiScale: number;
   /** First-run setup (profile + devices) completed. */
   onboardingDone: boolean;
+  /** Stable client-generated identity, sent to the server in Hello/profile
+   * so chat history can recognise this client's author (and show their
+   * avatar) across sessions, unlike the per-connection session id. */
+  clientId: string;
   /** Post-first-join appearance sheet already shown/dismissed. */
   themePromptSeen: boolean;
 }
@@ -94,10 +98,23 @@ const defaults: Settings = {
   soundVolume: 0.6,
   uiScale: 1,
   onboardingDone: false,
-  themePromptSeen: false
+  themePromptSeen: false,
+  // Placeholder: load() always replaces it with a generated/persisted id.
+  clientId: ''
 };
 
 const KEY = 'lanvoice.settings';
+
+function makeClientId(): string {
+  const c = globalThis.crypto;
+  if (c && 'randomUUID' in c && typeof c.randomUUID === 'function') return c.randomUUID();
+  const part = () => Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
+  return `c-${Date.now().toString(36)}-${part()}${part()}`;
+}
+
+function validClientId(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(v);
+}
 
 function load(): Settings {
   try {
@@ -153,12 +170,13 @@ function load(): Settings {
       soundVolume: num('soundVolume', 0, 1),
       uiScale: Math.round(num('uiScale', 0.75, 1.25) * 20) / 20,
       onboardingDone: typeof raw.onboardingDone === 'boolean' ? raw.onboardingDone : migrated,
+      clientId: validClientId(raw.clientId) ? raw.clientId : makeClientId(),
       themePromptSeen:
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated
     };
     return merged;
   } catch {
-    return { ...defaults };
+    return { ...defaults, clientId: makeClientId() };
   }
 }
 

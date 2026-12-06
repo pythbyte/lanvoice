@@ -24,7 +24,11 @@ export interface Session {
 }
 
 export interface PeerView {
+  /** Per-connection session id assigned by the server. */
   id: string;
+  /** Stable client-generated identity (survives reconnects); '' for
+   * older clients that do not send one. */
+  clientId: string;
   name: string;
   channel: string;
   state: MediaState;
@@ -54,7 +58,13 @@ export interface LocalView {
 
 export interface ChatItem {
   id: string;
+  /** Session id of the author at send time (stale after they rejoin). */
   from: string;
+  /** Stable client identity of the author, when known — this is what
+   * persisted history uses to find the avatar across sessions. */
+  clientId?: string;
+  /** Stable client identity of the DM counterpart (own DMs only). */
+  toClientId?: string;
   name: string;
   text: string;
   ts: number;
@@ -73,6 +83,8 @@ export interface Transfer {
   name: string;
   size: number;
   from: string;
+  /** Stable client identity of the sender, when known. */
+  fromClientId?: string;
   fromName: string;
   to: string;
   toName: string;
@@ -157,6 +169,14 @@ export const peers = writable<Record<string, PeerView>>({});
 export const peerStats = writable<Record<string, PeerStats>>({});
 export const localStats = writable<LocalStats>({ ...initialLocalStats });
 export const channels = writable<ChannelInfo[]>([]);
+/** Last-seen profile per stable client id for the current server, so
+ * persisted messages from previous visits can render their author's
+ * avatar even when that author is currently offline. */
+export interface AuthorAvatar {
+  name: string;
+  avatar: string | null;
+}
+export const authorAvatars = writable<Record<string, AuthorAvatar>>({});
 export const local = writable<LocalView>({ ...initialLocal });
 export const chat = writable<ChatItem[]>([]);
 export const transfers = writable<Transfer[]>([]);

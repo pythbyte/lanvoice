@@ -28,6 +28,7 @@ async fn hello(addr: std::net::SocketAddr, password: Option<&str>) -> String {
         avatar: None,
         about: String::new(),
         color: String::new(),
+        client_id: String::new(),
     });
     socket.send(Wire::Text(hello)).await.unwrap();
     match tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await {

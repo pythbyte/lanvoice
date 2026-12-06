@@ -323,6 +323,7 @@ pub async fn connect(
     avatar: Option<String>,
     about: Option<String>,
     color: Option<String>,
+    client_id: String,
     generation: u64,
 ) -> Result<(), String> {
     drop_connection(&state);
@@ -376,6 +377,7 @@ pub async fn connect(
         avatar,
         about: about.unwrap_or_default(),
         color: color.unwrap_or_default(),
+        client_id,
     });
     sink.send(Wire::Text(hello))
         .await

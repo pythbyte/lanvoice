@@ -16,6 +16,7 @@
   } from '../core/controller';
   import { settings } from '../core/settings';
   import {
+    authorAvatars,
     chat,
     dmTarget,
     mentionInsert,
@@ -101,16 +102,49 @@
     input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
   });
 
-  function who(id: string): { avatar: string | null } {
-    if (id === $session.meId) return { avatar: $settings.avatar };
-    const p = $peers[id];
-    return { avatar: p?.avatar ?? null };
+  /** A message is mine by session id (live) or by stable client id
+   * (persisted history from previous visits, where session ids rotated). */
+  function isMine(item: ChatItem): boolean {
+    return (
+      item.from === $session.meId || (!!item.clientId && item.clientId === $settings.clientId)
+    );
   }
 
-  function openMenu(e: MouseEvent, id: string) {
-    if (id === $session.meId || !$peers[id]) return;
+  function who(id: string, clientId?: string, name?: string): { avatar: string | null } {
+    if (id === $session.meId || (clientId && clientId === $settings.clientId)) {
+      return { avatar: $settings.avatar };
+    }
+    const direct = $peers[id];
+    if (direct) return { avatar: direct.avatar };
+    if (clientId) {
+      const byClient = Object.values($peers).find((p) => p.clientId === clientId);
+      if (byClient) return { avatar: byClient.avatar };
+      const cached = $authorAvatars[clientId];
+      if (cached) return { avatar: cached.avatar };
+    }
+    // Legacy history without client ids: unique name match against the
+    // current room / the author cache.
+    if (name) {
+      const byName = Object.values($peers).filter((p) => p.name === name);
+      if (byName.length === 1) return { avatar: byName[0].avatar };
+      const cachedByName = Object.values($authorAvatars).filter((a) => a.name === name);
+      if (cachedByName.length === 1) return { avatar: cachedByName[0].avatar };
+    }
+    return { avatar: null };
+  }
+
+  function openMenu(e: MouseEvent, id: string, clientId?: string) {
+    // Historical author ids are stale session ids: resolve to the
+    // author's current session via the stable client id when needed.
+    const targetId =
+      $peers[id] && id !== $session.meId
+        ? id
+        : clientId
+          ? Object.values($peers).find((p) => p.clientId === clientId && p.id !== $session.meId)?.id
+          : undefined;
+    if (!targetId) return;
     e.preventDefault();
-    menu.set({ id, x: e.clientX, y: e.clientY });
+    menu.set({ id: targetId, x: e.clientX, y: e.clientY });
   }
 
   const feed = $derived.by(() => {
@@ -231,7 +265,11 @@
     // reply to a DM belongs in that DM (and vice versa), never wherever
     // the DM chip happens to point right now.
     if (item.direct) {
-      dmTarget.set(item.from === $session.meId ? item.to : item.from);
+      const otherClientId = isMine(item) ? item.toClientId : item.clientId;
+      const currentId = otherClientId
+        ? Object.values($peers).find((p) => p.clientId === otherClientId)?.id
+        : undefined;
+      dmTarget.set(currentId ?? (isMine(item) ? item.to : item.from));
     } else {
       dmTarget.set(null);
     }
@@ -448,15 +486,15 @@
         {#if entry.item.system}
           <div class="system dim">{@render richText(entry.item.text)}</div>
         {:else}
-          {@const w = who(entry.item.from)}
+          {@const w = who(entry.item.from, entry.item.clientId, entry.item.name)}
           <div class="msg" id={`msg-${entry.item.id}`} class:direct={entry.item.direct}>
             <span
               class="avatar-hit"
               role="presentation"
-              title={entry.item.from === $session.meId ? '' : 'Упомянуть в чате'}
+              title={isMine(entry.item) ? '' : 'Упомянуть в чате'}
               onclick={() =>
-                entry.item.from !== $session.meId && mentionUser(entry.item.name)}
-              oncontextmenu={(e) => openMenu(e, entry.item.from)}
+                !isMine(entry.item) && mentionUser(entry.item.name)}
+              oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}
             >
               <Avatar name={entry.item.name} src={w.avatar} size={34} />
             </span>
@@ -465,14 +503,14 @@
                 <b
                   class="author"
                   role="presentation"
-                  title={entry.item.from === $session.meId ? '' : 'Упомянуть в чате'}
+                  title={isMine(entry.item) ? '' : 'Упомянуть в чате'}
                   onclick={() =>
-                    entry.item.from !== $session.meId && mentionUser(entry.item.name)}
-                  oncontextmenu={(e) => openMenu(e, entry.item.from)}>{@render richText(entry.item.name)}</b
+                    !isMine(entry.item) && mentionUser(entry.item.name)}
+                  oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(entry.item.name)}</b
                 >
                 {#if entry.item.direct}
                   <span class="tag">
-                    {entry.item.from === $session.meId
+                    {isMine(entry.item)
                       ? `ЛС → ${entry.item.toName}`
                       : 'ЛС → вам'}
                   </span>

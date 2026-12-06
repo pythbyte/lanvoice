@@ -5,11 +5,20 @@ import type { MediaState } from "./MediaState";
 import type { PeerInfo } from "./PeerInfo";
 import type { ReplyInfo } from "./ReplyInfo";
 
-export type Message = { "type": "hello", "payload": { name: string, password: string | null, avatar: string | null, about: string, color: string, } } | { "type": "welcome", "payload": { id: string, channel: string, channels: Array<ChannelInfo>, peers: Array<PeerInfo>, admin: boolean, 
+export type Message = { "type": "hello", "payload": { name: string, password: string | null, avatar: string | null, about: string, color: string, 
+/**
+ * Stable client identity (see PeerInfo.client_id).
+ */
+client_id: string, } } | { "type": "welcome", "payload": { id: string, channel: string, channels: Array<ChannelInfo>, peers: Array<PeerInfo>, admin: boolean, 
 /**
  * Human-readable room name set by whoever hosts the server.
  */
-server_name: string, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, } } | { "type": "server_mute", "payload": { target: string, muted: boolean, } } | { "type": "set_state", "payload": { state: MediaState, } } | { "type": "signal", "payload": { to: string, from: string, data: Record<string, unknown>, } } | { "type": "watch", "payload": { to: string, from: string, watch: boolean, 
+server_name: string, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, 
+/**
+ * Stable client identity (see PeerInfo.client_id); servers keep
+ * the previously-seen value when this is empty.
+ */
+client_id: string, } } | { "type": "server_mute", "payload": { target: string, muted: boolean, } } | { "type": "set_state", "payload": { state: MediaState, } } | { "type": "signal", "payload": { to: string, from: string, data: Record<string, unknown>, } } | { "type": "watch", "payload": { to: string, from: string, watch: boolean, 
 /**
  * Which gated track this refers to: "cam", or anything else
  * (including omitted by older clients) meaning the screen share.

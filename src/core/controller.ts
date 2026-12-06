@@ -13,7 +13,14 @@ import {
   listDevices,
   stopStream
 } from './media';
-import { historyKeyFor, loadHistory, saveHistory } from './history';
+import {
+  historyKeyFor,
+  loadAuthors,
+  loadHistory,
+  saveAuthors,
+  saveHistory,
+  type StoredAuthor
+} from './history';
 import { getActiveP2pChannel } from './p2p';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { playSound, unlockSounds } from './sounds';
@@ -34,6 +41,7 @@ import {
   type Settings
 } from './settings';
 import {
+  authorAvatars,
   capturing,
   channels,
   chat,
@@ -234,6 +242,7 @@ function notice(text: string): void {
 function toView(info: PeerInfo, prev?: PeerView): PeerView {
   return {
     id: info.id,
+    clientId: info.client_id ?? '',
     name: info.name,
     channel: info.channel,
     state: info.state,
@@ -593,8 +602,16 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   if (!returning) {
     // Fresh join: restore this server's persisted history (messages and
     // images only) from local storage instead of starting from an
-    // empty chat — search then spans previous visits too.
-    chat.set(loadHistory(historyKeyFor(session.get())) ?? []);
+    // empty chat — search then spans previous visits too. The per-server
+    // author cache (by stable client id) makes those old messages show
+    // their authors' avatars again.
+    const key = historyKeyFor(session.get());
+    currentAuthorsKey = key;
+    currentAuthors = loadAuthors(key);
+    publishAuthors(false);
+    for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
+    rememberAuthor(settings.get().clientId, session.get().meName, settings.get().avatar);
+    chat.set(loadHistory(key) ?? []);
     transfers.set([]);
     dmTarget.set(null);
     unread.set(0);
@@ -657,6 +674,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
 function onPeerJoined(info: PeerInfo): void {
   engine?.setForcedMuted(info.id, info.server_muted);
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
+  rememberAuthor(info.client_id, info.name, info.avatar);
   if (info.channel === session.get().channel) {
     notice(`${info.name} подключился`);
     if (info.state.screen) notifyStreamStarted(info.name);
@@ -669,6 +687,7 @@ function onPeerJoined(info: PeerInfo): void {
 function onPeerUpdated(info: PeerInfo): void {
   const ses = session.get();
   if (info.id === ses.meId) {
+    rememberAuthor(info.client_id, info.name, info.avatar);
     const moved = ses.channel !== info.channel;
     session.update((s) => ({
       ...s,
@@ -696,6 +715,7 @@ function onPeerUpdated(info: PeerInfo): void {
   engine?.setForcedMuted(info.id, info.server_muted);
   const prev = peers.get()[info.id];
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
+  rememberAuthor(info.client_id, info.name, info.avatar);
   // Keep the received stream and the screen-audio attachment: tracks coming
   // from WebRTC are reused across replaceTrack() and never emit ontrack()
   // again, so clearing them here would break a repeated screen share.
@@ -734,6 +754,45 @@ function onPeerLeft(id: string): void {
 }
 
 // --- Persistent per-server history (messages + images only) ---
+// Authors are remembered by stable client id (per server) so persisted
+// messages keep their avatars across sessions: session ids rotate on
+// every join, client ids do not.
+let currentAuthors: Record<string, StoredAuthor> = {};
+let currentAuthorsKey = '';
+
+function publishAuthors(persist: boolean = true): void {
+  authorAvatars.set(
+    Object.fromEntries(
+      Object.entries(currentAuthors).map(([id, a]) => [id, { name: a.name, avatar: a.avatar }])
+    )
+  );
+  if (persist && currentAuthorsKey) saveAuthors(currentAuthorsKey, currentAuthors);
+}
+
+function rememberAuthor(clientId: string | undefined, name: string, avatar: string | null): void {
+  if (!clientId) return;
+  const prev = currentAuthors[clientId];
+  currentAuthors[clientId] = { name, avatar, updatedAt: Date.now() };
+  // PeerUpdated also fires on mute/camera toggles — only publish (and
+  // write storage) when the profile actually changed.
+  if (prev && prev.name === name && prev.avatar === avatar) return;
+  publishAuthors();
+}
+
+/** Stable client id for a message author: by session id when they are
+ * currently present, else by unique current name match (legacy history
+ * written before client ids existed), else undefined. */
+function resolveClientId(fromId: string, fromName?: string): string | undefined {
+  if (fromId === session.get().meId) return settings.get().clientId || undefined;
+  const all = peers.get();
+  if (all[fromId]?.clientId) return all[fromId].clientId;
+  if (fromName) {
+    const matches = Object.values(all).filter((p) => p.name === fromName && p.clientId);
+    if (matches.length === 1) return matches[0].clientId;
+  }
+  return undefined;
+}
+
 let historySaveTimer: number | undefined;
 const cachedImagePaths = new Map<string, string>();
 
@@ -745,7 +804,9 @@ async function persistHistory(): Promise<void> {
   const items: ChatItem[] = chat
     .get()
     .filter((i) => !i.system)
-    .map((i) => ({ ...i }));
+    // Enrich legacy entries (written before stable client ids) from the
+    // currently-present authors so they gain a durable identity on save.
+    .map((i) => ({ ...i, clientId: i.clientId ?? resolveClientId(i.from, i.name) }));
   for (const t of transfers.get()) {
     if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(t.name) || !t.path) continue;
     let path = t.path;
@@ -769,6 +830,8 @@ async function persistHistory(): Promise<void> {
     items.push({
       id: t.id,
       from: t.from,
+      clientId: t.fromClientId ?? resolveClientId(t.from, t.fromName),
+      toClientId: t.to ? peers.get()[t.to]?.clientId || undefined : undefined,
       name: t.fromName,
       text: '',
       ts: t.ts,
@@ -802,6 +865,7 @@ function onChat(p: Payload<'chat'>): void {
     {
       id: p.id || uid(),
       from: p.from,
+      clientId: resolveClientId(p.from, p.name),
       name: p.name,
       text: p.text,
       ts: p.ts,
@@ -822,11 +886,14 @@ function onDirect(p: Payload<'direct'>): void {
     activityAlert(`${p.name} · личное сообщение`, p.text);
   }
   const other = peers.get()[mine ? p.to : p.from];
+  const authorClientId = resolveClientId(p.from, p.name);
   chat.update((items) => [
     ...items,
     {
       id: p.id || uid(),
       from: p.from,
+      clientId: authorClientId,
+      toClientId: mine ? other?.clientId || undefined : authorClientId,
       name: p.name,
       text: p.text,
       ts: p.ts,
@@ -877,6 +944,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     name: offer.name,
     size: offer.size,
     from: offer.from,
+    fromClientId: resolveClientId(offer.from, fromName),
     fromName,
     to: p.to ?? '',
     toName: p.to ? session.get().meName : '',
@@ -1325,6 +1393,7 @@ async function openSocket(o: ConnectParams, generation: number): Promise<boolean
     profile.avatar,
     profile.about,
     '',
+    profile.clientId,
     generation
   );
   return generation === activeGeneration;
@@ -1401,7 +1470,8 @@ export async function connectP2p(nameRaw: string, password: string): Promise<voi
         password: password || null,
         avatar: profile.avatar,
         about: profile.about,
-        color: ''
+        color: '',
+        client_id: profile.clientId
       }
     });
   } catch (e) {
@@ -1910,7 +1980,13 @@ function pushProfile(): void {
   const s = settings.get();
   void post({
     type: 'update_profile',
-    payload: { name: s.name.trim() || 'User', avatar: s.avatar, about: s.about, color: '' }
+    payload: {
+      name: s.name.trim() || 'User',
+      avatar: s.avatar,
+      about: s.about,
+      color: '',
+      client_id: s.clientId
+    }
   });
 }
 

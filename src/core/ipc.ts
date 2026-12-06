@@ -101,8 +101,9 @@ export const ipc = {
     avatar: string | null,
     about: string,
     color: string,
+    clientId: string,
     generation: number
-  ) => invoke<void>('connect', { addr, name, password, avatar, about, color, generation }),
+  ) => invoke<void>('connect', { addr, name, password, avatar, about, color, clientId, generation }),
   disconnect: () => {
     if (p2pDc) {
       clearP2pTransport();

@@ -38,6 +38,12 @@ pub struct PeerInfo {
     pub admin: bool,
     #[serde(default)]
     pub server_muted: bool,
+    /// Stable client-generated identity (survives reconnects, unlike the
+    /// per-connection `id`): lets other clients recognise the same author
+    /// in persisted chat history and restore their avatar. Empty for
+    /// older clients.
+    #[serde(default)]
+    pub client_id: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
@@ -92,6 +98,9 @@ pub enum Message {
         about: String,
         #[serde(default)]
         color: String,
+        /// Stable client identity (see PeerInfo.client_id).
+        #[serde(default)]
+        client_id: String,
     },
     Welcome {
         id: String,
@@ -133,6 +142,10 @@ pub enum Message {
         avatar: Option<String>,
         about: String,
         color: String,
+        /// Stable client identity (see PeerInfo.client_id); servers keep
+        /// the previously-seen value when this is empty.
+        #[serde(default)]
+        client_id: String,
     },
     ServerMute {
         target: String,
@@ -243,6 +256,7 @@ mod tests {
             avatar: None,
             about: String::new(),
             color: String::new(),
+            client_id: "client-1".into(),
         };
         let text = Envelope::encode(&msg);
         assert!(text.contains("\"type\":\"hello\""));
