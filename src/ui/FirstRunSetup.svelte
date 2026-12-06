@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ensureCameraPermission,
     refreshDevices,
     setMonitor,
     startMicTest,
@@ -30,6 +31,26 @@
   let about = $state($settings.about);
 
   const displayName = $derived(name.trim() || 'User');
+
+  // Camera permission: enumerateDevices() returns empty ids/labels for
+  // videoinput until getUserMedia({video}) has been granted once, so the
+  // camera list stays hidden until the user clicks the picker and the
+  // permission request goes out; only then is the list refreshed.
+  const cameraGranted = $derived($devices.cameras.some((d) => d.label));
+  let cameraRequesting = $state(false);
+  let cameraAccessDenied = $state(false);
+
+  async function requestCameraOnInteract(e: Event) {
+    if (cameraGranted || cameraRequesting) return;
+    // Keep the (still empty) picker closed until permission resolves;
+    // the next click opens it with the real list.
+    e.preventDefault();
+    cameraRequesting = true;
+    cameraAccessDenied = false;
+    const ok = await ensureCameraPermission();
+    cameraRequesting = false;
+    if (!ok) cameraAccessDenied = true;
+  }
 
   onMount(() => {
     void refreshDevices();
@@ -140,11 +161,28 @@
             <select
               class="input"
               value={$settings.cameraId}
+              onpointerdown={requestCameraOnInteract}
+              onfocus={requestCameraOnInteract}
               onchange={(e) => updateSettings({ cameraId: e.currentTarget.value })}
             >
               <option value="">По умолчанию</option>
-              {#each $devices.cameras as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
+              {#if cameraGranted}
+                {#each $devices.cameras as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
+              {/if}
             </select>
+            {#if cameraRequesting}
+              <div class="dim small-text">Запрашиваем доступ к камере…</div>
+            {:else if cameraAccessDenied}
+              <div class="dim small-text">
+                Доступ к камере не получен. Нажмите на список ещё раз или разрешите
+                камеру в настройках Windows.
+              </div>
+            {:else if !cameraGranted}
+              <div class="dim small-text">
+                Нажмите на этот список, чтобы разрешить доступ к камере, — после
+                этого здесь появятся ваши камеры.
+              </div>
+            {/if}
           </label>
 
           <label>

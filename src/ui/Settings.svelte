@@ -8,6 +8,7 @@
     updateSettings
   } from '../core/controller';
   import {
+    resetAppToFirstRun,
     resolveScreenQuality,
     screenPresets,
     settings,
@@ -40,6 +41,8 @@
   // HotkeySettings reports capture state so Escape cancels the capture
   // instead of closing this modal (see onKey below).
   let keysCapturing = $state(false);
+  // Two-step confirmation for the destructive settings reset (debug box).
+  let confirmReset = $state(false);
 
   const quality = $derived(resolveScreenQuality($settings));
 
@@ -160,6 +163,23 @@
               <button class="btn small" onclick={ondebugfirstrun}>
                 Запустить первичную настройку
               </button>
+            </div>
+            <div class="dim small-text">
+              Полный сброс: сохранённые настройки (профиль, устройства, горячие
+              клавиши, TURN, тема) и локальная история чата будут забыты,
+              приложение перезапустится, и со следующего запуска снова пойдёт
+              мастер первичной настройки.
+            </div>
+            <div>
+              <button
+                class="btn small"
+                onclick={() => (confirmReset ? resetAppToFirstRun() : (confirmReset = true))}
+              >
+                {confirmReset ? 'Точно сбросить всё? Нажмите ещё раз' : 'Сбросить всё и перезапустить'}
+              </button>
+              {#if confirmReset}
+                <button class="btn small" onclick={() => (confirmReset = false)}>Отмена</button>
+              {/if}
             </div>
           </div>
         {/if}

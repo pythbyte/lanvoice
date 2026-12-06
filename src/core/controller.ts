@@ -11,6 +11,7 @@ import {
   applyScreenQuality,
   errorText,
   listDevices,
+  requestCameraPermission,
   stopStream
 } from './media';
 import {
@@ -1930,6 +1931,19 @@ export async function refreshDevices(): Promise<void> {
   } catch {
     return;
   }
+}
+
+/** Ask for camera permission so enumerateDevices() returns real camera
+ * ids/labels (before any grant they come back empty), then refresh the
+ * device list. Returns false when permission was denied/unavailable. */
+export async function ensureCameraPermission(): Promise<boolean> {
+  try {
+    await requestCameraPermission();
+  } catch {
+    return false;
+  }
+  await refreshDevices();
+  return true;
 }
 
 async function restartMic(): Promise<void> {

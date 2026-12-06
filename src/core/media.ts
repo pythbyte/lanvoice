@@ -54,6 +54,13 @@ export async function acquireCamera(s: Settings): Promise<MediaStream> {
   }
 }
 
+/** Trigger the camera permission prompt — thereby unlocking real device
+ * ids/labels in enumerateDevices() — without keeping the camera open. */
+export async function requestCameraPermission(): Promise<void> {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+  stopStream(stream);
+}
+
 function screenConstraints(q: ScreenQuality): MediaTrackConstraints {
   const video: MediaTrackConstraints = { frameRate: { ideal: q.fps, max: q.fps } };
   if (q.height > 0) video.height = { ideal: q.height, max: q.height };

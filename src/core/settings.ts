@@ -95,7 +95,7 @@ const defaults: Settings = {
   echoCancellation: false,
   noiseSuppression: true,
   autoGain: false,
-  theme: 'dark',
+  theme: 'light',
   screenPreset: 'high',
   screenHeight: 1080,
   screenFps: 30,
@@ -254,3 +254,23 @@ settings.subscribe((value) => {
     return;
   }
 });
+
+/** Full reset: forget every persisted `lanvoice.*` localStorage entry
+ * (settings, chat history index/entries, author cache) and reload the
+ * app. load() then falls back to defaults with onboardingDone=false, so
+ * the next start behaves like a fresh first launch (wizard, theme
+ * prompt, generated client id, empty history). Cached chat-image files
+ * on disk become orphaned but unreachable. */
+export function resetAppToFirstRun(): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('lanvoice.')) keys.push(key);
+    }
+    for (const key of keys) localStorage.removeItem(key);
+  } catch {
+    // Storage unavailable: nothing sensible to fall back to but reload.
+  }
+  window.location.reload();
+}
