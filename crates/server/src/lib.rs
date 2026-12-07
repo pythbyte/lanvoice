@@ -557,6 +557,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                 peers,
                 admin: hub.peers.get(&id).map(|p| p.info.admin).unwrap_or(false),
                 server_name: hub.name.clone(),
+                password_protected: hub.password.is_some(),
             })
         }
     };

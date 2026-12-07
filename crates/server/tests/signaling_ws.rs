@@ -58,6 +58,13 @@ async fn wrong_password_denied_right_one_welcomed() {
     // No throttling: the correct password still works right away.
     let welcome = hello(addr, Some("secret")).await;
     assert!(welcome.contains("\"type\":\"welcome\""), "got: {welcome}");
+    // The flag (never the password) lets clients publish accurate listing
+    // metadata for rooms they host.
+    assert!(
+        welcome.contains("\"password_protected\":true"),
+        "got: {welcome}"
+    );
+    assert!(!welcome.contains("secret"), "password must not leak: {welcome}");
 }
 
 #[tokio::test]
@@ -101,4 +108,8 @@ async fn open_room_welcomes_without_password() {
 
     let welcome = hello(addr, None).await;
     assert!(welcome.contains("\"type\":\"welcome\""), "got: {welcome}");
+    assert!(
+        welcome.contains("\"password_protected\":false"),
+        "got: {welcome}"
+    );
 }

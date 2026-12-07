@@ -632,6 +632,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     admin: p.admin,
     serverMuted: false,
     serverName: p.server_name ?? '',
+    passwordProtected: p.password_protected ?? false,
     reconnectAttempt: 0,
     reconnectDelayMs: 0
   }));

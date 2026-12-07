@@ -12,6 +12,9 @@ export interface Session {
   addr: string;
   shareAddr: string;
   serverName: string;
+  /** Whether the current room requires a password (from Welcome). The
+   * hosting client publishes this flag in its public listing. */
+  passwordProtected: boolean;
   meId: string;
   meName: string;
   channel: string;
@@ -123,6 +126,7 @@ export const initialSession: Session = {
   addr: '',
   shareAddr: '',
   serverName: '',
+  passwordProtected: false,
   meId: '',
   meName: '',
   channel: '',

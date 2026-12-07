@@ -1,5 +1,6 @@
 import { getIceServers } from './rtc';
 import { DEFAULT_SIGNALING_URL } from './settings';
+import { peers } from './state';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -12,6 +13,26 @@ export interface HostInvite {
   code: string | null;
   status: string;
   guests: HostGuest[];
+  /** Whether this room is published in the signaling server's public
+   * listing (clients see it in the general server list). */
+  public: boolean;
+}
+
+/** Public-listing metadata published to the signaling server when a
+ * room code is created. The room password itself is never sent — only
+ * whether one is set. */
+export interface HostPublicMeta {
+  public?: boolean;
+  name?: string;
+  passwordProtected?: boolean;
+}
+
+/** One room from the signaling server's public listing (`GET /rooms`). */
+export interface PublicRoom {
+  code: string;
+  name: string;
+  password_protected: boolean;
+  peers: number;
 }
 
 export const hostInvite = writable<HostInvite | null>(null);
@@ -222,6 +243,60 @@ export function inviteLink(code: string): string {
   return `lanvoice://join/${code}`;
 }
 
+/** HTTP base of the signaling server derived from its WebSocket URL
+ * (`wss://host/signal` -> `https://host`), or null when unparseable. */
+function signalingHttpBase(): string | null {
+  try {
+    const u = new URL(currentSignalingUrl());
+    u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+    u.pathname = u.pathname.replace(/\/signal\/?$/, '');
+    u.search = '';
+    u.hash = '';
+    return u.toString().replace(/\/$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch the signaling server's public room listing (`GET /rooms`):
+ * rooms whose hosts opted into publishing. Never throws — an older
+ * signaling server without the endpoint (or an unreachable one) simply
+ * yields no rooms, so LAN discovery is unaffected. */
+export async function listPublicRooms(): Promise<PublicRoom[]> {
+  const base = signalingHttpBase();
+  if (!base) return [];
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetch(`${base}/rooms`, {
+      signal: ctrl.signal,
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { rooms?: unknown };
+    if (!Array.isArray(data.rooms)) return [];
+    const out: PublicRoom[] = [];
+    for (const entry of data.rooms) {
+      if (!entry || typeof entry !== 'object') continue;
+      const r = entry as Record<string, unknown>;
+      const code = normalizeRoomCode(typeof r.code === 'string' ? r.code : '');
+      if (!code) continue;
+      const peersRaw = typeof r.peers === 'number' && Number.isFinite(r.peers) ? r.peers : 0;
+      out.push({
+        code,
+        name: typeof r.name === 'string' ? r.name.slice(0, 48) : '',
+        password_protected: r.password_protected === true,
+        peers: Math.max(0, Math.min(100_000, Math.floor(peersRaw)))
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export function normalizeRoomCode(input: string): string | null {
   const s = input.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   if (s.length !== 8) return null;
@@ -361,6 +436,34 @@ let hostLocalUrl = '';
 let guestCounter = 0;
 let hostWait: { resolve: (code: string) => void; reject: (e: Error) => void } | null = null;
 const hostPairings = new Map<string, HostPairing>();
+
+/** Participants in the host's embedded room server: the host itself plus
+ * everyone in the peers store (LAN-direct and bridged guests alike). */
+function roomPeerCount(): number {
+  return Object.keys(peers.get()).length + 1;
+}
+
+let lastReportedPeers = -1;
+
+// Keep the public listing's participant count in step with the room
+// while a code is active (the count only changes on join/leave, so this
+// stays quiet during a call). The server falls back to host+signaling
+// guests when a host never reports.
+peers.subscribe((p) => {
+  const count = Object.keys(p).length + 1;
+  if (count === lastReportedPeers) return;
+  if (!hostSock || !hostInvite.get()?.code) return;
+  lastReportedPeers = count;
+  sendSignal(hostSock, { type: 'update', peers: count });
+});
+
+/** Publish/unpublish the hosted room in the public listing. */
+export function setHostPublic(isPublic: boolean): void {
+  const cur = hostInvite.get();
+  if (cur) hostInvite.set({ ...cur, public: isPublic });
+  lastReportedPeers = roomPeerCount();
+  sendSignal(hostSock, { type: 'update', public: isPublic, peers: lastReportedPeers });
+}
 
 function publishHost(status?: string): void {
   const cur = hostInvite.get();
@@ -527,7 +630,10 @@ function onHostSocketClosed(ws: WebSocket): void {
   }
 }
 
-export async function startHosting(localWsUrl: string): Promise<string> {
+export async function startHosting(
+  localWsUrl: string,
+  meta: HostPublicMeta = {}
+): Promise<string> {
   const existing = hostInvite.get();
   if (hostSock && existing?.code) {
     hostLocalUrl = localWsUrl;
@@ -537,7 +643,13 @@ export async function startHosting(localWsUrl: string): Promise<string> {
   hostLocalUrl = localWsUrl;
   hostPeerId = newId();
   guestCounter = 0;
-  hostInvite.set({ code: null, status: 'Подключаемся к серверу сигналинга…', guests: [] });
+  lastReportedPeers = roomPeerCount();
+  hostInvite.set({
+    code: null,
+    status: 'Подключаемся к серверу сигналинга…',
+    guests: [],
+    public: meta.public ?? false
+  });
   const handler = serial(onHostMessage);
   let ws: WebSocket;
   try {
@@ -563,7 +675,16 @@ export async function startHosting(localWsUrl: string): Promise<string> {
           reject(err);
         }
       };
-      sendSignal(ws, { type: 'host', peer_id: hostPeerId });
+      // Older signaling servers ignore the extra fields (private room,
+      // as before); newer ones record the public-listing metadata.
+      sendSignal(ws, {
+        type: 'host',
+        peer_id: hostPeerId,
+        public: meta.public ?? false,
+        name: meta.name ?? '',
+        password_protected: meta.passwordProtected ?? false,
+        peers: lastReportedPeers
+      });
     });
   } catch (e) {
     closeInvite();
@@ -574,6 +695,7 @@ export async function startHosting(localWsUrl: string): Promise<string> {
 export function closeInvite(): void {
   const ws = hostSock;
   hostSock = null;
+  lastReportedPeers = -1;
   if (hostWait) {
     hostWait.reject(new Error('Отменено'));
     hostWait = null;
