@@ -261,10 +261,6 @@
     const g = gesture;
     gesture = null;
     el.style.transform = '';
-    el.style.left = '';
-    el.style.top = '';
-    el.style.width = '';
-    el.style.height = '';
     try {
       g.captureEl.releasePointerCapture?.(e.pointerId);
     } catch {
@@ -272,6 +268,18 @@
     }
     if (g.candidate) {
       const c = g.candidate;
+      // Pin the committed rect explicitly instead of clearing the inline
+      // styles: Svelte's style: directives are diffed, so a dimension that
+      // did not change across the gesture (resize-preserving moves keep
+      // w/h) would NOT be re-applied after a clear — the window collapsed
+      // to auto size on release. Writing the candidate values (identical
+      // to what the directives render) is correct in both cases.
+      el.style.left = `${c.x * 100}%`;
+      el.style.top = `${c.y * 100}%`;
+      el.style.width = `${c.w * 100}%`;
+      // Minimized windows render at auto height (header only); an inline
+      // height would keep the collapsed window tall and empty.
+      if (!g.start.minimized) el.style.height = `${c.h * 100}%`;
       updateWindow(stableKey, { x: c.x, y: c.y, w: c.w, h: c.h });
     }
   }
