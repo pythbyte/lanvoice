@@ -408,17 +408,29 @@ async function registerBindings(): Promise<void> {
     });
   }
   if (s.overlayKey) {
-    // Debounced: a held key can repeat the global-hotkey press, and a
-    // toggle flipping several times a second just flickers the overlay.
+    // A held key auto-repeats the global-hotkey press, and a toggle
+    // flipping several times a second just flickers the overlay — so
+    // repeat presses are ignored while the key is physically down. A
+    // deliberate re-press after release toggles immediately (the old
+    // fixed 400ms window ate those and read as "the hotkey lags").
+    let held = false;
     let lastToggleAt = 0;
     list.push({
       combo: s.overlayKey,
       down: () => {
         if (capturing.get()) return;
         const now = Date.now();
-        if (now - lastToggleAt < 400) return;
+        // Auto-repeat while held; the 1s cap recovers if a release event
+        // was ever missed (held would otherwise stick forever).
+        if (held && now - lastToggleAt < 1000) return;
+        held = true;
+        // Swallow a same-press double-fire from the plugin, nothing more.
+        if (now - lastToggleAt < 100) return;
         lastToggleAt = now;
         toggleOverlay();
+      },
+      up: () => {
+        held = false;
       }
     });
   }

@@ -384,10 +384,6 @@
         </div>
         <div class="box">
           <b>Оверлей участников</b>
-          <label class="check">
-            <input type="checkbox" checked={$settings.overlayEnabled} onchange={(e) => updateSettings({ overlayEnabled: e.currentTarget.checked })} />
-            Показывать поверх других окон
-          </label>
           <div class="dim small-text">
             Небольшое окно с аватарками и статусами участников текущего канала
             поверх игр и приложений. Видео в оверлее нет — только аватарки,
@@ -402,14 +398,16 @@
               <option value="bottom-right">Снизу справа</option>
             </select>
           </label>
-          <label class="check">
-            <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
-            Пропускать клики мыши (click-through)
-          </label>
-          <div class="dim small-text">
-            Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
-            можно перетаскивать за верхнюю полоску.
-          </div>
+          {#if $settings.developerMode}
+            <label class="check">
+              <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
+              Пропускать клики мыши (click-through)
+            </label>
+            <div class="dim small-text">
+              Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
+              можно перетаскивать за верхнюю полоску.
+            </div>
+          {/if}
           <label>
             <!-- Stored as opacity (0.4..1); the slider speaks transparency
                  (0..60%), so right = more transparent, as labeled. -->
@@ -503,7 +501,11 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding-right: 4px;
+    /* Breathing room for the focus glow (box-shadow spread 3px, outline
+       2px + 2px offset): this scroll container clips descendants at its
+       padding box, and with no left padding the glow was cut off on the
+       left edge of full-width fields. */
+    padding: 6px 6px 14px;
   }
   label {
     display: flex;

@@ -7,6 +7,8 @@
     updateSettings
   } from '../core/controller';
   import { settings } from '../core/settings';
+  import { tick } from 'svelte';
+  import { hostInvite } from '../core/signaling';
   import { channels, local, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -30,6 +32,7 @@
   let editingSelf = $state(false);
   let selfDraft = $state('');
   let renameInput = $state<HTMLInputElement>();
+  let pencilEl = $state<HTMLElement>();
   let copied = $state(false);
   let showP2p = $state(false);
   let confirmId = $state<string | null>(null);
@@ -111,9 +114,21 @@
     editingSelf = true;
   }
 
+  /** Close the rename row and give the pencil its focus back. The pencil
+   * is only visible on card hover/focus and unmounts while editing, so
+   * without this a cancel (mouse now over the collapsed row area, focus
+   * lost with the input) made it vanish until the next hover. */
+  async function cancelRename() {
+    editingSelf = false;
+    await tick();
+    pencilEl?.focus({ preventScroll: true });
+  }
+
   async function commitRename() {
     const clean = selfDraft.trim().slice(0, 32);
     editingSelf = false;
+    await tick();
+    pencilEl?.focus({ preventScroll: true });
     if (clean && clean !== $session.meName) {
       // updateSettings pushes the new profile to the server immediately.
       await updateSettings({ name: clean });
@@ -151,14 +166,22 @@
     el.scrollLeft = next;
   }
 
-  /** What the server block shows under the server name: the shareable
-   * address for the host, the room code for a P2P guest, or the address
-   * they joined by for a direct connection. */
+  /** What the server block shows under the server name: the active room
+   * code when one is open (the host's published code from `hostInvite`, or
+   * the code a P2P guest joined by), otherwise the shareable address for
+   * the host, or the address a direct guest joined by. Closing the code
+   * (or losing the signaling connection) clears `hostInvite.code` and the
+   * block falls back to the address on its own. */
   const serverBlockValue = $derived(
-    $session.hosting
-      ? $session.shareAddr
-      : $session.inviteCode || ($session.addr && $session.addr !== 'p2p' ? $session.addr : '')
+    $hostInvite?.code ||
+      $session.inviteCode ||
+      ($session.hosting
+        ? $session.shareAddr
+        : $session.addr && $session.addr !== 'p2p'
+          ? $session.addr
+          : '')
   );
+  const serverBlockIsCode = $derived(!!($hostInvite?.code || $session.inviteCode));
 
   async function copyValue(value: string) {
     try {
@@ -180,9 +203,7 @@
       <button
         class="addr"
         onclick={() => copyValue(serverBlockValue)}
-        title={!$session.hosting && $session.inviteCode
-          ? 'Скопировать код приглашения'
-          : 'Скопировать адрес'}
+        title={serverBlockIsCode ? 'Скопировать код приглашения' : 'Скопировать адрес'}
       >
         <span class="value">{copied ? 'Скопировано' : serverBlockValue}<Icon name="copy" size={14} /></span>
       </button>
@@ -225,6 +246,7 @@
               {#if m.isMe && !editingSelf}
                 <span
                   class="edit"
+                  bind:this={pencilEl}
                   role="button"
                   tabindex="0"
                   title="Переименовать себя"
@@ -273,11 +295,11 @@
               maxlength="32"
               onkeydown={(e) => {
                 if (e.key === 'Enter') void commitRename();
-                if (e.key === 'Escape') editingSelf = false;
+                if (e.key === 'Escape') void cancelRename();
               }}
             />
             <button class="btn small primary" onclick={() => void commitRename()}>OK</button>
-            <button class="mini" title="Отмена" onclick={() => (editingSelf = false)}>
+            <button class="mini" title="Отмена" onclick={() => void cancelRename()}>
               <Icon name="close" size={13} />
             </button>
           </div>
@@ -612,7 +634,7 @@
     border-color: var(--accent);
   }
   .member-card:hover .edit,
-  .member-card .edit:focus-visible {
+  .member-card .edit:focus {
     opacity: 1;
   }
   .rename {
@@ -624,6 +646,12 @@
   .rename .input {
     flex: 1;
     min-width: 0;
+    /* Compact like the neighbouring .btn.small/.mini controls instead of
+       the global .input padding (9px) which towered over them. */
+    height: 28px;
+    padding: 4px 10px;
+    font-size: 13px;
+    line-height: 18px;
   }
   .empty-hint {
     padding: 10px 12px;
@@ -742,7 +770,12 @@
   .create-row .input {
     flex: 1;
     min-width: 0;
-    height: 100%;
+    /* 28px like .btn.small next to it; the row itself stays 40px (see
+       .create-row) so the footer divider still doesn't shift. */
+    height: 28px;
+    padding: 4px 10px;
+    font-size: 13px;
+    line-height: 18px;
   }
   .confirm-strip {
     display: flex;
