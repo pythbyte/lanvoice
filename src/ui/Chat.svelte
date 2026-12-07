@@ -27,7 +27,6 @@
     session,
     transfers,
     typingPeers,
-    unread,
     type ChatItem,
     type ChatView,
     type Transfer
@@ -52,6 +51,8 @@
   let showSearch = $state(false);
   let query = $state('');
   let searchInput = $state<HTMLInputElement>();
+  let dmListOpen = $state(false);
+  let dmPickerEl = $state<HTMLDivElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
@@ -80,11 +81,23 @@
   }
 
   function selectView(v: ChatView): void {
+    dmListOpen = false;
     chatView.set(v);
   }
 
   function pickDmPerson(id: string): void {
-    if (id) dmTarget.set(id);
+    if (!id) return;
+    dmTarget.set(id);
+    dmListOpen = false;
+  }
+
+  function closeDmListOutside(e: PointerEvent): void {
+    if (!dmListOpen || !dmPickerEl) return;
+    if (e.target instanceof Node && !dmPickerEl.contains(e.target)) dmListOpen = false;
+  }
+
+  function closeDmListOnKey(e: KeyboardEvent): void {
+    if (e.key === 'Escape') dmListOpen = false;
   }
 
   // Who is typing in the current composer context (channel or this DM)?
@@ -285,6 +298,96 @@
         : 'Выберите человека выше, чтобы начать личное сообщение.';
     if (view === 'server') return 'Сообщений сервера пока нет.';
     return 'В этом канале пока нет сообщений.';
+  });
+
+  // --- Unread badges per conversation -----------------------------------
+  // Counted from feed entries arriving after this panel mounted (the
+  // history present at mount is the read baseline). A message landing
+  // in the conversation currently on screen never counts; opening a
+  // conversation clears its counter.
+  let dmUnread = $state<Record<string, number>>({});
+  let channelUnread = $state<Record<string, number>>({});
+
+  /** Stable key for a DM counterpart: client id when known (survives
+   * session-id rotation), else the live session id. */
+  function peerKey(p: { id: string; clientId: string }): string {
+    return p.clientId || `id:${p.id}`;
+  }
+
+  function badgeText(n: number): string {
+    return n > 99 ? '99+' : String(n);
+  }
+
+  const dmUnreadTotal = $derived(Object.values(dmUnread).reduce((a, b) => a + b, 0));
+  const channelUnreadCurrent = $derived(channelUnread[$session.channel] ?? 0);
+  const serverUnread = $derived(Object.values(channelUnread).reduce((a, b) => a + b, 0));
+
+  function noteArrival(entry: FeedEntry): void {
+    if (entry.kind === 'offer') return;
+    if (entry.kind === 'chat') {
+      const item = entry.item;
+      if (item.system || isMine(item)) return;
+      if (item.direct) {
+        const key = item.clientId || `id:${item.from}`;
+        if (view === 'dm' && target && peerKey(target) === key) return;
+        dmUnread[key] = (dmUnread[key] ?? 0) + 1;
+        return;
+      }
+      if (view === 'server') return;
+      const ch = itemChannelOf(item.channel);
+      if (view === 'channel' && ch === $session.channel) return;
+      channelUnread[ch] = (channelUnread[ch] ?? 0) + 1;
+      return;
+    }
+    const t = entry.item;
+    if (t.direction === 'out') return;
+    if (t.to) {
+      const key = t.fromClientId || `id:${t.from}`;
+      if (view === 'dm' && target && peerKey(target) === key) return;
+      dmUnread[key] = (dmUnread[key] ?? 0) + 1;
+      return;
+    }
+    if (view === 'server') return;
+    const ch = itemChannelOf(t.channel);
+    if (view === 'channel' && ch === $session.channel) return;
+    channelUnread[ch] = (channelUnread[ch] ?? 0) + 1;
+  }
+
+  const seenEntryKeys = new Set<string>();
+  let unreadBaselineDone = false;
+  $effect(() => {
+    const fresh = feed.filter((e) => !seenEntryKeys.has(e.key));
+    for (const e of feed) seenEntryKeys.add(e.key);
+    if (!unreadBaselineDone) {
+      unreadBaselineDone = true;
+      return;
+    }
+    for (const e of fresh) noteArrival(e);
+  });
+
+  // Opening a conversation marks it seen.
+  $effect(() => {
+    const v = view;
+    const ch = $session.channel;
+    const tk = target ? peerKey(target) : null;
+    untrack(() => {
+      if (v === 'channel' && ch in channelUnread) {
+        const next = { ...channelUnread };
+        delete next[ch];
+        channelUnread = next;
+      } else if (v === 'server' && Object.keys(channelUnread).length > 0) {
+        channelUnread = {};
+      }
+      if (v === 'dm' && tk && tk in dmUnread) {
+        const next = { ...dmUnread };
+        delete next[tk];
+        dmUnread = next;
+      }
+    });
+  });
+
+  $effect(() => {
+    if (view !== 'dm') dmListOpen = false;
   });
 
   const queryLower = $derived(query.trim().toLowerCase());
@@ -530,6 +633,8 @@
   }
 </script>
 
+<svelte:window onpointerdown={closeDmListOutside} onkeydown={closeDmListOnKey} />
+
 <div class="chat" bind:this={root}>
   <div class="chat-head">
     <div class="scope-switch" role="tablist" aria-label="Выбор чата">
@@ -537,27 +642,30 @@
         role="tab"
         aria-selected={view === 'channel'}
         class:active={view === 'channel'}
+        class:has-unread={channelUnreadCurrent > 0}
         title={`Чат канала «${currentChannelName}»`}
-        onclick={() => selectView('channel')}>Канал</button
+        onclick={() => selectView('channel')}
+        >Канал{#if channelUnreadCurrent > 0}<span class="scope-badge">{badgeText(channelUnreadCurrent)}</span>{/if}</button
       >
       <button
         role="tab"
         aria-selected={view === 'server'}
         class:active={view === 'server'}
+        class:has-unread={serverUnread > 0}
         title="Сообщения всех каналов сервера"
-        onclick={() => selectView('server')}>Сервер</button
+        onclick={() => selectView('server')}
+        >Сервер{#if serverUnread > 0}<span class="scope-badge">{badgeText(serverUnread)}</span>{/if}</button
       >
       <button
         role="tab"
         aria-selected={view === 'dm'}
         class:active={view === 'dm'}
+        class:has-unread={dmUnreadTotal > 0}
         title={target ? `Личное сообщение: ${target.name}` : 'Личное сообщение'}
-        onclick={() => selectView('dm')}>ЛС</button
+        onclick={() => selectView('dm')}
+        >ЛС{#if dmUnreadTotal > 0}<span class="scope-badge">{badgeText(dmUnreadTotal)}</span>{/if}</button
       >
     </div>
-    {#if $unread > 0}
-      <span class="badge" title="Непрочитанные сообщения">{$unread > 99 ? '99+' : $unread}</span>
-    {/if}
     <button
       class="icon-btn small head-btn"
       class:active={showSearch}
@@ -602,22 +710,46 @@
   {/if}
 
   {#if view === 'dm'}
-    <div class="dm-picker">
-      <span class="dim small-text">Кому:</span>
-      <select
-        class="input dm-select"
-        aria-label="Получатель личного сообщения"
-        onchange={(e) => pickDmPerson(e.currentTarget.value)}
+    <div class="dm-picker" bind:this={dmPickerEl}>
+      <button
+        class="dm-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={dmListOpen}
+        title="Выбрать собеседника"
+        onclick={() => (dmListOpen = !dmListOpen)}
       >
-        <option value="" selected={!target} disabled>Выберите человека</option>
-        {#each onlinePeers as p (p.id)}
-          <option value={p.id} selected={!!target && $dmTarget === p.id}
-            >{p.name} · {channelNameOf(p.channel)}</option
-          >
-        {/each}
-      </select>
-      {#if onlinePeers.length === 0}
-        <span class="dim small-text">никого в сети</span>
+        {#if target}
+          <Avatar name={target.name} src={target.avatar} size={24} speaking={target.speaking} />
+          <span class="dm-trigger-name">{target.name}</span>
+          <span class="dim dm-trigger-channel">{channelNameOf(target.channel)}</span>
+        {:else}
+          <span class="dim dm-trigger-name">Выберите человека</span>
+        {/if}
+        <span class="dm-chevron" class:open={dmListOpen}><Icon name="chevron-down" size={15} /></span>
+      </button>
+      {#if dmListOpen}
+        <div class="dm-dropdown panel" role="listbox" aria-label="Участники сервера">
+          {#each onlinePeers as p (p.id)}
+            <button
+              class="dm-person"
+              class:selected={!!target && p.id === target.id}
+              role="option"
+              aria-selected={!!target && p.id === target.id}
+              onclick={() => pickDmPerson(p.id)}
+            >
+              <Avatar name={p.name} src={p.avatar} size={32} speaking={p.speaking} />
+              <span class="dm-person-main">
+                <span class="dm-person-name">{p.name}</span>
+                <span class="dim dm-person-channel">{channelNameOf(p.channel)}</span>
+              </span>
+              {#if (dmUnread[peerKey(p)] ?? 0) > 0}
+                <span class="scope-badge">{badgeText(dmUnread[peerKey(p)])}</span>
+              {/if}
+            </button>
+          {:else}
+            <div class="dim small-text dm-empty">Никто не в сети</div>
+          {/each}
+        </div>
       {/if}
     </div>
   {/if}
@@ -853,7 +985,10 @@
     flex: none;
   }
   .scope-switch button {
-    padding: 3px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
     border: 0;
     border-radius: 6px;
     background: transparent;
@@ -867,19 +1002,122 @@
     background: var(--accent);
     color: var(--accent-text);
   }
-  .dm-picker {
+  .scope-switch button.has-unread:not(.active) {
+    color: var(--accent);
+  }
+  .scope-badge {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--danger);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
     flex: none;
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  }
+  .dm-picker {
+    position: relative;
+    flex: none;
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
   }
-  .dm-select {
+  .dm-trigger {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 8px 4px 5px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .dm-trigger:hover {
+    background: var(--bg-hover);
+  }
+  .dm-trigger-name {
     flex: 1;
     min-width: 0;
-    padding: 4px 8px;
-    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .dm-trigger-channel {
+    font-size: 12px;
+    flex: none;
+  }
+  .dm-chevron {
+    display: inline-flex;
+    flex: none;
+    color: var(--text-dim);
+    transition: transform 0.12s;
+  }
+  .dm-chevron.open {
+    transform: rotate(180deg);
+  }
+  .dm-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 10px;
+    right: 10px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 248px;
+    overflow-y: auto;
+    padding: 5px;
+    background: var(--bg-elev);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  }
+  .dm-person {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+  .dm-person:hover {
+    background: var(--bg-hover);
+  }
+  .dm-person.selected {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .dm-person-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .dm-person-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .dm-person-channel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+  .dm-empty {
+    padding: 8px;
+    text-align: center;
   }
   .head-btn {
     margin-left: auto;
@@ -982,19 +1220,6 @@
     border-radius: 8px;
     background: var(--bg-elev);
     border: 1px solid var(--border);
-  }
-  .badge {
-    min-width: 20px;
-    height: 20px;
-    padding: 0 6px;
-    display: inline-grid;
-    place-items: center;
-    border-radius: 10px;
-    background: var(--accent);
-    color: var(--accent-text);
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1;
   }
   .messages {
     flex: 1;
