@@ -1,5 +1,5 @@
 app = "lanvoice-signaling"
-primary_region = "fra"
+primary_region = "sin"
 
 [build]
   dockerfile = "Dockerfile"
