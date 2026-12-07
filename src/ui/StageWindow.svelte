@@ -35,7 +35,6 @@
     closeTitle = 'Закрыть',
     onClose,
     onMinimize,
-    onFullscreen,
     onStopWatching,
     children,
     actions
@@ -56,7 +55,6 @@
     closeTitle?: string;
     onClose?: () => void;
     onMinimize?: () => void;
-    onFullscreen?: () => void;
     /** Right-click menu action: stop watching this stream. */
     onStopWatching?: () => void;
     children: Snippet;
@@ -359,34 +357,91 @@
       if (hasN) hPx = sBottom - yPx;
 
       if (snap && siblings.length > 0) {
+        // Incremental edge clamping from the last accepted rect (like the
+        // swept move resolution): each moving edge stops at the first
+        // obstacle ahead of it, the aspect-locked dimension follows, and
+        // the loop re-clamps — so the window rests against neighbours
+        // instead of freezing at the gesture start whenever the desired
+        // rect overlaps anything (including already-overlapping legacy
+        // layouts, whose obstacles are skipped so they can be escaped).
         const sibs = siblingRectsPx(cw, ch);
-        const desired: PxRect = { x: xPx, y: yPx, w: wPx, h: hPx };
-        if (collides(desired, sibs)) {
-          // Grow only as far as the obstacle: binary-search the largest
-          // feasible interpolation between the start rect and the desired
-          // rect (both aspect-locked, so interpolation keeps the ratio).
-          let lo = 0;
-          let hi = 1;
-          let chosen: PxRect = { x: sx, y: sy, w: sw, h: sh };
-          for (let i = 0; i < 12; i++) {
-            const t = (lo + hi) / 2;
-            const cand: PxRect = {
-              x: sx + (desired.x - sx) * t,
-              y: sy + (desired.y - sy) * t,
-              w: sw + (desired.w - sw) * t,
-              h: sh + (desired.h - sh) * t
-            };
-            if (!collides(cand, sibs)) {
-              chosen = cand;
-              lo = t;
-            } else {
-              hi = t;
+        const curRect: PxRect = gesture.candidate
+          ? {
+              x: gesture.candidate.x * cw,
+              y: gesture.candidate.y * ch,
+              w: gesture.candidate.w * cw,
+              h: gesture.candidate.h * ch
+            }
+          : { x: sx, y: sy, w: sw, h: sh };
+        const obstacles = sibs.filter((o) => !collides(curRect, [o]));
+        const yOv = (top: number, bottom: number, o: PxRect) =>
+          top < o.y + o.h - 1 && bottom > o.y + 1;
+        const xOv = (left: number, right: number, o: PxRect) =>
+          left < o.x + o.w - 1 && right > o.x + 1;
+        for (let iter = 0; iter < 3; iter++) {
+          if (hasE) {
+            for (const o of obstacles) {
+              if (o.x < curRect.x + curRect.w - 1 || !yOv(yPx, yPx + hPx, o)) continue;
+              if (xPx + wPx > o.x) wPx = Math.max(MIN_W_PX, o.x - xPx);
             }
           }
-          xPx = chosen.x;
-          yPx = chosen.y;
-          wPx = chosen.w;
-          hPx = chosen.h;
+          if (hasS) {
+            for (const o of obstacles) {
+              if (o.y < curRect.y + curRect.h - 1 || !xOv(xPx, xPx + wPx, o)) continue;
+              if (yPx + hPx > o.y) hPx = Math.max(MIN_H_PX, o.y - yPx);
+            }
+          }
+          if (hasW) {
+            for (const o of obstacles) {
+              if (o.x + o.w > curRect.x + 1 || !yOv(yPx, yPx + hPx, o)) continue;
+              if (xPx < o.x + o.w) {
+                xPx = o.x + o.w;
+                wPx = sRight - xPx;
+              }
+            }
+          }
+          if (hasN) {
+            for (const o of obstacles) {
+              if (o.y + o.h > curRect.y + 1 || !xOv(xPx, xPx + wPx, o)) continue;
+              if (yPx < o.y + o.h) {
+                yPx = o.y + o.h;
+                hPx = sBottom - yPx;
+              }
+            }
+          }
+          if (s.aspectLocked) {
+            if (hasE || hasW) {
+              hPx = (wPx * 9) / 16 + WINDOW_HEADER_H;
+              if (hasN) yPx = sBottom - hPx;
+              // Height growth must not run into a southern neighbour.
+              for (const o of obstacles) {
+                if (o.y < curRect.y + curRect.h - 1 || !xOv(xPx, xPx + wPx, o)) continue;
+                if (yPx + hPx > o.y) {
+                  hPx = Math.max(MIN_H_PX, o.y - yPx);
+                  wPx = Math.max(MIN_W_PX, ((hPx - WINDOW_HEADER_H) * 16) / 9);
+                  if (hasN) yPx = sBottom - hPx;
+                  if (hasW) xPx = sRight - wPx;
+                }
+              }
+            } else if (hasN || hasS) {
+              wPx = ((hPx - WINDOW_HEADER_H) * 16) / 9;
+              // Width growth must not run into an eastern neighbour.
+              for (const o of obstacles) {
+                if (o.x < curRect.x + curRect.w - 1 || !yOv(yPx, yPx + hPx, o)) continue;
+                if (xPx + wPx > o.x) {
+                  wPx = Math.max(MIN_W_PX, o.x - xPx);
+                  hPx = (wPx * 9) / 16 + WINDOW_HEADER_H;
+                  if (hasN) yPx = sBottom - hPx;
+                }
+              }
+            }
+          }
+          wPx = clamp(wPx, MIN_W_PX, cw);
+          hPx = clamp(hPx, MIN_H_PX, ch);
+          xPx = clamp(xPx, 0, Math.max(0, cw - wPx));
+          yPx = clamp(yPx, 0, Math.max(0, ch - hPx));
+          if (hasW) wPx = sRight - xPx;
+          if (hasN) hPx = sBottom - yPx;
         }
       }
 
@@ -423,10 +478,6 @@
     }
   }
 
-  function onHeaderDblClick(): void {
-    onFullscreen?.();
-  }
-
   const handles: Dir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 </script>
 
@@ -452,7 +503,6 @@
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}
     onpointercancel={onPointerUp}
-    ondblclick={onHeaderDblClick}
   >
     <span class="win-title">{title}</span>
     {#if meta && !win.minimized}
@@ -506,11 +556,6 @@
       <Icon name="pin" size={14} />
     </button>
 
-    {#if onFullscreen && !win.minimized}
-      <button class="win-btn btn-fs" title="Во весь экран" onclick={() => onFullscreen()}>
-        <Icon name="fullscreen" size={14} />
-      </button>
-    {/if}
     {#if onMinimize}
       <button
         class="win-btn"
@@ -662,7 +707,6 @@
   }
   @container (max-width: 320px) {
     .btn-pin,
-    .btn-fs,
     .vol {
       display: none;
     }
@@ -672,12 +716,15 @@
     z-index: 5;
     touch-action: none;
   }
-  .h-n { left: 10px; right: 10px; top: -2px; height: 8px; cursor: ns-resize; }
-  .h-s { left: 10px; right: 10px; bottom: -2px; height: 8px; cursor: ns-resize; }
-  .h-e { top: 10px; bottom: 10px; right: -2px; width: 8px; cursor: ew-resize; }
-  .h-w { top: 10px; bottom: 10px; left: -2px; width: 8px; cursor: ew-resize; }
-  .h-ne { top: -3px; right: -3px; width: 14px; height: 14px; cursor: nesw-resize; }
-  .h-nw { top: -3px; left: -3px; width: 14px; height: 14px; cursor: nwse-resize; }
-  .h-se { bottom: -3px; right: -3px; width: 14px; height: 14px; cursor: nwse-resize; }
-  .h-sw { bottom: -3px; left: -3px; width: 14px; height: 14px; cursor: nesw-resize; }
+  .handle:hover {
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+  .h-n { left: 12px; right: 12px; top: -3px; height: 12px; cursor: ns-resize; }
+  .h-s { left: 12px; right: 12px; bottom: -3px; height: 12px; cursor: ns-resize; }
+  .h-e { top: 12px; bottom: 12px; right: -3px; width: 12px; cursor: ew-resize; }
+  .h-w { top: 12px; bottom: 12px; left: -3px; width: 12px; cursor: ew-resize; }
+  .h-ne { top: -4px; right: -4px; width: 18px; height: 18px; cursor: nesw-resize; }
+  .h-nw { top: -4px; left: -4px; width: 18px; height: 18px; cursor: nwse-resize; }
+  .h-se { bottom: -4px; right: -4px; width: 18px; height: 18px; cursor: nwse-resize; }
+  .h-sw { bottom: -4px; left: -4px; width: 18px; height: 18px; cursor: nesw-resize; }
 </style>

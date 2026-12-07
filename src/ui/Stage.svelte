@@ -28,8 +28,8 @@
 
   // Tiles and offers come from core/stage (single source shared with the
   // chat strip); this component only lays them out: grid | free | focus.
-  // Fullscreen reuses the focus layout, except in free mode where the
-  // fraction-based windows simply scale up with the canvas.
+  // Fullscreen (grid/focus only — free windows have no fullscreen entry)
+  // reuses the focus layout.
 
   const layout = $derived($stageLayout);
   const mode = $derived(layout.mode);
@@ -273,7 +273,7 @@
     </div>
   {/if}
 
-  {#if stageFull && mode !== 'free'}
+  {#if stageFull}
     {@render focusLayout()}
   {:else if mode === 'focus' && mainTile}
     {@render focusLayout()}
@@ -297,7 +297,6 @@
             closeTitle={t.peerId ? 'Отписаться и закрыть окно' : 'Закрыть'}
             onClose={t.peerId ? () => closeTile(t) : undefined}
             onMinimize={() => onTileMinimizeButton(t, win.minimized)}
-            onFullscreen={t.peerId ? () => enterFullscreen(t) : undefined}
             onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
           >
             <VideoTile
@@ -339,11 +338,6 @@
           </StageWindow>
         {/if}
       {/each}
-      {#if stageFull}
-        <button class="exit-fs" onclick={exitFullscreen}>
-          <Icon name="fullscreen-exit" size={15} />Выйти из полноэкранного режима
-        </button>
-      {/if}
     </div>
   {:else}
     <div class="grid">
@@ -458,21 +452,6 @@
     position: relative;
     flex: 1;
     min-height: 0;
-  }
-  .exit-fs {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    z-index: 99999;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 14px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    border-radius: var(--radius);
-    background: rgba(0, 0, 0, 0.55);
-    color: #fff;
-    cursor: pointer;
   }
   .grid {
     display: grid;
