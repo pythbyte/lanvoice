@@ -565,3 +565,189 @@ input[type='checkbox']:disabled {
 .error {
   color: var(--danger);
 }
+
+.chat {
+  isolation: isolate;
+  /* Лента чуть приглушённее служебных баров и сайдбаров (--bg-elev),
+     чтобы область сообщений не сливалась с панелью по цвету. */
+  background: color-mix(in srgb, var(--bg) 55%, var(--bg-elev));
+  transition: background-color 0.3s ease;
+}
+
+.chat::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 45%, var(--text-dim));
+  opacity: var(--chat-pattern-opacity, 0.07);
+  -webkit-mask-image: var(--chat-pattern);
+  mask-image: var(--chat-pattern);
+  -webkit-mask-size: 240px 240px;
+  mask-size: 240px 240px;
+  transition: opacity 0.4s ease;
+}
+
+/* Паттерн — только под лентой сообщений: служебные бары поверх него
+   непрозрачные (цвет колонки чата — .panel-col в Room.svelte). */
+.chat-head,
+.search-row,
+.search-users,
+.dm-picker,
+.typing,
+.composer {
+  background: var(--bg-elev);
+  transition: background-color 0.3s ease;
+}
+
+@keyframes lv-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lv-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@keyframes lv-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes lv-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@keyframes lv-tile-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes lv-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
+@keyframes lv-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+}
+
+body,
+.panel {
+  transition:
+    background-color 0.3s ease,
+    border-color 0.3s ease,
+    color 0.3s ease;
+}
+
+.btn,
+.icon-btn,
+.input {
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease,
+    filter 0.16s ease,
+    transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn.primary:hover:not(:disabled),
+.icon-btn.active:hover {
+  filter: brightness(1.1);
+}
+
+.icon-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.input:focus {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.backdrop {
+  animation: lv-fade-in 0.18s ease-out;
+}
+
+.backdrop > .modal {
+  animation: lv-pop-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lightbox {
+  animation: lv-fade-in 0.2s ease-out;
+}
+
+.lightbox-img {
+  animation: lv-tile-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.menu,
+.tile-menu {
+  transform-origin: top left;
+  animation: lv-menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sheet.panel {
+  animation: lv-sheet-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.messages > .msg,
+.messages > .system,
+.messages > .day-sep {
+  animation: lv-rise-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.messages > .jump,
+.jump {
+  animation: lv-pop-in 0.2s ease-out;
+}
+
+.member-card {
+  animation: lv-slide-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.tile {
+  animation: lv-tile-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.card {
+  animation: lv-rise-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

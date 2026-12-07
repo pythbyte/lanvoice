@@ -11,7 +11,14 @@ export interface Session {
   hosting: boolean;
   addr: string;
   shareAddr: string;
+  /** Room code (XXXX-XXXX) this client joined by as a P2P guest; '' for
+   * direct (IP) joins and for the host. Shown in the server block so a
+   * participant can share the code they were invited with. */
+  inviteCode: string;
   serverName: string;
+  /** Whether the current room requires a password (from Welcome). The
+   * hosting client publishes this flag in its public listing. */
+  passwordProtected: boolean;
   meId: string;
   meName: string;
   channel: string;
@@ -73,6 +80,12 @@ export interface ChatItem {
   ts: number;
   system: boolean;
   direct: boolean;
+  /** Channel the message was sent in, captured at receipt (the server
+   * only delivers channel chat to members of the sender's channel, so
+   * the author's channel at that moment is the message's channel).
+   * Undefined for DMs, system notices and legacy history written before
+   * channel tagging — the chat UI treats those as lobby messages. */
+  channel?: string;
   to: string;
   toName: string;
   reply?: ReplyInfo;
@@ -91,6 +104,9 @@ export interface Transfer {
   fromName: string;
   to: string;
   toName: string;
+  /** Channel a channel file was offered in (captured at receipt /
+   * send time like `ChatItem.channel`); undefined for DM files. */
+  channel?: string;
   direction: 'in' | 'out';
   url: string;
   /** Alternate sharer addresses for the same download (single-URL offers
@@ -122,7 +138,9 @@ export const initialSession: Session = {
   hosting: false,
   addr: '',
   shareAddr: '',
+  inviteCode: '',
   serverName: '',
+  passwordProtected: false,
   meId: '',
   meName: '',
   channel: '',
@@ -195,6 +213,11 @@ export const capturing = writable<boolean>(false);
  * title prefix and the tray tooltip; cleared when the window regains focus. */
 export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
+/** Which conversation the chat panel shows: the current channel, or a
+ * DM with `dmTarget`. Reset to 'channel' on a fresh join / leave; kept
+ * across reconnects. */
+export type ChatView = 'channel' | 'dm';
+export const chatView = writable<ChatView>('channel');
 /** Ephemeral typing indicators: key (`peerId` for channel, `dm:peerId`
  * for direct messages) -> expiry timestamp (ms). Entries are removed by
  * timer in the controller; the chat renders whoever is still unexpired. */
@@ -202,4 +225,8 @@ export const typingPeers = writable<Record<string, number>>({});
 /** One-shot request from a user click (channel tree / chat author) to
  * insert an @mention into the composer; nonce makes repeats fire. */
 export const mentionInsert = writable<{ name: string; nonce: number } | null>(null);
+/** One-shot invite deep link (`lanvoice://join/<code>` from the browser):
+ * the controller parks the code here and the connect screen consumes it
+ * (switches to the by-code tab and joins). Nonce distinguishes repeats. */
+export const pendingInvite = writable<{ code: string; nonce: number } | null>(null);
 export const menu = writable<{ id: string; x: number; y: number } | null>(null);

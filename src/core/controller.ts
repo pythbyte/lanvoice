@@ -13,6 +13,7 @@ import {
   errorText,
   listDevices,
   requestCameraPermission,
+  requestMicPermission,
   stopStream
 } from './media';
 import {
@@ -23,7 +24,7 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
-import { closeAllHosting, getActiveP2pChannel } from './signaling';
+import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -42,8 +43,7 @@ import {
   type TrackStats
 } from './rtc';
 import {
-  adaptCameraBitrate,
-  adaptScreenQuality,
+  ADAPT_MAX_LEVEL,
   resolveScreenQuality,
   settings,
   type ScreenQuality,
@@ -54,6 +54,7 @@ import {
   capturing,
   channels,
   chat,
+  chatView,
   devices,
   dmTarget,
   initialLocal,
@@ -67,6 +68,7 @@ import {
   monitor,
   peerStats,
   peers,
+  pendingInvite,
   session,
   transfers,
   typingPeers,
@@ -123,12 +125,22 @@ let activeGeneration = 0;
 // Serializes camera/screen/mic operations so rapid toggles cannot acquire
 // overlapping streams.
 let mediaQueue: Promise<void> = Promise.resolve();
-// Call-stats polling and adaptive quality (see pollCallStats).
+// Call-stats polling and per-peer adaptive quality (see pollCallStats).
 let statsTicker: number | undefined;
 let statsPolling = false;
-let adaptLevel = 0;
-let adaptBadStreak = 0;
-let adaptGoodStreak = 0;
+/** Adaptation state per peer we send media to: each viewer's level reacts
+ * only to their own link stats, so one bad connection no longer degrades
+ * the stream for everyone (the old global level did exactly that). */
+interface PeerAdaptState {
+  level: number;
+  badStreak: number;
+  goodStreak: number;
+  /** When this peer first showed up as a viewer in the stats; polls inside
+   * the grace window are ignored (see evaluatePeerAdaptation). */
+  watchedAt: number;
+}
+const peerAdapt = new Map<string, PeerAdaptState>();
+const ADAPT_GRACE_MS = 6_000;
 // Reconnect state: parameters of the last manual connect, kept so an
 // established session can be re-opened verbatim after a network drop. The
 // token cancels the retry loop (manual leave, Denied, or a fresh connect);
@@ -312,10 +324,12 @@ function onTyping(p: Payload<'typing'>): void {
   markTyping(p.to ? `dm:${p.from}` : p.from);
 }
 
-/** The screen quality actually in effect: user preset stepped down by
- * the adaptive level when the network is poor. */
+/** The user's chosen screen quality. Adaptation no longer modifies this:
+ * it is applied per viewer inside RtcManager (share of the total budget ×
+ * that peer's own level), while the captured source itself only changes
+ * when the preset changes. */
 function effectiveScreenQuality(): ScreenQuality {
-  return adaptScreenQuality(resolveScreenQuality(settings.get()), adaptLevel);
+  return resolveScreenQuality(settings.get());
 }
 
 function currentState(): MediaState {
@@ -393,6 +407,21 @@ async function registerBindings(): Promise<void> {
       }
     });
   }
+  if (s.overlayKey) {
+    // Debounced: a held key can repeat the global-hotkey press, and a
+    // toggle flipping several times a second just flickers the overlay.
+    let lastToggleAt = 0;
+    list.push({
+      combo: s.overlayKey,
+      down: () => {
+        if (capturing.get()) return;
+        const now = Date.now();
+        if (now - lastToggleAt < 400) return;
+        lastToggleAt = now;
+        toggleOverlay();
+      }
+    });
+  }
   const failed = await applyBindings(list);
   failed.forEach((combo) => notice(`Не удалось назначить клавишу ${formatCombo(combo)}`));
   if (s.micMode !== 'ptt') setPtt(false);
@@ -426,6 +455,7 @@ function notifyCameraStarted(name: string): void {
 }
 
 function dropLink(id: string): void {
+  peerAdapt.delete(id);
   rtc?.close(id);
   peerStats.update((all) => {
     if (!(id in all)) return all;
@@ -499,78 +529,105 @@ function aggregateLocalStats(stats: Record<string, PeerStats>): typeof initialLo
     const out: TrackStats = { ...initialLocalStats.screen };
     for (const s of all) {
       const t = pick(s);
-      // Same track sent to every viewer: the per-peer numbers should be
-      // identical, so first non-null wins (max for rates is just as fine).
-      out.sentFps = out.sentFps ?? t.sentFps;
+      // Viewers get different shares/scales of the same track since the
+      // total-budget split, so per-peer numbers differ: the displayed
+      // bitrate is the summed upload, fps/dimensions the maximum (the
+      // least-reduced encoding, i.e. closest to the captured source).
+      out.sentFps =
+        out.sentFps === null || t.sentFps === null
+          ? (out.sentFps ?? t.sentFps)
+          : Math.max(out.sentFps, t.sentFps);
       out.sentBitrateKbps =
-        out.sentBitrateKbps === null || t.sentBitrateKbps === null
-          ? (out.sentBitrateKbps ?? t.sentBitrateKbps)
-          : Math.max(out.sentBitrateKbps, t.sentBitrateKbps);
-      out.width = out.width ?? t.width;
-      out.height = out.height ?? t.height;
+        t.sentBitrateKbps === null
+          ? out.sentBitrateKbps
+          : (out.sentBitrateKbps ?? 0) + t.sentBitrateKbps;
+      out.width =
+        out.width === null || t.width === null ? (out.width ?? t.width) : Math.max(out.width, t.width);
+      out.height =
+        out.height === null || t.height === null
+          ? (out.height ?? t.height)
+          : Math.max(out.height, t.height);
     }
     return out;
   };
+  let maxAdaptLevel = 0;
+  for (const id of Object.keys(stats)) {
+    maxAdaptLevel = Math.max(maxAdaptLevel, peerAdapt.get(id)?.level ?? 0);
+  }
   return {
     rttMs: worst((s) => s.rttMs),
     lossPct: worst((s) => s.outboundLossPct),
     cam: mergeTrack((s) => s.cam),
     screen: mergeTrack((s) => s.screen),
-    adaptLevel
+    adaptLevel: maxAdaptLevel
   };
 }
 
-/** Apply the effective (preset × adaptive level) quality to the live
- * senders and re-broadcast it so viewers' preset badges stay truthful. */
+/** Apply the user's preset to the live senders: the bitrate is now the
+ * TOTAL budget RtcManager splits between viewers, and only the captured
+ * source follows the preset (height/fps) — per-viewer adaptation happens
+ * per sender inside RtcManager, never by re-constraining the source. */
 function applyEffectiveQuality(): void {
   const eff = effectiveScreenQuality();
-  rtc?.setScreenQuality(eff.bitrate, eff.fps);
-  rtc?.setCameraBitrate(adaptCameraBitrate(CAMERA_BITRATE, adaptLevel));
+  rtc?.setScreenQuality(eff.bitrate, eff.fps, eff.height);
+  rtc?.setCameraBitrate(CAMERA_BITRATE);
   const video = screenStream?.getVideoTracks()[0];
   if (video) void applyScreenQuality(video, eff);
   if (session.get().status === 'online') void broadcastState();
 }
 
-function evaluateAdaptation(stats: Record<string, PeerStats>): void {
-  const all = Object.values(stats);
-  let worstRtt: number | null = null;
-  let worstLoss: number | null = null;
-  for (const s of all) {
-    if (s.rttMs !== null) worstRtt = worstRtt === null ? s.rttMs : Math.max(worstRtt, s.rttMs);
-    if (s.outboundLossPct !== null) {
-      worstLoss =
-        worstLoss === null ? s.outboundLossPct : Math.max(worstLoss, s.outboundLossPct);
-    }
+/** Per-peer adaptation: every viewer of our screen/camera gets a level
+ * driven only by their own link stats (RTT + receiver-reported loss of
+ * what we send them). One struggling viewer steps down alone instead of
+ * dragging the quality for everyone, and a newcomer is not judged during
+ * the probing grace window right after subscribing. */
+function evaluatePeerAdaptation(stats: Record<string, PeerStats>): void {
+  if (!rtc) return;
+  const now = Date.now();
+  for (const id of [...peerAdapt.keys()]) {
+    if (!rtc.isViewer(id) && !rtc.isCamViewer(id)) peerAdapt.delete(id);
   }
-  if (worstRtt === null && worstLoss === null) return;
-  const bad = (worstRtt ?? 0) > 300 || (worstLoss ?? 0) > 5;
-  const good = (worstRtt ?? 0) <= 170 && (worstLoss ?? 0) <= 1.5;
-  if (bad) {
-    adaptGoodStreak = 0;
-    adaptBadStreak += 1;
-    // Two bad polls (~4 s) before stepping down, so a single spike or a
-    // brief reconnection blip does not thrash the quality.
-    if (adaptBadStreak >= 2 && adaptLevel < 3) {
-      adaptLevel += 1;
-      adaptBadStreak = 0;
-      applyEffectiveQuality();
-      notice(
-        `Сеть ухудшилась — качество трансляции снижено до ${effectiveScreenQuality().height || 'исходного'}p`
-      );
+  for (const [id, s] of Object.entries(stats)) {
+    if (!rtc.isViewer(id) && !rtc.isCamViewer(id)) continue;
+    let st = peerAdapt.get(id);
+    if (!st) {
+      st = { level: rtc.peerAdaptLevel(id), badStreak: 0, goodStreak: 0, watchedAt: now };
+      peerAdapt.set(id, st);
+      // Sync in case a retained level survived a watcher-kind switch.
+      rtc.setPeerAdaptLevel(id, st.level);
     }
-  } else if (good) {
-    adaptBadStreak = 0;
-    adaptGoodStreak += 1;
-    // Three good polls (~6 s) before stepping back up.
-    if (adaptGoodStreak >= 3 && adaptLevel > 0) {
-      adaptLevel -= 1;
-      adaptGoodStreak = 0;
-      applyEffectiveQuality();
-      if (adaptLevel === 0) notice('Качество трансляции восстановлено');
+    if (s.rttMs === null && s.outboundLossPct === null) continue;
+    // A fresh subscriber starts with a low-rate probe and a keyframe
+    // request; reacting to those polls used to punish the whole stream.
+    if (now - st.watchedAt < ADAPT_GRACE_MS) continue;
+    const bad = (s.rttMs ?? 0) > 300 || (s.outboundLossPct ?? 0) > 5;
+    const good = (s.rttMs ?? 0) <= 170 && (s.outboundLossPct ?? 0) <= 1.5;
+    const prevLevel = st.level;
+    if (bad) {
+      st.goodStreak = 0;
+      st.badStreak += 1;
+      // Two bad polls (~4 s) before stepping down, so a single spike or a
+      // brief reconnection blip does not thrash the quality.
+      if (st.badStreak >= 2 && st.level < ADAPT_MAX_LEVEL) st.level += 1;
+    } else if (good) {
+      st.badStreak = 0;
+      st.goodStreak += 1;
+      // Three good polls (~6 s) before stepping back up.
+      if (st.goodStreak >= 3 && st.level > 0) st.level -= 1;
+    } else {
+      st.badStreak = 0;
+      st.goodStreak = 0;
     }
-  } else {
-    adaptBadStreak = 0;
-    adaptGoodStreak = 0;
+    if (st.level === prevLevel) continue;
+    st.badStreak = 0;
+    st.goodStreak = 0;
+    rtc.setPeerAdaptLevel(id, st.level);
+    const name = peers.get()[id]?.name ?? 'Участник';
+    if (st.level > prevLevel) {
+      notice(`Сеть у участника «${name}» ухудшилась — качество для него снижено`);
+    } else if (st.level === 0) {
+      notice(`Качество трансляции для участника «${name}» восстановлено`);
+    }
   }
 }
 
@@ -581,9 +638,10 @@ async function pollCallStats(): Promise<void> {
     const stats = await rtc.pollStats();
     // The manager may have been torn down while awaiting.
     if (!rtc) return;
+    // Evaluate first so the aggregated adapt level reflects this poll.
+    evaluatePeerAdaptation(stats);
     peerStats.set(stats);
     localStats.set(aggregateLocalStats(stats));
-    evaluateAdaptation(stats);
   } catch (e) {
     console.error('stats poll failed', e);
   } finally {
@@ -630,6 +688,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     admin: p.admin,
     serverMuted: false,
     serverName: p.server_name ?? '',
+    passwordProtected: p.password_protected ?? false,
     reconnectAttempt: 0,
     reconnectDelayMs: 0
   }));
@@ -667,6 +726,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     chat.set(loadHistory(key) ?? []);
     transfers.set([]);
     dmTarget.set(null);
+    chatView.set('channel');
     unread.set(0);
   } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
     dmTarget.set(null);
@@ -696,12 +756,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     fileChannel: (id, channel) => attachFileChannel(id, channel)
   });
   rtc.setMic(eng.micTrack);
-  // Fresh connection: adaptation starts from the user's preset again.
-  adaptLevel = 0;
-  adaptBadStreak = 0;
-  adaptGoodStreak = 0;
+  // Fresh connection: per-peer adaptation starts from the preset again.
+  peerAdapt.clear();
   const quality = effectiveScreenQuality();
-  rtc.setScreenQuality(quality.bitrate, quality.fps);
+  rtc.setScreenQuality(quality.bitrate, quality.fps, quality.height);
   rtc.setScreenAudioEnabled(settings.get().screenAudio);
 
   await broadcastState();
@@ -753,6 +811,7 @@ function onPeerUpdated(info: PeerInfo): void {
     if (moved) {
       const name = channels.get().find((c) => c.id === info.channel)?.name ?? info.channel;
       notice(`Вы перешли в канал «${name}»`);
+      playSound('channelSwitch');
     }
     if (info.server_muted !== ses.serverMuted) {
       notice(
@@ -781,11 +840,24 @@ function onPeerUpdated(info: PeerInfo): void {
     patchPeer(info.id, { camWatching: false });
     if (info.channel === ses.channel) playSound('cameraStop');
   }
-  if (!prev?.state.screen && info.state.screen && info.channel === ses.channel) {
+  const streamStarted = !prev?.state.screen && info.state.screen && info.channel === ses.channel;
+  const cameraStarted = !prev?.state.camera && info.state.camera && info.channel === ses.channel;
+  if (streamStarted) {
     notifyStreamStarted(info.name);
   }
-  if (!prev?.state.camera && info.state.camera && info.channel === ses.channel) {
+  if (cameraStarted) {
     notifyCameraStarted(info.name);
+  }
+  // Someone switched into or out of our channel: play the same switch
+  // motif they hear themselves (the server's PeerUpdated broadcast).
+  if (
+    !streamStarted &&
+    !cameraStarted &&
+    prev &&
+    prev.channel !== info.channel &&
+    (prev.channel === ses.channel || info.channel === ses.channel)
+  ) {
+    playSound('channelSwitch');
   }
   sync();
 }
@@ -893,6 +965,7 @@ async function persistHistory(): Promise<void> {
       ts: t.ts,
       system: false,
       direct: !!t.to,
+      channel: t.to ? undefined : t.channel,
       to: t.to,
       toName: t.toName,
       image: { path, name: t.name, size: t.size }
@@ -914,8 +987,13 @@ function queueHistorySave(): void {
 function onChat(p: Payload<'chat'>): void {
   clearTyping(p.from);
   if (p.from !== session.get().meId) {
-    playSound('message');
-    activityAlert(p.name || 'Сообщение', p.text);
+    // Same notification treatment as a DM (onDirect): the direct-message
+    // sound plus a desktop toast naming the author and where it landed.
+    playSound('direct');
+    const channelId = peers.get()[p.from]?.channel ?? session.get().channel;
+    const channelName = channels.get().find((c) => c.id === channelId)?.name;
+    const where = channelName ? `канал «${channelName}»` : 'сообщение в канале';
+    activityAlert(`${p.name || 'Сообщение'} · ${where}`, p.text);
   }
   chat.update((items) => [
     ...items,
@@ -928,6 +1006,14 @@ function onChat(p: Payload<'chat'>): void {
       ts: p.ts,
       system: false,
       direct: false,
+      // The server only delivers this to members of the author's
+      // channel, so the author's channel right now is the message's
+      // channel (for our own echo, our channel). Tagging it lets the
+      // chat panel show only the current channel's messages.
+      channel:
+        p.from === session.get().meId
+          ? session.get().channel
+          : (peers.get()[p.from]?.channel ?? session.get().channel),
       to: '',
       toName: '',
       reply: p.reply ?? undefined
@@ -1010,6 +1096,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     fromName,
     to: p.to ?? '',
     toName: p.to ? session.get().meName : '',
+    channel: p.to ? undefined : (from?.channel ?? session.get().channel),
     direction: 'in',
     url: offer.url,
     // Alternate sharer addresses (same port/token/cert): primary first,
@@ -1118,6 +1205,7 @@ async function handle(env: Envelope): Promise<void> {
 async function stopRoomMedia(): Promise<void> {
   stopTicker();
   stopStatsTicker();
+  peerAdapt.clear();
   peerStats.set({});
   localStats.set({ ...initialLocalStats });
   await clearBindings();
@@ -1167,6 +1255,7 @@ async function teardown(
   peers.set({});
   channels.set([]);
   dmTarget.set(null);
+  chatView.set('channel');
   await ipc.disconnect().catch(() => undefined);
   if (micTesting) await startMic();
 }
@@ -1330,6 +1419,27 @@ async function beginReconnect(generation: number): Promise<void> {
   });
 }
 
+let inviteNonce = 0;
+
+/** A `lanvoice://join/<code>` deep link arrived (cold launch arg pulled at
+ * init, or forwarded by a second process while we run). Parking the code
+ * in `pendingInvite` hands it to the connect screen, which switches to
+ * the by-code tab and joins — the manual path, so password prompts and
+ * errors behave exactly as if the user typed the code. Links arriving
+ * while a session is live/busy are dropped with a notice instead of
+ * queueing a surprise join after a later disconnect. */
+function routeInviteCode(raw: string): void {
+  const code = normalizeRoomCode(raw);
+  if (!code) return;
+  if (session.get().status !== 'idle') {
+    notice(
+      'Вы уже подключаетесь или находитесь в комнате — выйдите из неё, чтобы зайти по ссылке-приглашению'
+    );
+    return;
+  }
+  pendingInvite.set({ code, nonce: ++inviteNonce });
+}
+
 export async function init(): Promise<void> {
   if (started) return;
   started = true;
@@ -1398,6 +1508,13 @@ export async function init(): Promise<void> {
     if (kind === 'mute') toggleMute();
     else toggleDeafen();
   });
+  // Invite deep links: listen first (a link can land any moment), then
+  // pull a code a cold launch may have stashed before we existed.
+  await ipc
+    .onInviteLink((code) => routeInviteCode(code))
+    .catch(() => undefined);
+  const launchedInvite = await ipc.takePendingInvite().catch(() => null);
+  if (launchedInvite) routeInviteCode(launchedInvite);
   void ensureNotificationPermission();
   await ipc.onFileProgress((p) => {
     transfers.update((all) =>
@@ -1540,7 +1657,8 @@ export async function connectP2p(nameRaw: string, password: string): Promise<voi
     status: 'connecting',
     hosting: false,
     meName: name,
-    addr: 'p2p'
+    addr: 'p2p',
+    inviteCode: getActiveRoomCode()
   });
   setP2pTransport(dc, generation);
   const eng = ensureEngine();
@@ -1597,6 +1715,13 @@ export function toggleDeafen(): void {
   engine?.setDeafened(local.get().deafened);
   applyGate();
   void broadcastState();
+}
+
+/** Flip the participants overlay setting. Shared by the overlay hotkey
+ * (registerBindings) and the ControlBar pin button; the settings store
+ * subscription in core/overlay.ts does the window show/hide. */
+export function toggleOverlay(): void {
+  settings.update((s) => ({ ...s, overlayEnabled: !s.overlayEnabled }));
 }
 
 export async function toggleCamera(): Promise<void> {
@@ -1710,7 +1835,7 @@ async function toggleScreenLocked(): Promise<void> {
     void stopScreen();
   };
   local.update((l) => ({ ...l, screen: screenStream }));
-  rtc?.setScreenQuality(quality.bitrate, quality.fps);
+  rtc?.setScreenQuality(quality.bitrate, quality.fps, quality.height);
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, sendAudio);
   syncOwnSoundSuppression();
@@ -1721,9 +1846,11 @@ async function toggleScreenLocked(): Promise<void> {
 let mentionCounter = 0;
 
 /** Left-clicking a user addresses them in the channel composer: switch
- * out of any DM and ask the chat input to insert the @mention. */
+ * the chat view out of any DM (the DM counterpart selection itself is
+ * kept for when the user switches back) and ask the chat input to
+ * insert the @mention. */
 export function mentionUser(name: string): void {
-  dmTarget.set(null);
+  chatView.set('channel');
   mentionInsert.set({ name, nonce: ++mentionCounter });
 }
 
@@ -1825,6 +1952,7 @@ function pendingTransfer(path: string, to: string | null): Transfer {
     fromName: ses.meName,
     to: to ?? '',
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
+    channel: to ? undefined : ses.channel,
     direction: 'out',
     url: '',
     urls: [],
@@ -2141,6 +2269,17 @@ export async function ensureCameraPermission(): Promise<boolean> {
   return true;
 }
 
+/** Mic counterpart of ensureCameraPermission (first-run permissions step). */
+export async function ensureMicPermission(): Promise<boolean> {
+  try {
+    await requestMicPermission();
+  } catch {
+    return false;
+  }
+  await refreshDevices();
+  return true;
+}
+
 async function restartMic(): Promise<void> {
   return serializeMedia(restartMicLocked);
 }
@@ -2231,7 +2370,8 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     prev.micMode !== next.micMode ||
     prev.pttKey !== next.pttKey ||
     prev.muteKey !== next.muteKey ||
-    prev.deafenKey !== next.deafenKey
+    prev.deafenKey !== next.deafenKey ||
+    prev.overlayKey !== next.overlayKey
   ) {
     await registerBindings();
   }
@@ -2251,7 +2391,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     qualityBefore.bitrate !== qualityAfter.bitrate ||
     qualityBefore.hint !== qualityAfter.hint
   ) {
-    // A preset change re-bases adaptation: apply preset × current level.
+    // A preset change re-bases the total budget; per-peer levels stay.
     applyEffectiveQuality();
   }
   if (prev.screenAudio !== next.screenAudio) {

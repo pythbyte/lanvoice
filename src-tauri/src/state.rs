@@ -67,6 +67,12 @@ pub struct AppState {
     pub downloads: Downloads,
     pub file_server: OnceCell<FileServerInfo>,
     pub lan_ip: Mutex<Option<IpAddr>>,
+    /// Room code from a `lanvoice://join/…` deep link that arrived before
+    /// the frontend was listening (cold launch via protocol handler, or a
+    /// pipe delivery racing startup). The frontend pulls it once on init
+    /// via `take_pending_invite`; later arrivals come as `invite-link`
+    /// events and are also stored here until consumed.
+    pub pending_invite: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -87,5 +93,13 @@ impl AppState {
     /// Revoke every shared-file token.
     pub fn clear_files(&self) {
         self.files.lock().unwrap().clear();
+    }
+
+    pub fn set_pending_invite(&self, code: String) {
+        *self.pending_invite.lock().unwrap() = Some(code);
+    }
+
+    pub fn take_pending_invite(&self) -> Option<String> {
+        self.pending_invite.lock().unwrap().take()
     }
 }

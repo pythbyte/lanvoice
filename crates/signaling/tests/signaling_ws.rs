@@ -231,3 +231,98 @@ async fn invalid_message_gets_error() {
     let e = recv(&mut ws).await;
     assert_eq!(e["type"], "error");
 }
+
+async fn http_get(addr: SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).await.unwrap();
+    buf
+}
+
+#[tokio::test]
+async fn join_page_offers_app_deep_link() {
+    let addr = start().await;
+    // Lowercase + missing dash still normalize to the canonical code.
+    let page = http_get(addr, "/join/k7qx9m2p").await;
+    assert!(page.contains("lanvoice://join/K7QX-9M2P"), "page: {page}");
+    assert!(page.contains("K7QX-9M2P"), "page: {page}");
+
+    let page = http_get(addr, "/join/nope").await;
+    assert!(!page.contains("lanvoice://"), "page: {page}");
+}
+
+#[tokio::test]
+async fn public_rooms_lists_only_published_rooms() {
+    let addr = start().await;
+    // Old-style host payload (no public fields) stays private.
+    let (_hp, private_code) = host(addr, "host-private").await;
+
+    let mut h = connect(addr).await;
+    send(
+        &mut h,
+        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"peers":3}),
+    )
+    .await;
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "hosted");
+    let code = m["room"].as_str().unwrap().to_string();
+
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains(&code), "public code missing: {page}");
+    assert!(page.contains("Игровая"), "public name missing: {page}");
+    assert!(
+        page.contains("\"password_protected\":true"),
+        "password flag missing: {page}"
+    );
+    assert!(page.contains("\"peers\":3"), "peers missing: {page}");
+    assert!(
+        !page.contains(&private_code),
+        "private room must not be listed: {page}"
+    );
+    // The desktop WebView fetches this cross-origin.
+    assert!(
+        page.to_lowercase().contains("access-control-allow-origin"),
+        "CORS header missing: {page}"
+    );
+}
+
+#[tokio::test]
+async fn host_update_toggles_public_listing_and_peers() {
+    let addr = start().await;
+    let (mut h, code) = host(addr, "host-1").await;
+
+    // Private by default (old-style host payload).
+    let page = http_get(addr, "/rooms").await;
+    assert!(!page.contains(&code), "room listed before publishing: {page}");
+
+    // Publish: no peers reported by this host payload, so the listing
+    // falls back to host + signaling guests.
+    send(
+        &mut h,
+        json!({"type":"update","public":true,"name":"Комната"}),
+    )
+    .await;
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains(&code), "published code missing: {page}");
+    assert!(page.contains("\"peers\":1"), "host-only peers: {page}");
+
+    let _g = guest(addr, &code, "guest-1", &mut h).await;
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains("\"peers\":2"), "guest must count: {page}");
+
+    // Host-reported count (includes LAN-direct peers) wins when sent.
+    send(&mut h, json!({"type":"update","peers":7})).await;
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains("\"peers\":7"), "reported peers: {page}");
+
+    // Unpublish: the room leaves the listing again.
+    send(&mut h, json!({"type":"update","public":false})).await;
+    let page = http_get(addr, "/rooms").await;
+    assert!(!page.contains(&code), "room listed after unpublish: {page}");
+}

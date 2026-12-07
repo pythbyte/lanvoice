@@ -100,6 +100,7 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 
 - `getDisplayMedia`-пикер WebView2 **неустраним** из JS (системный UI Chromium, source-id передать нельзя). Настройки эфира живут в поповере над кнопкой трансляции (`ControlBar.svelte`), оттуда — системный пикер.
 - Глобальный `contextmenu` в вебе подавлен в `main.ts` (кроме полей ввода) — свои меню вешать через `oncontextmenu` с `preventDefault`.
+- ⚠️ Оба окна (основное и overlay) делят один CSS-бандл, а `:global()` в Svelte не скоупится: правило прозрачности в `Overlay.svelte` обязано быть гейчено классом `overlay-window` на `<html>` (ставит `main.ts` только для окна overlay). Без гейта `html,body,#app{background:transparent!important}` убивало все per-theme фоны `body` в главном окне (сцена/экран подключения показывали сплошной цвет канваса).
 - Стек z-index (корневой контекст): Settings backdrop 10, ThemeWelcome 40, ContextMenu/дебаг 50, InviteDialog 110, ImageMessage/P2pDebug 120, TileContextMenu 100000 (внутри сцены — ограничен её stacking context).
 - Шелл — PowerShell: пути в кавычках, `cargo` может ждать file lock, если запущен `tauri dev`.
 - В корне лежит неотслеживаемый `lanvoice-p2p-files.patch` — чужой/служебный файл, не трогать без просьбы. `dist/` руками не редактировать.

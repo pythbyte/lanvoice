@@ -7,11 +7,35 @@
   const src = $derived(isTauri() && path ? convertFileSrc(path) : null);
   let broken = $state(false);
   let open = $state(false);
+  let lbEl = $state<HTMLDivElement>();
+  let wasFullscreen = false;
 
   $effect(() => {
     void path;
     broken = false;
   });
+
+  // The lightbox goes through the real Fullscreen API (the fixed-div
+  // fallback stays if it's refused): a fixed overlay can end up on a
+  // composited layer that window-capture paths (Snipping Tool capture)
+  // skip entirely, leaving only the underlying page — ControlBar button
+  // and all — in the shot. A top-layer fullscreen element is painted
+  // into the window's main framebuffer, so captures include it.
+  $effect(() => {
+    if (open && lbEl && document.fullscreenElement !== lbEl) {
+      void lbEl.requestFullscreen?.();
+    }
+  });
+
+  function onFullscreenChange(): void {
+    if (lbEl && document.fullscreenElement === lbEl) {
+      wasFullscreen = true;
+    } else if (wasFullscreen) {
+      // Esc / browser UI exited fullscreen — close the viewer with it.
+      wasFullscreen = false;
+      open = false;
+    }
+  }
 </script>
 
 <svelte:window
@@ -19,6 +43,8 @@
     if (open && e.key === 'Escape') open = false;
   }}
 />
+
+<svelte:document onfullscreenchange={onFullscreenChange} />
 
 {#if src && !broken}
   <button class="preview-btn" title="На весь экран" onclick={() => (open = true)}>
@@ -34,6 +60,7 @@
 {#if open && src && !broken}
   <div
     class="lightbox"
+    bind:this={lbEl}
     role="dialog"
     aria-modal="true"
     aria-label={name}
@@ -86,7 +113,9 @@
     position: fixed;
     inset: 0;
     z-index: 120;
-    background: rgba(0, 0, 0, 0.92);
+    /* Fully opaque: a translucent backdrop let the UI underneath (the
+     * ControlBar at the bottom) ghost through around the image. */
+    background: #000;
     display: grid;
     place-items: center;
     cursor: zoom-out;

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { closeInvite, hostInvite, inviteText, startHosting } from '../core/signaling';
+  import { settings } from '../core/settings';
+  import { closeInvite, hostInvite, inviteLink, setHostPublic, startHosting } from '../core/signaling';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
   import P2pDebug from './P2pDebug.svelte';
@@ -10,6 +11,7 @@
   let error = $state('');
   let note = $state('');
   let showDebug = $state(false);
+  let publishPublic = $state(false);
 
   async function createCode() {
     if (creating) return;
@@ -17,7 +19,11 @@
     error = '';
     note = '';
     try {
-      await startHosting(`ws://${$session.addr}/ws`);
+      await startHosting(`ws://${$session.addr}/ws`, {
+        public: publishPublic,
+        name: $session.serverName || $settings.serverName,
+        passwordProtected: $session.passwordProtected
+      });
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -70,12 +76,27 @@
         </button>
         <button
           class="btn small primary"
-          onclick={() => void copy(inviteText($hostInvite?.code ?? ''), 'Приглашение')}
+          onclick={() => void copy(inviteLink($hostInvite?.code ?? ''), 'Ссылка')}
         >
-          Копировать приглашение
+          Копировать ссылку
         </button>
       </div>
       <div class="dim small-text">{$hostInvite.status}</div>
+
+      <label class="publish-toggle">
+        <input
+          type="checkbox"
+          checked={$hostInvite.public}
+          onchange={(e) => setHostPublic(e.currentTarget.checked)}
+        />
+        <span>Показывать в общем списке серверов</span>
+      </label>
+      {#if $hostInvite.public}
+        <div class="dim small-text">
+          Комната видна всем пользователям LanVoice во вкладке «Подключиться» — код можно больше не
+          отправлять вручную.
+        </div>
+      {/if}
 
       <div class="guests">
         <b>Зашли по коду</b>
@@ -92,7 +113,9 @@
 
       <div class="btn-row">
         <button class="btn small" onclick={closeAccess}>Закрыть доступ по коду</button>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {#if $settings.developerMode}
+          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {/if}
       </div>
     {:else}
       <p class="dim small-text">
@@ -103,11 +126,26 @@
       {#if $hostInvite}
         <div class="dim small-text">{$hostInvite.status}</div>
       {/if}
+      <label class="publish-toggle">
+        <input
+          type="checkbox"
+          checked={publishPublic}
+          onchange={(e) => (publishPublic = e.currentTarget.checked)}
+        />
+        <span>Показывать в общем списке серверов</span>
+      </label>
+      <p class="dim small-text">
+        Если отметить, комнату увидит любой пользователь LanVoice на вкладке «Подключиться» и
+        сможет войти без кода. Код при этом тоже станет публичным — защитит только пароль комнаты,
+        если он задан.
+      </p>
       <div class="btn-row">
         <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
           {creating ? 'Создание кода…' : 'Создать код'}
         </button>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {#if $settings.developerMode}
+          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {/if}
       </div>
     {/if}
 
@@ -123,7 +161,7 @@
     </div>
   </div>
 
-  {#if showDebug}
+  {#if showDebug && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
 </div>
@@ -197,5 +235,12 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+  }
+  .publish-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 14px;
   }
 </style>

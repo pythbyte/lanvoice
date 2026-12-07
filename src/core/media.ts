@@ -61,6 +61,12 @@ export async function requestCameraPermission(): Promise<void> {
   stopStream(stream);
 }
 
+/** Mic counterpart of requestCameraPermission: prompt once, then release. */
+export async function requestMicPermission(): Promise<void> {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  stopStream(stream);
+}
+
 function screenConstraints(q: ScreenQuality): MediaTrackConstraints {
   const video: MediaTrackConstraints = { frameRate: { ideal: q.fps, max: q.fps } };
   if (q.height > 0) video.height = { ideal: q.height, max: q.height };

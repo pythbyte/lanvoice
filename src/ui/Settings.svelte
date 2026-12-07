@@ -7,7 +7,7 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import { normalizeSignalingUrl, resetAppToFirstRun, settings, type Settings } from '../core/settings';
+  import { resetAppToFirstRun, settings, type Settings } from '../core/settings';
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
@@ -129,7 +129,17 @@
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
 
-        {#if ondebugfirstrun}
+        <label class="check">
+          <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
+          Режим разработчика
+        </label>
+        <div class="dim small-text">
+          Показывает отладочные элементы: кнопки «Диагностика» на экране подключения
+          и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск
+          первичной настройки и полный сброс профиля).
+        </div>
+
+        {#if ondebugfirstrun && $settings.developerMode}
           <div class="box">
             <b>Отладка</b>
             <div class="dim small-text">
@@ -277,7 +287,7 @@
 
         <label class="check">
           <input type="checkbox" checked={$settings.soundsEnabled} onchange={(e) => updateSettings({ soundsEnabled: e.currentTarget.checked })} />
-          Звуки событий (подключение, сообщения, трансляции)
+          Звуки событий (подключение, сообщения, трансляции, переключение каналов)
         </label>
         <label>
           <span class="dim">Громкость звуков: {Math.round($settings.soundVolume * 100)}%</span>
@@ -339,19 +349,6 @@
           Применяется к новым соединениям. Если обе стороны за жёстким NAT,
           свой TURN должен быть указан на обеих машинах.
         </div>
-        <label>
-          <span class="dim">Сервер сигналинга (для подключения по коду)</span>
-          <input
-            class="input"
-            value={$settings.signalingUrl}
-            placeholder="wss://lanvoice-signaling.fly.dev/signal"
-            onchange={(e) => updateSettings({ signalingUrl: normalizeSignalingUrl(e.currentTarget.value) })}
-          />
-        </label>
-        <div class="dim small-text">
-          Через сервер сигналинга идут только служебные данные для установки соединения; голос,
-          видео, чат и файлы ходят напрямую. Принимается wss:// (и ws:// для localhost).
-        </div>
       {:else}
         <label>
           <span class="dim">Масштаб интерфейса</span>
@@ -375,6 +372,55 @@
         </label>
         <div class="dim small-text">
           Масштаб применяется пропорционально ко всему интерфейсу. Минимальный размер окна растёт вместе с масштабом, чтобы элементы не сжимались и не перекрывались.
+        </div>
+        <div class="box">
+          <b>Оверлей участников</b>
+          <label class="check">
+            <input type="checkbox" checked={$settings.overlayEnabled} onchange={(e) => updateSettings({ overlayEnabled: e.currentTarget.checked })} />
+            Показывать поверх других окон
+          </label>
+          <div class="dim small-text">
+            Небольшое окно с аватарками и статусами участников текущего канала
+            поверх игр и приложений. Видео в оверлее нет — только аватарки,
+            говорящий подсвечивается.
+          </div>
+          <label>
+            <span class="dim">Позиция</span>
+            <select class="input" value={$settings.overlayPosition} onchange={(e) => updateSettings({ overlayPosition: e.currentTarget.value as Settings['overlayPosition'] })}>
+              <option value="top-left">Сверху слева</option>
+              <option value="top-right">Сверху справа</option>
+              <option value="bottom-left">Снизу слева</option>
+              <option value="bottom-right">Снизу справа</option>
+            </select>
+          </label>
+          <label class="check">
+            <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
+            Пропускать клики мыши (click-through)
+          </label>
+          <div class="dim small-text">
+            Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
+            можно перетаскивать за верхнюю полоску.
+          </div>
+          <label>
+            <!-- Stored as opacity (0.4..1); the slider speaks transparency
+                 (0..60%), so right = more transparent, as labeled. -->
+            <span class="dim">Прозрачность фона: {Math.round((1 - $settings.overlayOpacity) * 100)}%</span>
+            <input
+              type="range"
+              min="0"
+              max="60"
+              step="2"
+              value={Math.round((1 - $settings.overlayOpacity) * 100)}
+              oninput={(e) => updateSettings({ overlayOpacity: 1 - Number(e.currentTarget.value) / 100 })}
+            />
+          </label>
+          <div class="dim small-text">
+            Горячую клавишу вкл/выкл оверлея можно переназначить в разделе
+            «Клавиши». Работает поверх оконного и «безрамочного
+            полноэкранного» режимов игр. Поверх эксклюзивного
+            полноэкранного режима внешнее окно нарисовать нельзя — в игре
+            выберите режим без рамки.
+          </div>
         </div>
         <div class="themes">
           {#each themes as t (t.id)}

@@ -1,5 +1,6 @@
 import { getIceServers } from './rtc';
-import { DEFAULT_SIGNALING_URL, normalizeSignalingUrl, settings } from './settings';
+import { DEFAULT_SIGNALING_URL } from './settings';
+import { peers } from './state';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -12,6 +13,26 @@ export interface HostInvite {
   code: string | null;
   status: string;
   guests: HostGuest[];
+  /** Whether this room is published in the signaling server's public
+   * listing (clients see it in the general server list). */
+  public: boolean;
+}
+
+/** Public-listing metadata published to the signaling server when a
+ * room code is created. The room password itself is never sent — only
+ * whether one is set. */
+export interface HostPublicMeta {
+  public?: boolean;
+  name?: string;
+  passwordProtected?: boolean;
+}
+
+/** One room from the signaling server's public listing (`GET /rooms`). */
+export interface PublicRoom {
+  code: string;
+  name: string;
+  password_protected: boolean;
+  peers: number;
 }
 
 export const hostInvite = writable<HostInvite | null>(null);
@@ -212,17 +233,68 @@ export async function getP2pDebugSnapshot(): Promise<string> {
 }
 
 function currentSignalingUrl(): string {
-  return normalizeSignalingUrl(settings.get().signalingUrl) || DEFAULT_SIGNALING_URL;
+  return DEFAULT_SIGNALING_URL;
 }
 
 export function inviteLink(code: string): string {
-  const url = currentSignalingUrl();
-  const base = url.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/signal\/?$/, '');
-  return `${base}/join/${code}`;
+  // Deep link, not the signaling server's https landing page: opening it
+  // in a browser hands the code straight to the app (protocol handler),
+  // which joins the room by itself.
+  return `lanvoice://join/${code}`;
 }
 
-export function inviteText(code: string): string {
-  return `Присоединись к комнате LanVoice по коду ${code}\n(или открой: ${inviteLink(code)})`;
+/** HTTP base of the signaling server derived from its WebSocket URL
+ * (`wss://host/signal` -> `https://host`), or null when unparseable. */
+function signalingHttpBase(): string | null {
+  try {
+    const u = new URL(currentSignalingUrl());
+    u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+    u.pathname = u.pathname.replace(/\/signal\/?$/, '');
+    u.search = '';
+    u.hash = '';
+    return u.toString().replace(/\/$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch the signaling server's public room listing (`GET /rooms`):
+ * rooms whose hosts opted into publishing. Never throws — an older
+ * signaling server without the endpoint (or an unreachable one) simply
+ * yields no rooms, so LAN discovery is unaffected. */
+export async function listPublicRooms(): Promise<PublicRoom[]> {
+  const base = signalingHttpBase();
+  if (!base) return [];
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetch(`${base}/rooms`, {
+      signal: ctrl.signal,
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { rooms?: unknown };
+    if (!Array.isArray(data.rooms)) return [];
+    const out: PublicRoom[] = [];
+    for (const entry of data.rooms) {
+      if (!entry || typeof entry !== 'object') continue;
+      const r = entry as Record<string, unknown>;
+      const code = normalizeRoomCode(typeof r.code === 'string' ? r.code : '');
+      if (!code) continue;
+      const peersRaw = typeof r.peers === 'number' && Number.isFinite(r.peers) ? r.peers : 0;
+      out.push({
+        code,
+        name: typeof r.name === 'string' ? r.name.slice(0, 48) : '',
+        password_protected: r.password_protected === true,
+        peers: Math.max(0, Math.min(100_000, Math.floor(peersRaw)))
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export function normalizeRoomCode(input: string): string | null {
@@ -253,6 +325,28 @@ function humanError(message: string | undefined): string {
     default:
       return message ? `Ошибка сигналинга: ${message}` : 'Ошибка сигналинга';
   }
+}
+
+/** Whether any configured ICE server is a TURN relay (user-configured;
+ * getIceServers falls back to STUN-only when none is). */
+function hasTurnConfigured(): boolean {
+  return getIceServers().some((s) => {
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'));
+  });
+}
+
+/**
+ * Failure text for a dead ICE negotiation. Without a TURN relay the
+ * likely cause is hard NAT on one/both sides (CGNAT, symmetric mapping):
+ * srflx candidates then exist only toward the STUN server and the peer's
+ * connectivity checks are dropped — no amount of retrying helps, only a
+ * relay configured on the machines does.
+ */
+function iceFailMessage(): string {
+  return hasTurnConfigured()
+    ? 'Не удалось установить P2P-соединение (ICE)'
+    : 'Не удалось установить P2P-соединение (ICE): похоже, обе стороны за NAT/CGNAT и прямое соединение невозможно — укажите TURN-сервер в «Настройки → Сеть» на обеих машинах';
 }
 
 function safeClose(target: { close(): void } | null | undefined): void {
@@ -365,6 +459,34 @@ let guestCounter = 0;
 let hostWait: { resolve: (code: string) => void; reject: (e: Error) => void } | null = null;
 const hostPairings = new Map<string, HostPairing>();
 
+/** Participants in the host's embedded room server: the host itself plus
+ * everyone in the peers store (LAN-direct and bridged guests alike). */
+function roomPeerCount(): number {
+  return Object.keys(peers.get()).length + 1;
+}
+
+let lastReportedPeers = -1;
+
+// Keep the public listing's participant count in step with the room
+// while a code is active (the count only changes on join/leave, so this
+// stays quiet during a call). The server falls back to host+signaling
+// guests when a host never reports.
+peers.subscribe((p) => {
+  const count = Object.keys(p).length + 1;
+  if (count === lastReportedPeers) return;
+  if (!hostSock || !hostInvite.get()?.code) return;
+  lastReportedPeers = count;
+  sendSignal(hostSock, { type: 'update', peers: count });
+});
+
+/** Publish/unpublish the hosted room in the public listing. */
+export function setHostPublic(isPublic: boolean): void {
+  const cur = hostInvite.get();
+  if (cur) hostInvite.set({ ...cur, public: isPublic });
+  lastReportedPeers = roomPeerCount();
+  sendSignal(hostSock, { type: 'update', public: isPublic, peers: lastReportedPeers });
+}
+
 function publishHost(status?: string): void {
   const cur = hostInvite.get();
   if (!cur) return;
@@ -439,6 +561,9 @@ async function hostAddGuest(peerId: string): Promise<void> {
   pc.onconnectionstatechange = () => {
     dbg('host', `${peerId}: connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
     if (pc.connectionState === 'failed') {
+      if (!hasTurnConfigured()) {
+        dbg('host', `${peerId}: FAILED (ICE) — no TURN configured; likely hard NAT/CGNAT, direct path impossible`);
+      }
       closeHostPairing(peerId);
     } else if (pc.connectionState === 'connected' && !p.open) {
       p.status = 'Соединено, открываем канал…';
@@ -530,7 +655,10 @@ function onHostSocketClosed(ws: WebSocket): void {
   }
 }
 
-export async function startHosting(localWsUrl: string): Promise<string> {
+export async function startHosting(
+  localWsUrl: string,
+  meta: HostPublicMeta = {}
+): Promise<string> {
   const existing = hostInvite.get();
   if (hostSock && existing?.code) {
     hostLocalUrl = localWsUrl;
@@ -540,7 +668,13 @@ export async function startHosting(localWsUrl: string): Promise<string> {
   hostLocalUrl = localWsUrl;
   hostPeerId = newId();
   guestCounter = 0;
-  hostInvite.set({ code: null, status: 'Подключаемся к серверу сигналинга…', guests: [] });
+  lastReportedPeers = roomPeerCount();
+  hostInvite.set({
+    code: null,
+    status: 'Подключаемся к серверу сигналинга…',
+    guests: [],
+    public: meta.public ?? false
+  });
   const handler = serial(onHostMessage);
   let ws: WebSocket;
   try {
@@ -566,7 +700,16 @@ export async function startHosting(localWsUrl: string): Promise<string> {
           reject(err);
         }
       };
-      sendSignal(ws, { type: 'host', peer_id: hostPeerId });
+      // Older signaling servers ignore the extra fields (private room,
+      // as before); newer ones record the public-listing metadata.
+      sendSignal(ws, {
+        type: 'host',
+        peer_id: hostPeerId,
+        public: meta.public ?? false,
+        name: meta.name ?? '',
+        password_protected: meta.passwordProtected ?? false,
+        peers: lastReportedPeers
+      });
     });
   } catch (e) {
     closeInvite();
@@ -577,6 +720,7 @@ export async function startHosting(localWsUrl: string): Promise<string> {
 export function closeInvite(): void {
   const ws = hostSock;
   hostSock = null;
+  lastReportedPeers = -1;
   if (hostWait) {
     hostWait.reject(new Error('Отменено'));
     hostWait = null;
@@ -599,9 +743,17 @@ export function closeAllHosting(): void {
 let guestPc: RTCPeerConnection | null = null;
 let guestDc: RTCDataChannel | null = null;
 let guestSock: WebSocket | null = null;
+/** Normalized code of the room the guest joined ('' when none). Kept so
+ * the room UI can show participants the invitation code they came by. */
+let guestRoomCode = '';
 
 export function getActiveP2pChannel(): RTCDataChannel | null {
   return guestDc;
+}
+
+/** The active guest room's code, or '' when no P2P join is live. */
+export function getActiveRoomCode(): string {
+  return guestDc ? guestRoomCode : '';
 }
 
 function closeGuest(): void {
@@ -613,12 +765,14 @@ function closeGuest(): void {
   safeClose(guestPc);
   guestDc = null;
   guestPc = null;
+  guestRoomCode = '';
 }
 
 export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void): Promise<void> {
   const code = normalizeRoomCode(codeRaw);
   if (!code) throw new Error('Код должен состоять из 8 символов, например K7QX-9M2P');
   closeGuest();
+  guestRoomCode = code;
   const myId = newId();
   let settled = false;
   let hostId = '';
@@ -677,7 +831,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     };
     pc.onconnectionstatechange = () => {
       dbg('guest', `connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
-      if (pc.connectionState === 'failed') fail('Не удалось установить P2P-соединение (ICE)');
+      if (pc.connectionState === 'failed') fail(iceFailMessage());
       else if (pc.connectionState === 'connected' && !settled) onStatus?.('Открываем канал…');
     };
     pc.oniceconnectionstatechange = () => {

@@ -6,19 +6,20 @@
   import { capturing } from '../core/state';
   import Icon from './Icon.svelte';
 
-  // Global hotkey assignment (mute / deafen / push-to-talk), shared by
-  // Settings -> Клавиши and the first-run wizard (step 2). Click a row's
-  // button, then press a key combo or a mouse side/middle button; Esc
-  // cancels, duplicates across the three fields are rejected. While
+  // Global hotkey assignment (mute / deafen / overlay / push-to-talk),
+  // shared by Settings -> Клавиши and the first-run wizard (step 2). Click
+  // a row's button, then press a key combo or a mouse side/middle button;
+  // Esc cancels, duplicates across the fields are rejected. While
   // capturing, the global `capturing` store suppresses the bindings
   // themselves so the pressed key is not also acted upon.
   let { oncapturingchange }: { oncapturingchange?: (capturing: boolean) => void } = $props();
 
-  type KeyField = 'pttKey' | 'muteKey' | 'deafenKey';
+  type KeyField = 'pttKey' | 'muteKey' | 'deafenKey' | 'overlayKey';
 
   const keyRows: { field: KeyField; label: string }[] = [
     { field: 'muteKey', label: 'Микрофон вкл/выкл' },
     { field: 'deafenKey', label: 'Звук вкл/выкл' },
+    { field: 'overlayKey', label: 'Оверлей участников вкл/выкл' },
     { field: 'pttKey', label: 'Push-to-talk' }
   ];
 

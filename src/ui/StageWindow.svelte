@@ -716,9 +716,6 @@
     z-index: 5;
     touch-action: none;
   }
-  .handle:hover {
-    background: color-mix(in srgb, var(--accent) 40%, transparent);
-  }
   .h-n { left: 12px; right: 12px; top: -3px; height: 12px; cursor: ns-resize; }
   .h-s { left: 12px; right: 12px; bottom: -3px; height: 12px; cursor: ns-resize; }
   .h-e { top: 12px; bottom: 12px; right: -3px; width: 12px; cursor: ew-resize; }

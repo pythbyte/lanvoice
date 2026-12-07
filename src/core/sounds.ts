@@ -11,7 +11,8 @@ export type SoundKind =
   | 'streamStart'
   | 'streamStop'
   | 'cameraStart'
-  | 'cameraStop';
+  | 'cameraStop'
+  | 'channelSwitch';
 
 // Synthesized UI sounds (no audio assets): short oscillator motifs through
 // a dedicated AudioContext, independent of the mic processing engine.
@@ -83,7 +84,13 @@ const MOTIFS: Record<SoundKind, Note[]> = {
   streamStart: [{ freq: 440, delay: 0, dur: 0.3, type: 'sine', slide: 880 }],
   streamStop: [{ freq: 880, delay: 0, dur: 0.3, type: 'sine', slide: 440 }],
   cameraStart: [{ freq: 659.25, delay: 0, dur: 0.18, type: 'sine', slide: 987.77 }],
-  cameraStop: [{ freq: 987.77, delay: 0, dur: 0.18, type: 'sine', slide: 659.25 }]
+  cameraStop: [{ freq: 987.77, delay: 0, dur: 0.18, type: 'sine', slide: 659.25 }],
+  // We ourselves moved to another channel: short low two-note blip,
+  // distinct from the (higher, sine) join/leave motifs of other peers.
+  channelSwitch: [
+    { freq: 392, delay: 0, dur: 0.09, type: 'triangle' },
+    { freq: 523.25, delay: 0.06, dur: 0.12, type: 'triangle' }
+  ]
 };
 
 // While the local user shares their screen WITH system audio, the

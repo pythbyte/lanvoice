@@ -4,6 +4,7 @@ import { writable } from './store';
 export type MicMode = 'ptt' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type StreamHint = 'motion' | 'detail';
+export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface Settings {
   name: string;
@@ -18,6 +19,10 @@ export interface Settings {
   pttKey: string;
   muteKey: string;
   deafenKey: string;
+  /** Global hotkey toggling the participants overlay on/off (same format
+   * as the other key fields: capture output like `Control+Alt+KeyO`, or
+   * a mouse combo; '' = unassigned). */
+  overlayKey: string;
   voiceThresholdDb: number;
   voiceHoldMs: number;
   micGain: number;
@@ -48,29 +53,31 @@ export interface Settings {
   clientId: string;
   /** Post-first-join appearance sheet already shown/dismissed. */
   themePromptSeen: boolean;
+  /** Developer mode: reveals diagnostics buttons (connect screen, invite
+   * dialog) and the debug actions in Settings -> Profile (rerun first-run
+   * wizard, full profile reset). Off by default; everything debug stays
+   * hidden until the user enables it in Settings. */
+  developerMode: boolean;
   /** Optional user-configured TURN server for relaying connections where
-   * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = built-in
-   * public demo TURN servers. */
+   * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = no relay:
+   * only direct STUN/host candidates are used (see getIceServers in rtc.ts). */
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
-  signalingUrl: string;
+  /** Participants overlay: a separate always-on-top transparent window
+   * (avatars + status of the current channel) shown over other apps,
+   * including borderless-fullscreen games. Avatar/status only — a live
+   * <video> MediaStream cannot cross into the second WebView. */
+  overlayEnabled: boolean;
+  overlayPosition: OverlayPosition;
+  /** True (default): mouse events pass through the overlay into the game;
+   * false: the overlay is interactive (draggable by its handle). */
+  overlayClickThrough: boolean;
+  /** Overlay background/card opacity, 0.4..1. */
+  overlayOpacity: number;
 }
 
 export const DEFAULT_SIGNALING_URL = 'wss://lanvoice-signaling.fly.dev/signal';
-
-export function normalizeSignalingUrl(raw: string): string {
-  const v = raw.trim();
-  if (!v) return DEFAULT_SIGNALING_URL;
-  try {
-    const u = new URL(v);
-    if (u.protocol === 'wss:') return v;
-    if (u.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return v;
-  } catch {
-    return DEFAULT_SIGNALING_URL;
-  }
-  return DEFAULT_SIGNALING_URL;
-}
 
 export interface ScreenQuality {
   height: number;
@@ -79,6 +86,8 @@ export interface ScreenQuality {
   hint: StreamHint;
 }
 
+/** `bitrate` here is the TOTAL upload budget for the screen share,
+ * split evenly between viewers by RtcManager — not a per-viewer rate. */
 export const screenPresets: Record<
   Exclude<QualityPreset, 'custom'>,
   { label: string; height: number; fps: number; bitrate: number }
@@ -102,6 +111,10 @@ const defaults: Settings = {
   pttKey: 'F8',
   muteKey: '',
   deafenKey: '',
+  // Ctrl+Alt+O: a three-key combo that is very unlikely to be pressed by
+  // accident in a game or taken by another app. Reassignable/clearable in
+  // Settings -> Клавиши like the other hotkeys.
+  overlayKey: 'Control+Alt+KeyO',
   voiceThresholdDb: -45,
   voiceHoldMs: 400,
   micGain: 1,
@@ -121,10 +134,14 @@ const defaults: Settings = {
   uiScale: 1,
   onboardingDone: false,
   themePromptSeen: false,
+  developerMode: false,
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
-  signalingUrl: DEFAULT_SIGNALING_URL,
+  overlayEnabled: false,
+  overlayPosition: 'top-left',
+  overlayClickThrough: true,
+  overlayOpacity: 0.92,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -174,6 +191,7 @@ function load(): Settings {
       pttKey: str('pttKey'),
       muteKey: str('muteKey'),
       deafenKey: str('deafenKey'),
+      overlayKey: str('overlayKey'),
       voiceThresholdDb: num('voiceThresholdDb', -80, 0),
       voiceHoldMs: num('voiceHoldMs', 0, 5_000),
       micGain: num('micGain', 0, 4),
@@ -199,10 +217,18 @@ function load(): Settings {
       clientId: validClientId(raw.clientId) ? raw.clientId : makeClientId(),
       themePromptSeen:
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
+      developerMode: bool('developerMode'),
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
-      signalingUrl: normalizeSignalingUrl(str('signalingUrl'))
+      overlayEnabled: bool('overlayEnabled'),
+      overlayPosition: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).includes(
+        raw.overlayPosition as OverlayPosition
+      )
+        ? (raw.overlayPosition as OverlayPosition)
+        : defaults.overlayPosition,
+      overlayClickThrough: bool('overlayClickThrough'),
+      overlayOpacity: num('overlayOpacity', 0.4, 1)
     };
     return merged;
   } catch {
@@ -223,8 +249,9 @@ export function resolveScreenQuality(s: Settings): ScreenQuality {
   return { height: p.height, fps: p.fps, bitrate: p.bitrate * 1000, hint: s.screenHint };
 }
 
-/** Adaptive quality levels above the user's chosen preset: each level
- * cuts bitrate/fps first, then resolution. Level 0 is the preset itself. */
+/** Adaptive quality levels, applied per viewer in rtc.ts on top of that
+ * viewer's share of the total budget: each level cuts bitrate/fps first,
+ * then resolution. Level 0 is the unmodified share. */
 export const ADAPT_MAX_LEVEL = 3;
 
 export function adaptScreenQuality(q: ScreenQuality, level: number): ScreenQuality {

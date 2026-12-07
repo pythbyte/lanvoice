@@ -122,6 +122,11 @@ pub enum Message {
         /// Human-readable room name set by whoever hosts the server.
         #[serde(default)]
         server_name: String,
+        /// Whether the room requires a password (never the password
+        /// itself). Lets a hosting client publish an accurate flag in
+        /// the signaling server's public listing.
+        #[serde(default)]
+        password_protected: bool,
     },
     Denied {
         reason: String,

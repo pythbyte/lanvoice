@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
-  import { joinRoom } from '../core/signaling';
-  import { session } from '../core/state';
+  import { joinRoom, listPublicRooms, normalizeRoomCode, type PublicRoom } from '../core/signaling';
+  import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
   import P2pDebug from './P2pDebug.svelte';
@@ -23,33 +23,76 @@
   let showDebug = $state(false);
 
   let discovered = $state<DiscoveredServer[]>([]);
+  let onlineRooms = $state<PublicRoom[]>([]);
   let scanning = $state(false);
   let scanDone = $state(false);
   let selectedAddr = $state('');
+  let selectedOnlineCode = $state('');
   let scanToken = 0;
+  // Set when the server itself demanded a password (a `Denied` with
+  // "Неверный пароль"): until then the password field stays hidden
+  // unless the selected room is known to be protected.
+  let passwordPrompt = $state(false);
+  let pwInput = $state<HTMLInputElement | null>(null);
 
   const busy = $derived($session.status === 'connecting' || $session.status === 'reconnecting');
   const targetAddr = $derived(selectedAddr || addr);
-  const targetProtected = $derived(
-    discovered.find((s) => s.addr === targetAddr)?.password_protected ?? false
+  const selectedLan = $derived(discovered.find((s) => s.addr === selectedAddr));
+  const selectedOnline = $derived(onlineRooms.find((r) => r.code === selectedOnlineCode));
+  const remoteRoom = $derived(
+    mode === 'remote'
+      ? onlineRooms.find((r) => r.code === normalizeRoomCode(roomCode))
+      : undefined
   );
-  // Manual IP entry is offered only when the scan found nothing.
-  const showManual = $derived(mode === 'join' && scanDone && discovered.length === 0);
+  const selectedProtected = $derived(
+    selectedLan?.password_protected ??
+      selectedOnline?.password_protected ??
+      remoteRoom?.password_protected ??
+      false
+  );
+  const needsPassword = $derived(selectedProtected || passwordPrompt);
+  // The password field is shown only when a password is actually
+  // required to join — or, on the host tab, to set one for the new room.
+  const showPasswordField = $derived(mode === 'host' || needsPassword);
+  // Manual IP entry is offered only when the scan found nothing at all.
+  const showManual = $derived(
+    mode === 'join' && scanDone && discovered.length === 0 && onlineRooms.length === 0
+  );
 
   const canGo = $derived(
     !busy &&
+      !codeBusy &&
       (mode === 'host' ||
-        ((selectedAddr !== '' || showManual) &&
-          targetAddr.trim().length > 0 &&
-          !(targetProtected && password.length === 0)))
+        ((selectedAddr !== '' || selectedOnlineCode !== '' || showManual) &&
+          (selectedOnlineCode !== '' || targetAddr.trim().length > 0) &&
+          !(needsPassword && password.length === 0)))
   );
+
+  // A password denial surfaces through the session error: reveal the
+  // password field (and focus it) so the user can retry with one.
+  $effect(() => {
+    if (($session.error ?? '').toLowerCase().includes('пароль')) passwordPrompt = true;
+  });
+  $effect(() => {
+    if (showPasswordField && passwordPrompt) pwInput?.focus();
+  });
 
   async function runScan() {
     const token = ++scanToken;
     scanning = true;
     scanDone = false;
     discovered = [];
+    onlineRooms = [];
     selectedAddr = '';
+    selectedOnlineCode = '';
+    passwordPrompt = false;
+    password = '';
+    // Public online rooms are fetched in parallel with the LAN scan;
+    // listPublicRooms never throws (older/unreachable signaling server
+    // simply yields no rooms).
+    const onlinePromise = listPublicRooms().then((rooms) => {
+      if (token === scanToken) onlineRooms = rooms;
+    });
     try {
       const found = await scanLan((server) => {
         if (token !== scanToken) return;
@@ -64,11 +107,11 @@
       if (token === scanToken) discovered = found;
     } catch {
       if (token === scanToken) discovered = [];
-    } finally {
-      if (token === scanToken) {
-        scanning = false;
-        scanDone = true;
-      }
+    }
+    await onlinePromise;
+    if (token === scanToken) {
+      scanning = false;
+      scanDone = true;
     }
   }
 
@@ -76,18 +119,42 @@
     void runScan();
   });
 
-  function chooseServer(serverAddr: string) {
-    selectedAddr = serverAddr;
-    addr = serverAddr;
+  function switchMode(next: typeof mode) {
+    if (next === mode) return;
+    mode = next;
+    passwordPrompt = false;
+    password = '';
   }
 
-  async function joinByCode() {
-    if (codeBusy || !roomCode.trim() || busy) return;
+  function clearPasswordPrompt() {
+    passwordPrompt = false;
+    password = '';
+  }
+
+  function chooseServer(serverAddr: string) {
+    const changed = selectedOnlineCode !== '' || selectedAddr !== serverAddr;
+    selectedAddr = serverAddr;
+    selectedOnlineCode = '';
+    addr = serverAddr;
+    if (changed) clearPasswordPrompt();
+  }
+
+  function chooseOnline(code: string) {
+    const changed = selectedAddr !== '' || selectedOnlineCode !== code;
+    selectedOnlineCode = code;
+    selectedAddr = '';
+    if (changed) clearPasswordPrompt();
+  }
+
+  async function joinByCode(codeOverride?: string) {
+    const code = codeOverride ?? roomCode;
+    if (codeBusy || !code.trim() || busy) return;
+    if (needsPassword && password.length === 0) return;
     codeBusy = true;
     codeError = '';
     codeStatus = 'Подключаемся…';
     try {
-      await joinRoom(roomCode, (s) => (codeStatus = s));
+      await joinRoom(code, (s) => (codeStatus = s));
       codeStatus = 'Входим в комнату…';
       await connectP2p($settings.name, password);
       codeStatus = '';
@@ -99,8 +166,31 @@
     }
   }
 
+  // Invite deep link (`lanvoice://join/<code>`): switch to the by-code
+  // tab, prefill the code and join right away. The nonce guard keeps the
+  // auto-join to exactly one attempt per link; on failure (e.g. the host
+  // set a password) the code stays in the field for a manual retry.
+  let consumedInviteNonce = 0;
+  $effect(() => {
+    const pending = $pendingInvite;
+    if (!pending || pending.nonce === consumedInviteNonce) return;
+    consumedInviteNonce = pending.nonce;
+    untrack(() => {
+      pendingInvite.set(null);
+      mode = 'remote';
+      roomCode = pending.code;
+      clearPasswordPrompt();
+      void joinByCode(pending.code);
+    });
+  });
+
   async function go() {
     if (mode === 'remote' || !canGo) return;
+    // A selected public online room joins by code, not by LAN address.
+    if (mode === 'join' && selectedOnlineCode) {
+      await joinByCode(selectedOnlineCode);
+      return;
+    }
     const target = mode === 'host' ? addr.trim() : targetAddr.trim();
     addr = target;
     await updateSettings({
@@ -129,9 +219,9 @@
     </div>
 
     <div class="tabs">
-      <button class:active={mode === 'join'} onclick={() => (mode = 'join')}>Подключиться</button>
-      <button class:active={mode === 'host'} onclick={() => (mode = 'host')}>Создать</button>
-      <button class:active={mode === 'remote'} onclick={() => (mode = 'remote')}>Онлайн</button>
+      <button class:active={mode === 'join'} onclick={() => switchMode('join')}>Подключиться</button>
+      <button class:active={mode === 'host'} onclick={() => switchMode('host')}>Создать</button>
+      <button class:active={mode === 'remote'} onclick={() => switchMode('remote')}>Онлайн</button>
     </div>
 
     {#if mode === 'join'}
@@ -148,11 +238,11 @@
         </button>
       </div>
 
-      {#if scanning && discovered.length === 0}
-        <div class="dim small-text">Сканирование локальной сети…</div>
+      {#if scanning && discovered.length === 0 && onlineRooms.length === 0}
+        <div class="dim small-text">Поиск серверов…</div>
       {/if}
 
-      {#if discovered.length > 0}
+      {#if discovered.length > 0 || onlineRooms.length > 0}
         <div class="server-list">
           {#each discovered as server (server.addr)}
             <button
@@ -171,9 +261,29 @@
               {#if server.password_protected}<Icon name="lock" size={15} />{/if}
             </button>
           {/each}
+          {#each onlineRooms as room (`online:${room.code}`)}
+            <button
+              class="server-row"
+              class:selected={selectedOnlineCode === room.code}
+              onclick={() => chooseOnline(room.code)}
+            >
+              <span class="server-main">
+                <b>{room.name || room.code}</b>
+                <span class="dim small-text">
+                  Онлайн · код {room.code} · {room.peers} участн. · {room.password_protected
+                    ? 'с паролем'
+                    : 'без пароля'}
+                </span>
+              </span>
+              <span class="server-row-icons">
+                <Icon name="globe" size={15} />
+                {#if room.password_protected}<Icon name="lock" size={15} />{/if}
+              </span>
+            </button>
+          {/each}
         </div>
       {:else if scanDone}
-        <div class="dim small-text">Комнаты в локальной сети не найдены.</div>
+        <div class="dim small-text">Серверы не найдены.</div>
       {/if}
 
       {#if showManual}
@@ -183,6 +293,7 @@
             class="input"
             bind:value={addr}
             placeholder="192.168.1.10:7777"
+            oninput={clearPasswordPrompt}
             onkeydown={(e) => e.key === 'Enter' && go()}
           />
         </label>
@@ -197,6 +308,7 @@
           placeholder="K7QX-9M2P"
           autocomplete="off"
           spellcheck="false"
+          oninput={clearPasswordPrompt}
           onkeydown={(e) => e.key === 'Enter' && void joinByCode()}
         />
       </label>
@@ -204,19 +316,11 @@
         Чтобы пригласить друзей самому, создайте комнату на вкладке «Создать» и нажмите «Пригласить
         друга» внутри комнаты.
       </div>
-      {#if codeStatus}
-        <div class="dim small-text">{codeStatus}</div>
-      {/if}
-      {#if codeError}
-        <div class="error">{codeError}</div>
-        <div class="dim small-text">
-          Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
-          понадобиться TURN-сервер (Настройки → Сеть).
+      {#if $settings.developerMode}
+        <div>
+          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
         </div>
       {/if}
-      <div>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
-      </div>
     {:else}
       <label>
         <span class="dim">Название комнаты</span>
@@ -233,32 +337,43 @@
       </label>
     {/if}
 
-    <label>
-      <span class="dim"
-        >{mode === 'join' && targetProtected
-          ? 'Пароль комнаты'
-          : mode === 'remote'
-            ? 'Пароль комнаты (если задан хостом)'
-            : 'Пароль (необязательно)'}</span
-      >
-      <span class="pw-field">
-        <input
-          class="input"
-          type={showPassword ? 'text' : 'password'}
-          bind:value={password}
-          onkeydown={(e) => e.key === 'Enter' && (mode === 'remote' ? void joinByCode() : go())}
-        />
-        <button
-          type="button"
-          class="pw-toggle"
-          title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
-          aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
-          onclick={() => (showPassword = !showPassword)}
+    {#if codeStatus}
+      <div class="dim small-text">{codeStatus}</div>
+    {/if}
+    {#if codeError}
+      <div class="error">{codeError}</div>
+      <div class="dim small-text">
+        Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
+        понадобиться TURN-сервер (Настройки → Сеть).
+      </div>
+    {/if}
+
+    {#if showPasswordField}
+      <label>
+        <span class="dim"
+          >{mode === 'host' ? 'Пароль (необязательно)' : 'Пароль комнаты'}</span
         >
-          <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
-        </button>
-      </span>
-    </label>
+        <span class="pw-field">
+          <input
+            class="input"
+            type={showPassword ? 'text' : 'password'}
+            bind:this={pwInput}
+            bind:value={password}
+            placeholder={passwordPrompt && !selectedProtected ? 'Сервер требует пароль' : undefined}
+            onkeydown={(e) => e.key === 'Enter' && (mode === 'remote' ? void joinByCode() : go())}
+          />
+          <button
+            type="button"
+            class="pw-toggle"
+            title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+            aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+            onclick={() => (showPassword = !showPassword)}
+          >
+            <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
+          </button>
+        </span>
+      </label>
+    {/if}
 
     {#if $session.error}
       <div class="error">{$session.error}</div>
@@ -267,19 +382,22 @@
     {#if mode === 'remote'}
       <button
         class="btn primary"
-        disabled={codeBusy || busy || !roomCode.trim()}
+        disabled={codeBusy ||
+          busy ||
+          !roomCode.trim() ||
+          (needsPassword && password.length === 0)}
         onclick={() => void joinByCode()}
       >
         {codeBusy || busy ? 'Подключение…' : 'Подключиться'}
       </button>
     {:else}
       <button class="btn primary" disabled={!canGo} onclick={go}>
-        {busy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
+        {busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
       </button>
     {/if}
   </div>
 
-  {#if showDebug}
+  {#if showDebug && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
 </div>
@@ -414,6 +532,12 @@
     flex-direction: column;
     gap: 1px;
     min-width: 0;
+  }
+  .server-row-icons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
   }
   .small-text {
     font-size: 12px;

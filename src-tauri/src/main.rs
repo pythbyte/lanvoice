@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod files;
+mod invite;
 mod mouse;
+mod overlay;
 mod net;
 mod single_instance;
 mod state;
@@ -12,19 +14,34 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 fn main() {
+    // A `lanvoice://join/<code>` launch (browser invite link) carries the
+    // room code in argv — capture it before either path below consumes it.
+    let launch_code = invite::code_from_args(std::env::args());
     // One running instance only: a second launch just raises the existing
     // window (see single_instance.rs) instead of opening a rival process.
+    // A deep-link launch additionally forwards its code to that instance.
     if !single_instance::is_first_instance() {
+        if let Some(code) = &launch_code {
+            invite::send_to_existing(code);
+        }
         single_instance::focus_existing();
         return;
+    }
+    let app_state = state::AppState::default();
+    if let Some(code) = &launch_code {
+        app_state.set_pending_invite(code.clone());
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(state::AppState::default())
+        .manage(app_state)
         .setup(|app| {
+            // Own the `lanvoice://` scheme (per-user registry, no installer
+            // needed) and listen for codes forwarded by later launches.
+            invite::register_scheme();
+            invite::start_pipe_server(app.handle().clone());
             tray::init(app)?;
             let handle = app.handle().clone();
             mouse::start(Box::new(move |event| {
@@ -33,6 +50,12 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Only the main window hides to the tray on close; the overlay
+            // window has no close affordance and must never take the app
+            // with it (or spawn the tray notification).
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
@@ -70,7 +93,10 @@ fn main() {
             files::save_pasted_image,
             files::cache_chat_image,
             tray::set_tray_state,
-            tray::set_tray_icon_color
+            tray::set_tray_icon_color,
+            invite::take_pending_invite,
+            overlay::overlay_apply,
+            overlay::overlay_resize
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
