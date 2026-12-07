@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     ensureCameraPermission,
+    ensureMicPermission,
     refreshDevices,
     setMonitor,
     startMicTest,
@@ -17,9 +18,12 @@
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
 
-  // First-run wizard (Act 1): welcome screen, then profile, then
-  // devices/audio with a live preview of how others will see you.
-  // Theme/scale come later, after the first join (see ThemeWelcome).
+  // First-run wizard (Act 1): welcome screen, then one-by-one device
+  // permissions (camera, then microphone — each click raises the native
+  // WebView2 prompt while the app is dimmed behind a pointing arrow),
+  // then profile, then devices/audio with a live preview of how others
+  // will see you. Theme/scale come later, after the first join (see
+  // ThemeWelcome).
   //
   // Optional callbacks: the settings debug button mounts the wizard as an
   // overlay over an already-completed onboarding (see App.svelte), where
@@ -52,13 +56,124 @@
     if (!ok) cameraAccessDenied = true;
   }
 
+  // --- Permissions step (step 1), between welcome and profile ---------
+  // Asked one by one: camera first, then microphone. While a request is
+  // in flight (status 'requesting') the native WebView2 prompt is on
+  // screen: the whole app is dimmed and only an arrow pointing up at
+  // that prompt stays bright (see .perm-dim in the template). A denied
+  // permission stays active so the user can retry or skip it — skipping
+  // never blocks onboarding; access can be granted later in the room /
+  // Windows settings.
+  type PermKind = 'camera' | 'mic';
+  type PermStatus = 'waiting' | 'requesting' | 'granted' | 'denied' | 'skipped';
+
+  let cameraStatus = $state<PermStatus>('waiting');
+  let micStatus = $state<PermStatus>('waiting');
+
+  const permStatus = (kind: PermKind): PermStatus =>
+    kind === 'camera' ? cameraStatus : micStatus;
+
+  // The permission currently being asked: an earlier one that is still
+  // waiting/requesting/denied wins, so grants advance the flow in order.
+  const activePerm = $derived<PermKind | null>(
+    cameraStatus === 'waiting' || cameraStatus === 'requesting' || cameraStatus === 'denied'
+      ? 'camera'
+      : micStatus === 'waiting' || micStatus === 'requesting' || micStatus === 'denied'
+        ? 'mic'
+        : null
+  );
+  const permRequesting = $derived(
+    activePerm === 'camera'
+      ? cameraStatus === 'requesting'
+      : activePerm === 'mic'
+        ? micStatus === 'requesting'
+        : false
+  );
+
+  const permMeta: { kind: PermKind; icon: string; title: string; why: string }[] = [
+    {
+      kind: 'camera',
+      icon: 'camera',
+      title: 'Камера',
+      why: 'Другие участники смогут видеть ваше видео, когда вы включите камеру в комнате.'
+    },
+    {
+      kind: 'mic',
+      icon: 'mic',
+      title: 'Микрофон',
+      why: 'Без микрофона вас не будут слышать в голосовой комнате.'
+    }
+  ];
+
+  function permStatusText(kind: PermKind): string {
+    switch (permStatus(kind)) {
+      case 'granted':
+        return 'Доступ разрешён';
+      case 'skipped':
+        return 'Пропущено — можно включить позже';
+      case 'denied':
+        return 'Доступ не получен';
+      case 'requesting':
+        return 'Ожидаем ответа в системном окне…';
+      default:
+        return activePerm === kind ? 'Нажмите «Разрешить»' : 'Следующим шагом';
+    }
+  }
+
+  async function allowPermission(kind: PermKind) {
+    if (kind === 'camera') {
+      if (cameraStatus === 'requesting') return;
+      cameraStatus = 'requesting';
+      cameraStatus = (await ensureCameraPermission()) ? 'granted' : 'denied';
+    } else {
+      if (micStatus === 'requesting') return;
+      micStatus = 'requesting';
+      micStatus = (await ensureMicPermission()) ? 'granted' : 'denied';
+    }
+  }
+
+  function skipPermission(kind: PermKind) {
+    if (permStatus(kind) === 'requesting') return;
+    if (kind === 'camera') cameraStatus = 'skipped';
+    else micStatus = 'skipped';
+  }
+
+  // Permissions already granted earlier (e.g. the debug re-entry into
+  // the wizard) show as granted instead of re-prompting.
+  let permsPrechecked = false;
+  $effect(() => {
+    if (step !== 1 || permsPrechecked) return;
+    permsPrechecked = true;
+    void (async () => {
+      for (const kind of ['camera', 'mic'] as const) {
+        try {
+          const state = (
+            await navigator.permissions.query({
+              name: (kind === 'camera' ? 'camera' : 'microphone') as PermissionName
+            })
+          ).state;
+          if (state === 'granted') {
+            if (kind === 'camera') cameraStatus = 'granted';
+            else micStatus = 'granted';
+          } else if (state === 'denied') {
+            if (kind === 'camera') cameraStatus = 'denied';
+            else micStatus = 'denied';
+          }
+        } catch {
+          // Permissions API unavailable: leave 'waiting', the click path
+          // (getUserMedia) still works.
+        }
+      }
+    })();
+  });
+
   onMount(() => {
     void refreshDevices();
   });
 
   // Mic test runs only while the audio step is visible.
   $effect(() => {
-    if (step !== 2) return;
+    if (step !== 3) return;
     void startMicTest();
     return () => {
       void stopMicTest();
@@ -71,7 +186,7 @@
 
   async function nextFromProfile() {
     await updateSettings({ name: name.trim() || 'User', about: about.trim() });
-    step = 2;
+    step = 3;
   }
 
   async function finish() {
@@ -86,7 +201,7 @@
       <h1>LanVoice</h1>
       <span class="dim">
         {#if step > 0}
-          Шаг {step} из 2 — {step === 1 ? 'Профиль' : 'Устройства и звук'}
+          Шаг {step} из 3 — {step === 1 ? 'Разрешения' : step === 2 ? 'Профиль' : 'Устройства и звук'}
         {/if}
       </span>
       {#if onexit}
@@ -94,7 +209,7 @@
       {/if}
     </div>
 
-    <div class="layout" class:welcome={step === 0}>
+    <div class="layout" class:welcome={step <= 1}>
       <div class="form">
         {#if step === 0}
           <div class="welcome">
@@ -109,6 +224,76 @@
             </button>
           </div>
         {:else if step === 1}
+          <div class="welcome perm-screen">
+            <h1 class="welcome-title">Разрешения на устройства</h1>
+            <p class="dim welcome-text">
+              LanVoice нужны камера и микрофон. Запросим их по очереди: на каждый
+              нажмите «Разрешить» и в появившемся окне WebView тоже выберите
+              «Разрешить». Любой доступ можно пропустить и включить позже.
+            </p>
+
+            <ul class="perm-list">
+              {#each permMeta as item (item.kind)}
+                {@const status = permStatus(item.kind)}
+                <li
+                  class="perm-item"
+                  class:active={activePerm === item.kind}
+                  class:done={status === 'granted' || status === 'skipped'}
+                >
+                  <span class="perm-icon"><Icon name={item.icon} size={20} /></span>
+                  <span class="perm-meta">
+                    <b>{item.title}</b>
+                    <span class="dim small-text">{item.why}</span>
+                    <span class="dim small-text">{permStatusText(item.kind)}</span>
+                  </span>
+                  <span class="perm-state" class:denied={status === 'denied'} aria-hidden="true">
+                    {#if status === 'granted'}
+                      <Icon name="check" size={18} />
+                    {:else if status === 'skipped'}
+                      <Icon name="minimize" size={18} />
+                    {:else if status === 'denied'}
+                      <Icon name="close" size={16} />
+                    {/if}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+
+            {#if activePerm}
+              {#if permStatus(activePerm) === 'denied'}
+                <div class="dim small-text perm-denied">
+                  Доступ не получен. Нажмите «Разрешить» ещё раз или пропустите —
+                  если окно запроса больше не появляется, разрешите доступ в
+                  настройках Windows (камера/микрофон для этого приложения).
+                </div>
+              {/if}
+              <div class="perm-actions">
+                <button
+                  class="btn primary welcome-btn"
+                  disabled={permRequesting}
+                  onclick={() => activePerm && void allowPermission(activePerm)}
+                >
+                  Разрешить
+                </button>
+                <button
+                  class="btn"
+                  disabled={permRequesting}
+                  onclick={() => activePerm && skipPermission(activePerm)}
+                >
+                  Пропустить
+                </button>
+              </div>
+            {:else}
+              <div class="perm-actions">
+                <button class="btn primary welcome-btn" onclick={() => (step = 2)}>
+                  Продолжить
+                </button>
+              </div>
+            {/if}
+
+            <button class="btn small perm-back" onclick={() => (step = 0)}>Назад</button>
+          </div>
+        {:else if step === 2}
           <div class="profile">
             <AvatarPicker
               name={displayName}
@@ -244,13 +429,13 @@
           </label>
 
           <div class="actions">
-            <button class="btn" onclick={() => (step = 1)}>Назад</button>
+            <button class="btn" onclick={() => (step = 2)}>Назад</button>
             <button class="btn primary" onclick={() => void finish()}>Завершить настройку</button>
           </div>
         {/if}
       </div>
 
-      {#if step > 0}
+      {#if step >= 2}
         <aside class="side">
           <div class="preview">
           <span class="dim small-text">Так вас видят другие</span>
@@ -267,7 +452,7 @@
           </div>
         </div>
 
-          {#if step === 2}
+          {#if step === 3}
             <div class="hotkeys-side">
               <b>Горячие клавиши</b>
               <HotkeySettings />
@@ -277,6 +462,27 @@
       {/if}
     </div>
   </div>
+
+  <!-- While getUserMedia is pending, the native WebView2 permission
+       prompt sits outside the DOM on top of everything. Dim the whole
+       app behind it; the arrow (bright, above the dim) points up at
+       that prompt so the user knows where to look/click. -->
+  {#if permRequesting}
+    <div class="perm-dim" aria-hidden="true">
+      <div class="perm-arrow">
+        <svg class="perm-arrow-svg" width="76" height="104" viewBox="0 0 76 104" fill="none">
+          <path
+            d="M38 6 L70 42 L50 42 L50 98 L26 98 L26 42 L6 42 Z"
+            fill="var(--accent)"
+            stroke="var(--bg)"
+            stroke-width="3"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span>Разрешите доступ в окне выше</span>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -469,5 +675,115 @@
   }
   .small-text {
     font-size: 13px;
+  }
+  /* --- Permissions step ------------------------------------------------- */
+  .perm-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+  }
+  .perm-item {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+    opacity: 0.6;
+    transition: opacity 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .perm-item.active {
+    opacity: 1;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .perm-item.done {
+    opacity: 0.85;
+  }
+  .perm-icon {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .perm-item.active .perm-icon {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  .perm-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .perm-state {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+  }
+  .perm-state.denied {
+    color: var(--danger);
+  }
+  .perm-actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+  }
+  .perm-actions .welcome-btn {
+    min-width: 160px;
+    margin-top: 0;
+  }
+  .perm-denied {
+    max-width: 400px;
+  }
+  /* --- Native WebView prompt in flight: dim all, arrow stays bright ----- */
+  .perm-dim {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(0, 0, 0, 0.74);
+    backdrop-filter: blur(3px) grayscale(45%);
+  }
+  .perm-arrow {
+    position: absolute;
+    /* The native WebView2 prompt always sits in the top-left corner,
+       so the arrow hangs under it, pointing straight up at it. Static
+       (no bounce), lowered a bit for a clearer gap from the prompt. */
+    top: 190px;
+    left: 160px;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .perm-arrow-svg {
+    filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.65));
+  }
+  .perm-arrow span {
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
   }
 </style>

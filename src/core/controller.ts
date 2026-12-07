@@ -13,6 +13,7 @@ import {
   errorText,
   listDevices,
   requestCameraPermission,
+  requestMicPermission,
   stopStream
 } from './media';
 import {
@@ -754,6 +755,7 @@ function onPeerUpdated(info: PeerInfo): void {
     if (moved) {
       const name = channels.get().find((c) => c.id === info.channel)?.name ?? info.channel;
       notice(`Вы перешли в канал «${name}»`);
+      playSound('channelSwitch');
     }
     if (info.server_muted !== ses.serverMuted) {
       notice(
@@ -782,11 +784,24 @@ function onPeerUpdated(info: PeerInfo): void {
     patchPeer(info.id, { camWatching: false });
     if (info.channel === ses.channel) playSound('cameraStop');
   }
-  if (!prev?.state.screen && info.state.screen && info.channel === ses.channel) {
+  const streamStarted = !prev?.state.screen && info.state.screen && info.channel === ses.channel;
+  const cameraStarted = !prev?.state.camera && info.state.camera && info.channel === ses.channel;
+  if (streamStarted) {
     notifyStreamStarted(info.name);
   }
-  if (!prev?.state.camera && info.state.camera && info.channel === ses.channel) {
+  if (cameraStarted) {
     notifyCameraStarted(info.name);
+  }
+  // Someone switched into or out of our channel: play the same switch
+  // motif they hear themselves (the server's PeerUpdated broadcast).
+  if (
+    !streamStarted &&
+    !cameraStarted &&
+    prev &&
+    prev.channel !== info.channel &&
+    (prev.channel === ses.channel || info.channel === ses.channel)
+  ) {
+    playSound('channelSwitch');
   }
   sync();
 }
@@ -2163,6 +2178,17 @@ export async function refreshDevices(): Promise<void> {
 export async function ensureCameraPermission(): Promise<boolean> {
   try {
     await requestCameraPermission();
+  } catch {
+    return false;
+  }
+  await refreshDevices();
+  return true;
+}
+
+/** Mic counterpart of ensureCameraPermission (first-run permissions step). */
+export async function ensureMicPermission(): Promise<boolean> {
+  try {
+    await requestMicPermission();
   } catch {
     return false;
   }

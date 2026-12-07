@@ -287,7 +287,7 @@
 
         <label class="check">
           <input type="checkbox" checked={$settings.soundsEnabled} onchange={(e) => updateSettings({ soundsEnabled: e.currentTarget.checked })} />
-          Звуки событий (подключение, сообщения, трансляции)
+          Звуки событий (подключение, сообщения, трансляции, переключение каналов)
         </label>
         <label>
           <span class="dim">Громкость звуков: {Math.round($settings.soundVolume * 100)}%</span>
