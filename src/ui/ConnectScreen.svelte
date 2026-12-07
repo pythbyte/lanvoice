@@ -232,9 +232,11 @@
           понадобиться TURN-сервер (Настройки → Сеть).
         </div>
       {/if}
-      <div>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
-      </div>
+      {#if $settings.developerMode}
+        <div>
+          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        </div>
+      {/if}
     {:else}
       <label>
         <span class="dim">Название комнаты</span>
@@ -297,7 +299,7 @@
     {/if}
   </div>
 
-  {#if showDebug}
+  {#if showDebug && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
 </div>

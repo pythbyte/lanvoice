@@ -222,10 +222,6 @@ export function inviteLink(code: string): string {
   return `lanvoice://join/${code}`;
 }
 
-export function inviteText(code: string): string {
-  return `Присоединись к комнате LanVoice по коду ${code}\n(или открой: ${inviteLink(code)})`;
-}
-
 export function normalizeRoomCode(input: string): string | null {
   const s = input.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   if (s.length !== 8) return null;

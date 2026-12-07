@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { closeInvite, hostInvite, inviteText, startHosting } from '../core/signaling';
+  import { settings } from '../core/settings';
+  import { closeInvite, hostInvite, inviteLink, startHosting } from '../core/signaling';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
   import P2pDebug from './P2pDebug.svelte';
@@ -70,9 +71,9 @@
         </button>
         <button
           class="btn small primary"
-          onclick={() => void copy(inviteText($hostInvite?.code ?? ''), 'Приглашение')}
+          onclick={() => void copy(inviteLink($hostInvite?.code ?? ''), 'Ссылка')}
         >
-          Копировать приглашение
+          Копировать ссылку
         </button>
       </div>
       <div class="dim small-text">{$hostInvite.status}</div>
@@ -92,7 +93,9 @@
 
       <div class="btn-row">
         <button class="btn small" onclick={closeAccess}>Закрыть доступ по коду</button>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {#if $settings.developerMode}
+          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {/if}
       </div>
     {:else}
       <p class="dim small-text">
@@ -107,7 +110,9 @@
         <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
           {creating ? 'Создание кода…' : 'Создать код'}
         </button>
-        <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {#if $settings.developerMode}
+          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+        {/if}
       </div>
     {/if}
 
@@ -123,7 +128,7 @@
     </div>
   </div>
 
-  {#if showDebug}
+  {#if showDebug && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
 </div>

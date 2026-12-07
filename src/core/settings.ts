@@ -48,6 +48,11 @@ export interface Settings {
   clientId: string;
   /** Post-first-join appearance sheet already shown/dismissed. */
   themePromptSeen: boolean;
+  /** Developer mode: reveals diagnostics buttons (connect screen, invite
+   * dialog) and the debug actions in Settings -> Profile (rerun first-run
+   * wizard, full profile reset). Off by default; everything debug stays
+   * hidden until the user enables it in Settings. */
+  developerMode: boolean;
   /** Optional user-configured TURN server for relaying connections where
    * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = built-in
    * public demo TURN servers. */
@@ -107,6 +112,7 @@ const defaults: Settings = {
   uiScale: 1,
   onboardingDone: false,
   themePromptSeen: false,
+  developerMode: false,
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
@@ -184,6 +190,7 @@ function load(): Settings {
       clientId: validClientId(raw.clientId) ? raw.clientId : makeClientId(),
       themePromptSeen:
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
+      developerMode: bool('developerMode'),
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword')

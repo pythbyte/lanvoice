@@ -129,7 +129,17 @@
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
 
-        {#if ondebugfirstrun}
+        <label class="check">
+          <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
+          Режим разработчика
+        </label>
+        <div class="dim small-text">
+          Показывает отладочные элементы: кнопки «Диагностика» на экране подключения
+          и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск
+          первичной настройки и полный сброс профиля).
+        </div>
+
+        {#if ondebugfirstrun && $settings.developerMode}
           <div class="box">
             <b>Отладка</b>
             <div class="dim small-text">

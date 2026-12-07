@@ -153,7 +153,7 @@
   />
 {/if}
 
-{#if debugFirstRun}
+{#if debugFirstRun && $settings.developerMode}
   <div class="debug-first-run">
     <FirstRunSetup onexit={closeDebugFirstRun} onfinish={closeDebugFirstRun} />
   </div>
