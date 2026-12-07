@@ -7,6 +7,7 @@ import { settings } from './core/settings';
 import { init } from './core/controller';
 import { ipc } from './core/ipc';
 import { themeAccent, themeScheme, type ThemeId } from './theme/themes';
+import { chatPatternOpacity, chatPatternUrl } from './theme/chatPatterns';
 
 const appWindow = isTauri() ? getCurrentWindow() : null;
 let appliedTheme: ThemeId | null = null;
@@ -18,6 +19,8 @@ settings.subscribe((s) => {
   document.documentElement.style.zoom = String(s.uiScale);
   if (s.theme === appliedTheme) return;
   appliedTheme = s.theme;
+  document.documentElement.style.setProperty('--chat-pattern', chatPatternUrl(s.theme));
+  document.documentElement.style.setProperty('--chat-pattern-opacity', chatPatternOpacity(s.theme));
   const scheme = themeScheme(s.theme);
   // Keep the WebView2 color scheme in sync with the app theme so that
   // native UI (like the screen-share picker) matches light/dark mode.

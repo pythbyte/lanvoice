@@ -54,8 +54,8 @@ export interface Settings {
    * hidden until the user enables it in Settings. */
   developerMode: boolean;
   /** Optional user-configured TURN server for relaying connections where
-   * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = built-in
-   * public demo TURN servers. */
+   * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = no relay:
+   * only direct STUN/host candidates are used (see getIceServers in rtc.ts). */
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;

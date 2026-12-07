@@ -327,6 +327,28 @@ function humanError(message: string | undefined): string {
   }
 }
 
+/** Whether any configured ICE server is a TURN relay (user-configured;
+ * getIceServers falls back to STUN-only when none is). */
+function hasTurnConfigured(): boolean {
+  return getIceServers().some((s) => {
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return urls.some((u) => u.startsWith('turn:') || u.startsWith('turns:'));
+  });
+}
+
+/**
+ * Failure text for a dead ICE negotiation. Without a TURN relay the
+ * likely cause is hard NAT on one/both sides (CGNAT, symmetric mapping):
+ * srflx candidates then exist only toward the STUN server and the peer's
+ * connectivity checks are dropped — no amount of retrying helps, only a
+ * relay configured on the machines does.
+ */
+function iceFailMessage(): string {
+  return hasTurnConfigured()
+    ? 'Не удалось установить P2P-соединение (ICE)'
+    : 'Не удалось установить P2P-соединение (ICE): похоже, обе стороны за NAT/CGNAT и прямое соединение невозможно — укажите TURN-сервер в «Настройки → Сеть» на обеих машинах';
+}
+
 function safeClose(target: { close(): void } | null | undefined): void {
   try {
     target?.close();
@@ -539,6 +561,9 @@ async function hostAddGuest(peerId: string): Promise<void> {
   pc.onconnectionstatechange = () => {
     dbg('host', `${peerId}: connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
     if (pc.connectionState === 'failed') {
+      if (!hasTurnConfigured()) {
+        dbg('host', `${peerId}: FAILED (ICE) — no TURN configured; likely hard NAT/CGNAT, direct path impossible`);
+      }
       closeHostPairing(peerId);
     } else if (pc.connectionState === 'connected' && !p.open) {
       p.status = 'Соединено, открываем канал…';
@@ -796,7 +821,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     };
     pc.onconnectionstatechange = () => {
       dbg('guest', `connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
-      if (pc.connectionState === 'failed') fail('Не удалось установить P2P-соединение (ICE)');
+      if (pc.connectionState === 'failed') fail(iceFailMessage());
       else if (pc.connectionState === 'connected' && !settled) onStatus?.('Открываем канал…');
     };
     pc.oniceconnectionstatechange = () => {
