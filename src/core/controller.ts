@@ -1653,7 +1653,8 @@ async function toggleScreenLocked(): Promise<void> {
   if (audio && wantAudio && engine) {
     try {
       sendAudio = await engine.processScreenAudio(audio);
-    } catch {
+    } catch (e) {
+      console.warn('Loopback cleanup unavailable — sending raw system audio', e);
       sendAudio = audio;
     }
   }
