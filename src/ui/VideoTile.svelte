@@ -253,6 +253,15 @@
     height: 100%;
     object-fit: contain;
     display: block;
+    /* Keep the video out of the DirectComposition hardware overlay plane:
+     * WebView2 promotes plain <video> to a separate overlay visual, which
+     * GDI-style screen captures (screenshots, BitBlt/PrintWindow tools)
+     * don't composite — the shot then shows the page surface underneath
+     * (in fullscreen: the last windowed frame, ControlBar button and all)
+     * instead of the stream. opacity < 1 makes the layer non-opaque, so
+     * Chromium renders the video into the normal compositor surface where
+     * every capture path sees it. The 1% black blend is invisible. */
+    opacity: 0.99;
   }
   video.mirror {
     transform: scaleX(-1);

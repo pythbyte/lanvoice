@@ -90,7 +90,7 @@
       <div class="who">
         <div class="name">
           {peer.name}
-          {#if peer.admin}<span class="crown" title="Администратор"><Icon name="crown" size={13} /></span>{/if}
+          {#if peer.admin}<span class="host-badge" title="Администратор">ХОСТ</span>{/if}
         </div>
         {#if peer.about}<div class="about dim">{peer.about}</div>{/if}
       </div>
@@ -180,9 +180,18 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .crown {
-    color: var(--accent);
+  .host-badge {
     display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: 0.06em;
+    flex: none;
   }
   .about {
     font-size: 12px;

@@ -56,11 +56,10 @@
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
-  // Conversation scope chosen in the head switcher: current channel,
-  // whole server, or this DM. The composer routes by scope — in
-  // 'server' view messages still go to the current channel, and
-  // `dmTarget` (last DM counterpart) is retained while another scope
-  // is shown so switching back to ЛС returns to the same person.
+  // Conversation scope chosen in the head switcher: current channel or
+  // this DM. The composer routes by scope, and `dmTarget` (last DM
+  // counterpart) is retained while the channel is shown so switching
+  // back to ЛС returns to the same person.
   const view = $derived($chatView);
   const currentChannelName = $derived(
     $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
@@ -263,7 +262,7 @@
 
   // The feed filtered to the selected conversation scope. Stream
   // offers only ever come from the current channel, so they belong to
-  // the channel/server views, never to a DM.
+  // the channel view, never to a DM.
   const scopedFeed = $derived.by(() => {
     if (view === 'dm') {
       if (!target) return [];
@@ -275,19 +274,13 @@
             : false
       );
     }
-    if (view === 'channel') {
-      return feed.filter((e) =>
-        e.kind === 'offer'
-          ? true
-          : e.kind === 'chat'
-            ? !e.item.direct &&
-              (e.item.system || itemChannelOf(e.item.channel) === $session.channel)
-            : !e.item.to && itemChannelOf(e.item.channel) === $session.channel
-      );
-    }
-    // Whole server: every channel message this client has received.
     return feed.filter((e) =>
-      e.kind === 'offer' ? true : e.kind === 'chat' ? !e.item.direct : !e.item.to
+      e.kind === 'offer'
+        ? true
+        : e.kind === 'chat'
+          ? !e.item.direct &&
+            (e.item.system || itemChannelOf(e.item.channel) === $session.channel)
+          : !e.item.to && itemChannelOf(e.item.channel) === $session.channel
     );
   });
 
@@ -296,7 +289,6 @@
       return target
         ? 'Личных сообщений с этим человеком пока нет.'
         : 'Выберите человека выше, чтобы начать личное сообщение.';
-    if (view === 'server') return 'Сообщений сервера пока нет.';
     return 'В этом канале пока нет сообщений.';
   });
 
@@ -320,7 +312,6 @@
 
   const dmUnreadTotal = $derived(Object.values(dmUnread).reduce((a, b) => a + b, 0));
   const channelUnreadCurrent = $derived(channelUnread[$session.channel] ?? 0);
-  const serverUnread = $derived(Object.values(channelUnread).reduce((a, b) => a + b, 0));
 
   function noteArrival(entry: FeedEntry): void {
     if (entry.kind === 'offer') return;
@@ -333,7 +324,6 @@
         dmUnread[key] = (dmUnread[key] ?? 0) + 1;
         return;
       }
-      if (view === 'server') return;
       const ch = itemChannelOf(item.channel);
       if (view === 'channel' && ch === $session.channel) return;
       channelUnread[ch] = (channelUnread[ch] ?? 0) + 1;
@@ -347,7 +337,6 @@
       dmUnread[key] = (dmUnread[key] ?? 0) + 1;
       return;
     }
-    if (view === 'server') return;
     const ch = itemChannelOf(t.channel);
     if (view === 'channel' && ch === $session.channel) return;
     channelUnread[ch] = (channelUnread[ch] ?? 0) + 1;
@@ -375,8 +364,6 @@
         const next = { ...channelUnread };
         delete next[ch];
         channelUnread = next;
-      } else if (v === 'server' && Object.keys(channelUnread).length > 0) {
-        channelUnread = {};
       }
       if (v === 'dm' && tk && tk in dmUnread) {
         const next = { ...dmUnread };
@@ -613,7 +600,7 @@
     // Route by the quoted message, not the current composer mode: a
     // reply to a DM must stay in that DM even if the view switched
     // (e.g. by an @mention click) in between. Plain sends follow the
-    // selected scope (server view sends to the current channel).
+    // selected scope.
     const ok =
       replyTo?.direct
         ? await sendDirect(
@@ -646,15 +633,6 @@
         title={`Чат канала «${currentChannelName}»`}
         onclick={() => selectView('channel')}
         >Канал{#if channelUnreadCurrent > 0}<span class="scope-badge">{badgeText(channelUnreadCurrent)}</span>{/if}</button
-      >
-      <button
-        role="tab"
-        aria-selected={view === 'server'}
-        class:active={view === 'server'}
-        class:has-unread={serverUnread > 0}
-        title="Сообщения всех каналов сервера"
-        onclick={() => selectView('server')}
-        >Сервер{#if serverUnread > 0}<span class="scope-badge">{badgeText(serverUnread)}</span>{/if}</button
       >
       <button
         role="tab"
@@ -922,11 +900,7 @@
     <textarea
       class="input"
       rows="1"
-      placeholder={view === 'dm'
-        ? target
-          ? `Сообщение для ${target.name}`
-          : 'Выберите человека выше'
-        : `Сообщение в канал «${currentChannelName}»`}
+      placeholder="Печатать"
       disabled={view === 'dm' && !target}
       bind:this={input}
       bind:value={text}

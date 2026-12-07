@@ -11,6 +11,10 @@ export interface Session {
   hosting: boolean;
   addr: string;
   shareAddr: string;
+  /** Room code (XXXX-XXXX) this client joined by as a P2P guest; '' for
+   * direct (IP) joins and for the host. Shown in the server block so a
+   * participant can share the code they were invited with. */
+  inviteCode: string;
   serverName: string;
   /** Whether the current room requires a password (from Welcome). The
    * hosting client publishes this flag in its public listing. */
@@ -134,6 +138,7 @@ export const initialSession: Session = {
   hosting: false,
   addr: '',
   shareAddr: '',
+  inviteCode: '',
   serverName: '',
   passwordProtected: false,
   meId: '',
@@ -208,11 +213,10 @@ export const capturing = writable<boolean>(false);
  * title prefix and the tray tooltip; cleared when the window regains focus. */
 export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
-/** Which conversation the chat panel shows: the current channel, the
- * whole server (every channel the client has received, sending still
- * goes to the current channel), or a DM with `dmTarget`. Reset to
- * 'channel' on a fresh join / leave; kept across reconnects. */
-export type ChatView = 'channel' | 'server' | 'dm';
+/** Which conversation the chat panel shows: the current channel, or a
+ * DM with `dmTarget`. Reset to 'channel' on a fresh join / leave; kept
+ * across reconnects. */
+export type ChatView = 'channel' | 'dm';
 export const chatView = writable<ChatView>('channel');
 /** Ephemeral typing indicators: key (`peerId` for channel, `dm:peerId`
  * for direct messages) -> expiry timestamp (ms). Entries are removed by

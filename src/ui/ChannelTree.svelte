@@ -147,9 +147,18 @@
     el.scrollLeft = next;
   }
 
-  async function copyAddr() {
+  /** What the server block shows under the server name: the shareable
+   * address for the host, the room code for a P2P guest, or the address
+   * they joined by for a direct connection. */
+  const serverBlockValue = $derived(
+    $session.hosting
+      ? $session.shareAddr
+      : $session.inviteCode || ($session.addr && $session.addr !== 'p2p' ? $session.addr : '')
+  );
+
+  async function copyValue(value: string) {
     try {
-      await navigator.clipboard.writeText($session.shareAddr);
+      await navigator.clipboard.writeText(value);
       copied = true;
       setTimeout(() => (copied = false), 1500);
     } catch {
@@ -159,13 +168,19 @@
 </script>
 
 <div class="tree">
-  {#if $session.shareAddr}
+  {#if serverBlockValue}
     <div class="server-block">
       <div class="server-name" title={$session.serverName || undefined}>
         {$session.serverName || 'LanVoice'}
       </div>
-      <button class="addr" onclick={copyAddr} title="Скопировать адрес">
-        <span class="value">{copied ? 'Скопировано' : $session.shareAddr}<Icon name="copy" size={14} /></span>
+      <button
+        class="addr"
+        onclick={() => copyValue(serverBlockValue)}
+        title={!$session.hosting && $session.inviteCode
+          ? 'Скопировать код приглашения'
+          : 'Скопировать адрес'}
+      >
+        <span class="value">{copied ? 'Скопировано' : serverBlockValue}<Icon name="copy" size={14} /></span>
       </button>
       {#if $session.hosting}
         <button class="btn small p2p-btn" onclick={() => (showP2p = true)}>
@@ -221,7 +236,7 @@
                 </span>
               {/if}
               <span class="badges">
-                {#if m.admin}<span class="crown" title="Администратор"><Icon name="crown" size={16} /></span>{/if}
+                {#if m.admin}<span class="host-badge" title="Администратор">ХОСТ</span>{/if}
                 {#if m.screen}<Icon name="monitor" size={16} />{/if}
                 {#if m.camera}<Icon name="camera" size={16} />{/if}
                 {#if m.localMuted}<Icon name="volume-off" size={16} />{/if}
@@ -492,9 +507,18 @@
     color: var(--text-dim);
     flex: none;
   }
-  .crown {
-    color: var(--accent);
+  .host-badge {
     display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: 0.06em;
+    flex: none;
   }
   .forced {
     color: var(--danger);

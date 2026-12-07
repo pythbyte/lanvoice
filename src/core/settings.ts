@@ -70,6 +70,8 @@ export interface ScreenQuality {
   hint: StreamHint;
 }
 
+/** `bitrate` here is the TOTAL upload budget for the screen share,
+ * split evenly between viewers by RtcManager — not a per-viewer rate. */
 export const screenPresets: Record<
   Exclude<QualityPreset, 'custom'>,
   { label: string; height: number; fps: number; bitrate: number }
@@ -214,8 +216,9 @@ export function resolveScreenQuality(s: Settings): ScreenQuality {
   return { height: p.height, fps: p.fps, bitrate: p.bitrate * 1000, hint: s.screenHint };
 }
 
-/** Adaptive quality levels above the user's chosen preset: each level
- * cuts bitrate/fps first, then resolution. Level 0 is the preset itself. */
+/** Adaptive quality levels, applied per viewer in rtc.ts on top of that
+ * viewer's share of the total budget: each level cuts bitrate/fps first,
+ * then resolution. Level 0 is the unmodified share. */
 export const ADAPT_MAX_LEVEL = 3;
 
 export function adaptScreenQuality(q: ScreenQuality, level: number): ScreenQuality {

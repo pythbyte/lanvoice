@@ -120,7 +120,7 @@
             <span class="dim">Качество трансляции экрана</span>
             <select class="input" value={$settings.screenPreset} onchange={(e) => setPreset(e.currentTarget.value as QualityPreset)}>
               {#each Object.entries(screenPresets) as [id, p] (id)}
-                <option value={id}>{p.label} — {p.height}p, {p.fps} к/с, {p.bitrate / 1000} Мбит/с</option>
+                <option value={id}>{p.label} — {p.height}p, {p.fps} к/с, {p.bitrate / 1000} Мбит/с суммарно</option>
               {/each}
               <option value="custom">Свои настройки</option>
             </select>
@@ -174,8 +174,8 @@
           </label>
 
           <div class="dim small-text">
-            Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с на зрителя.
-            {#if $localStats.adaptLevel > 0}При плохой сети включена адаптация (уровень {$localStats.adaptLevel}): битрейт и разрешение снижены автоматически.{/if}
+            Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с суммарно на всех зрителей — бюджет делится между ними поровну.
+            {#if $localStats.adaptLevel > 0}При плохой сети качество для отдельных зрителей автоматически снижается.{/if}
           </div>
 
           <div class="pop-actions">

@@ -743,9 +743,17 @@ export function closeAllHosting(): void {
 let guestPc: RTCPeerConnection | null = null;
 let guestDc: RTCDataChannel | null = null;
 let guestSock: WebSocket | null = null;
+/** Normalized code of the room the guest joined ('' when none). Kept so
+ * the room UI can show participants the invitation code they came by. */
+let guestRoomCode = '';
 
 export function getActiveP2pChannel(): RTCDataChannel | null {
   return guestDc;
+}
+
+/** The active guest room's code, or '' when no P2P join is live. */
+export function getActiveRoomCode(): string {
+  return guestDc ? guestRoomCode : '';
 }
 
 function closeGuest(): void {
@@ -757,12 +765,14 @@ function closeGuest(): void {
   safeClose(guestPc);
   guestDc = null;
   guestPc = null;
+  guestRoomCode = '';
 }
 
 export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void): Promise<void> {
   const code = normalizeRoomCode(codeRaw);
   if (!code) throw new Error('Код должен состоять из 8 символов, например K7QX-9M2P');
   closeGuest();
+  guestRoomCode = code;
   const myId = newId();
   let settled = false;
   let hostId = '';

@@ -1,5 +1,5 @@
 import { toggleCamera, toggleScreen, watch, watchCam } from './controller';
-import { adaptScreenQuality, resolveScreenQuality, settings } from './settings';
+import { resolveScreenQuality, settings } from './settings';
 import { local, localStats, peers, peerStats, session } from './state';
 import { writable } from './store';
 
@@ -102,8 +102,10 @@ function recomputeStage(): void {
   const psAll = peerStats.get();
   const here = Object.values(peers.get()).filter((p) => p.channel === ses.channel);
 
+  // The local badge shows the captured source height; per-viewer
+  // downscaling (if any) is visible in the tile's live stats instead.
   const localPreset = (() => {
-    const q = adaptScreenQuality(resolveScreenQuality(set), ls.adaptLevel);
+    const q = resolveScreenQuality(set);
     return q.height > 0 ? `${q.height}p` : '';
   })();
 

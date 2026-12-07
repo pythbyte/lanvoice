@@ -473,8 +473,8 @@
         <svg class="perm-arrow-svg" width="76" height="104" viewBox="0 0 76 104" fill="none">
           <path
             d="M38 6 L70 42 L50 42 L50 98 L26 98 L26 42 L6 42 Z"
-            fill="var(--accent)"
-            stroke="var(--bg)"
+            fill="var(--bg)"
+            stroke="var(--accent)"
             stroke-width="3"
             stroke-linejoin="round"
           />
@@ -768,7 +768,7 @@
        so the arrow hangs under it, pointing straight up at it. Static
        (no bounce), lowered a bit for a clearer gap from the prompt. */
     top: 190px;
-    left: 160px;
+    left: 184px;
     transform: translateX(-50%);
     display: flex;
     flex-direction: column;
