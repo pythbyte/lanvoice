@@ -362,4 +362,34 @@
   .exit:hover {
     border-color: var(--accent);
   }
+  .fs-btn {
+    transform: scale(0.85);
+    transition:
+      opacity 0.16s ease,
+      transform 0.22s var(--ease-spring),
+      background-color 0.15s ease;
+  }
+  .tile:hover .fs-btn {
+    transform: scale(1);
+  }
+  .fs-btn:hover {
+    background: rgba(0, 0, 0, 0.82);
+  }
+  .fsbar {
+    transition:
+      opacity 0.25s ease,
+      transform 0.3s var(--ease-out);
+  }
+  .tile.idle .fsbar {
+    transform: translateY(12px);
+  }
+  .exit {
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      transform 0.15s var(--ease-out);
+  }
+  .exit:active {
+    transform: scale(0.96);
+  }
 </style>

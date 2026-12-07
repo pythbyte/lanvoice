@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { cubicIn } from 'svelte/easing';
+  import { fade, scale } from 'svelte/transition';
+  import { ms } from './motion';
   import { onMount } from 'svelte';
   import {
     refreshDevices,
@@ -88,9 +91,15 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="backdrop" role="presentation" onclick={onclose}>
+<div
+  class="backdrop"
+  role="presentation"
+  onclick={onclose}
+  out:fade|global={{ duration: ms(160) }}
+>
   <div
     class="modal panel"
+    out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     role="dialog"
     aria-modal="true"
     tabindex="-1"

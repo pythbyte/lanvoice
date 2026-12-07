@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { cubicIn } from 'svelte/easing';
+  import { fade, scale } from 'svelte/transition';
+  import { ms } from './motion';
   import { settings } from '../core/settings';
   import { closeInvite, hostInvite, inviteLink, setHostPublic, startHosting } from '../core/signaling';
   import { session } from '../core/state';
@@ -46,9 +49,15 @@
   }
 </script>
 
-<div class="backdrop" role="presentation" onclick={onclose}>
+<div
+  class="backdrop"
+  role="presentation"
+  onclick={onclose}
+  out:fade|global={{ duration: ms(160) }}
+>
   <div
     class="modal panel"
+    out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     role="dialog"
     aria-modal="true"
     aria-label="Пригласить друга"

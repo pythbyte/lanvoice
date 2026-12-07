@@ -33,12 +33,14 @@
     border-radius: 50%;
     overflow: hidden;
     box-shadow: 0 0 0 2px transparent;
-    transition: box-shadow 0.12s;
+    transition: box-shadow 0.25s var(--ease-out);
   }
   .avatar.speaking {
     box-shadow:
       0 0 0 2px var(--bg-elev),
-      0 0 0 4px var(--speaking);
+      0 0 0 4px var(--speaking),
+      0 0 0 4px color-mix(in srgb, var(--speaking) 55%, transparent);
+    animation: lv-speak-pulse 1.5s ease-in-out infinite;
   }
   img {
     width: 100%;

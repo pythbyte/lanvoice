@@ -742,6 +742,269 @@ body,
   animation: lv-rise-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 
+:root {
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* Длительность плавной смены темы; класс .theme-switching снимается
+     в main.ts с запасом поверх этого значения. */
+  --theme-switch-dur: 0.5s;
+}
+
+/* Регистрация переменных темы как <color>: только после этого их можно
+   анимировать в transition. Initial — значения темы по умолчанию (:root
+   выше), каскад data-theme их перекрывает. */
+@property --bg {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0f1115;
+}
+@property --bg-elev {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #161a21;
+}
+@property --bg-bar {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1a1f29;
+}
+@property --bg-hover {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1d222b;
+}
+@property --bg-input {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0c0e12;
+}
+@property --border {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #262c37;
+}
+@property --text {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #e6e9ef;
+}
+@property --text-dim {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #8b93a3;
+}
+@property --accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #4c8dff;
+}
+@property --accent-text {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0b0e13;
+}
+@property --danger {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ef5350;
+}
+@property --ok {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #43c06b;
+}
+@property --speaking {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #43c06b;
+}
+@property --chat-pattern-opacity {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0.075;
+}
+
+/* Плавная смена темы: интерполируются сами переменные на :root, и все
+   элементы, использующие var(--*), синхронно следуют за ними — включая
+   color-mix() и градиенты на переменных. В отличие от перехода
+   background-color/box-shadow на каждом элементе, здесь нет перерисовки
+   теней на каждый кадр и нет рассинхрона между элементами. */
+:root.theme-switching {
+  transition:
+    --bg var(--theme-switch-dur) var(--ease-in-out),
+    --bg-elev var(--theme-switch-dur) var(--ease-in-out),
+    --bg-bar var(--theme-switch-dur) var(--ease-in-out),
+    --bg-hover var(--theme-switch-dur) var(--ease-in-out),
+    --bg-input var(--theme-switch-dur) var(--ease-in-out),
+    --border var(--theme-switch-dur) var(--ease-in-out),
+    --text var(--theme-switch-dur) var(--ease-in-out),
+    --text-dim var(--theme-switch-dur) var(--ease-in-out),
+    --accent var(--theme-switch-dur) var(--ease-in-out),
+    --accent-text var(--theme-switch-dur) var(--ease-in-out),
+    --danger var(--theme-switch-dur) var(--ease-in-out),
+    --ok var(--theme-switch-dur) var(--ease-in-out),
+    --speaking var(--theme-switch-dur) var(--ease-in-out),
+    --chat-pattern-opacity var(--theme-switch-dur) var(--ease-in-out);
+}
+
+/* Пока переменные темы анимируются на :root, собственные переходные
+   эффекты потомков отключены: иначе элементы со своими color-переходами
+   (0.12–0.3s) отставали бы от переменных на разное время и смена темы
+   выглядела рваной. CSS-анимации (animation) это не затрагивает. */
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition: none !important;
+}
+
+@keyframes lv-screen-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes lv-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+@keyframes lv-win-in {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+}
+
+@keyframes lv-badge-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+
+@keyframes lv-icon-swap {
+  from {
+    opacity: 0;
+    transform: rotate(-30deg) scale(0.55);
+  }
+}
+
+@keyframes lv-menu-item-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+
+@keyframes lv-dot-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.55);
+    opacity: 0.55;
+  }
+}
+
+@keyframes lv-speak-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px var(--bg-elev),
+      0 0 0 4px var(--speaking),
+      0 0 0 4px color-mix(in srgb, var(--speaking) 55%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px var(--bg-elev),
+      0 0 0 4px var(--speaking),
+      0 0 0 8px color-mix(in srgb, var(--speaking) 0%, transparent);
+  }
+}
+
+@keyframes lv-live-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@keyframes lv-live-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 11px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@keyframes lv-shake {
+  20% {
+    transform: translateX(-5px);
+  }
+  45% {
+    transform: translateX(4px);
+  }
+  70% {
+    transform: translateX(-3px);
+  }
+  90% {
+    transform: translateX(1px);
+  }
+}
+
+@keyframes lv-send-ready {
+  0% {
+    transform: scale(0.82);
+  }
+  60% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes lv-check-in {
+  from {
+    opacity: 0;
+    transform: rotate(45deg) scale(0.3);
+  }
+}
+
+input[type='checkbox']:checked::after {
+  animation: lv-check-in 0.24s var(--ease-spring);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-dim);
+}
+
+.btn:hover:not(:disabled) {
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.16);
+}
+
+.btn.primary:hover:not(:disabled) {
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.icon-btn.live {
+  animation: lv-live-glow 2.4s ease-in-out infinite;
+}
+
+.error {
+  animation: lv-shake 0.4s var(--ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { cubicOut } from 'svelte/easing';
+  import { fade, fly, slide } from 'svelte/transition';
+  import { ms } from './motion';
   import { onMount, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import type { UnlistenFn } from '@tauri-apps/api/event';
@@ -655,7 +658,7 @@
   </div>
 
   {#if showSearch}
-    <div class="search-row">
+    <div class="search-row" transition:slide={{ duration: ms(200), easing: cubicOut }}>
       <input
         class="input"
         bind:this={searchInput}
@@ -675,7 +678,7 @@
       {/if}
     </div>
     {#if userResults.length > 0}
-      <div class="search-users">
+      <div class="search-users" transition:slide={{ duration: ms(200), easing: cubicOut }}>
         {#each userResults as u (u.id)}
           <button class="user-hit" onclick={() => pickUser(u.id)}>
             <Avatar name={u.name} src={u.avatar} size={27} />
@@ -706,7 +709,13 @@
         <span class="dm-chevron" class:open={dmListOpen}><Icon name="chevron-down" size={15} /></span>
       </button>
       {#if dmListOpen}
-        <div class="dm-dropdown panel" role="listbox" aria-label="Участники сервера">
+        <div
+          class="dm-dropdown panel"
+          role="listbox"
+          aria-label="Участники сервера"
+          in:fly={{ y: -8, duration: ms(200), easing: cubicOut }}
+          out:fade={{ duration: ms(110) }}
+        >
           {#each onlinePeers as p (p.id)}
             <button
               class="dm-person"
@@ -868,11 +877,11 @@
   </div>
 
   {#if !stick && belowUnread > 0}
-    <button class="jump btn small" onclick={jumpToBottom}>Новые сообщения ({belowUnread}) ↓</button>
+    <button class="jump btn small" out:fade={{ duration: ms(140) }} onclick={jumpToBottom}>Новые сообщения ({belowUnread}) ↓</button>
   {/if}
 
   {#if replyTo}
-    <div class="reply-chip">
+    <div class="reply-chip" transition:slide={{ duration: ms(200), easing: cubicOut }}>
       <Icon name="reply" size={14} />
       <span class="reply-chip-text"><b>{replyTo.name}:</b> {replyTo.text}</span>
       <button class="x" title="Отменить ответ" onclick={() => (replyTo = null)}>
@@ -882,7 +891,7 @@
   {/if}
 
   {#if typingText}
-    <div class="typing" role="status">
+    <div class="typing" role="status" transition:slide={{ duration: ms(200), easing: cubicOut }}>
       <span class="tdots" aria-hidden="true"><span></span><span></span><span></span></span>
       <span>{typingText}</span>
     </div>
@@ -917,6 +926,7 @@
     ></textarea>
     <button
       class="icon-btn"
+      class:send-ready={!!text.trim() && !(view === 'dm' && !target)}
       title="Отправить"
       disabled={!text.trim() || (view === 'dm' && !target)}
       onclick={() => void submit()}><Icon name="send" /></button
@@ -924,7 +934,7 @@
   </div>
 
   {#if dragging}
-    <div class="dropzone">
+    <div class="dropzone" transition:fade={{ duration: ms(160) }}>
       <Icon name="clip" size={30} />
       <div>Отпустите, чтобы отправить файлы</div>
     </div>
@@ -1450,5 +1460,17 @@
     background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
     color: var(--accent);
     font-weight: 600;
+  }
+  .scope-badge {
+    animation: lv-badge-pop 0.34s var(--ease-spring) backwards;
+  }
+  .icon-btn.send-ready {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    animation: lv-send-ready 0.36s var(--ease-spring);
+  }
+  .dm-chevron {
+    transition: transform 0.22s var(--ease-out);
   }
 </style>

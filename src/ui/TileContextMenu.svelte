@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { cubicIn } from 'svelte/easing';
+  import { scale } from 'svelte/transition';
+  import { ms } from './motion';
   import type { StreamKind } from '../core/stage';
   import Icon from './Icon.svelte';
 
@@ -42,6 +45,7 @@
 
 <div
   class="tile-menu panel"
+  out:scale|global={{ start: 0.95, duration: ms(110), easing: cubicIn }}
   role="menu"
   tabindex="-1"
   style:left={`${x}px`}

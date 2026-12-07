@@ -11,6 +11,10 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import InviteDialog from './InviteDialog.svelte';
+  import { flip } from 'svelte/animate';
+  import { cubicOut } from 'svelte/easing';
+  import { fade, fly } from 'svelte/transition';
+  import { leave, ms } from './motion';
 
   // Left sidebar layout:
   //  - top: compact server address bar, then big participant cards for the
@@ -200,7 +204,12 @@
   <div class="list">
     {#each current?.members ?? [] as m (m.id)}
       {@const ping = m.isMe ? null : ($peerStats[m.id]?.rttMs ?? null)}
-      <div class="member-card" class:speaking={m.speaking}>
+      <div
+        class="member-card"
+        class:speaking={m.speaking}
+        animate:flip={{ duration: ms(280), easing: cubicOut }}
+        out:leave={{ duration: 180 }}
+      >
         <button
           class="m-card"
           title={m.isMe
@@ -277,7 +286,7 @@
     {/each}
 
     {#if (current?.members.length ?? 0) === 1}
-      <div class="empty-hint dim small-text">
+      <div class="empty-hint dim small-text" transition:fade={{ duration: ms(220) }}>
         Здесь пока никого нет. Поделитесь адресом комнаты (кнопка сверху) с друзьями.
       </div>
     {/if}
@@ -285,7 +294,7 @@
 
   <div class="footer">
     {#if confirmId && confirmChannel}
-      <div class="confirm-strip">
+      <div class="confirm-strip" in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}>
         <span class="confirm-text">
           Удалить «{confirmChannel.name}»?
           <span class="dim">Участники перейдут в «Лобби».</span>
@@ -298,7 +307,7 @@
         </span>
       </div>
     {:else if creating}
-      <div class="create-row">
+      <div class="create-row" in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}>
         <input
           class="input"
           placeholder="Название канала"
@@ -316,7 +325,12 @@
         </button>
       </div>
     {:else}
-      <div class="chips" bind:this={chipsEl} onwheel={onChipsWheel}>
+      <div
+        class="chips"
+        bind:this={chipsEl}
+        onwheel={onChipsWheel}
+        in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}
+      >
         {#each groups as ch (ch.id)}
           <span class="chip-wrap">
             <button
@@ -747,5 +761,34 @@
     background: var(--danger);
     border-color: var(--danger);
     color: #fff;
+  }
+  .list {
+    position: relative;
+  }
+  .badges > :global(*) {
+    animation: lv-badge-pop 0.32s var(--ease-spring) backwards;
+  }
+  .speaking-dot {
+    animation: lv-dot-pulse 1.3s ease-in-out infinite;
+  }
+  .chip {
+    transition:
+      background-color 0.2s ease,
+      border-color 0.2s ease,
+      color 0.2s ease,
+      transform 0.16s var(--ease-out),
+      box-shadow 0.2s ease;
+  }
+  .chip:hover:not(.current) {
+    transform: translateY(-1px);
+  }
+  .chip:active {
+    transform: scale(0.95);
+  }
+  .chip.current {
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .ping .dot {
+    transition: background-color 0.3s ease;
   }
 </style>

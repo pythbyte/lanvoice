@@ -3,6 +3,7 @@
   import { settings } from '../core/settings';
   import { themes } from '../theme/themes';
   import Icon from './Icon.svelte';
+  import { sheetOut } from './motion';
 
   // One-time, non-blocking appearance sheet shown after the first
   // successful join (Act 3 of onboarding). Picking a theme applies it
@@ -12,7 +13,7 @@
   }
 </script>
 
-<div class="sheet panel">
+<div class="sheet panel" out:sheetOut|global={{ duration: 220 }}>
   <div class="head">
     <b>Выберите оформление</b>
     <button class="icon-btn small" title="Закрыть" onclick={dismiss}>

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { cubicOut } from 'svelte/easing';
+  import { fly, slide } from 'svelte/transition';
+  import { ms } from './motion';
   import { onMount, untrack } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
@@ -218,12 +221,14 @@
       </div>
     </div>
 
-    <div class="tabs">
+    <div class="tabs" style:--tab-i={mode === 'join' ? 0 : mode === 'host' ? 1 : 2}>
       <button class:active={mode === 'join'} onclick={() => switchMode('join')}>Подключиться</button>
       <button class:active={mode === 'host'} onclick={() => switchMode('host')}>Создать</button>
       <button class:active={mode === 'remote'} onclick={() => switchMode('remote')}>Онлайн</button>
     </div>
 
+    {#key mode}
+    <div class="pane">
     {#if mode === 'join'}
       <div class="section-head">
         <span class="dim">Серверы</span>
@@ -244,8 +249,9 @@
 
       {#if discovered.length > 0 || onlineRooms.length > 0}
         <div class="server-list">
-          {#each discovered as server (server.addr)}
+          {#each discovered as server, i (server.addr)}
             <button
+              in:fly={{ y: 10, duration: ms(260), delay: ms(Math.min(i, 8) * 45), easing: cubicOut }}
               class="server-row"
               class:selected={selectedAddr === server.addr}
               onclick={() => chooseServer(server.addr)}
@@ -261,8 +267,14 @@
               {#if server.password_protected}<Icon name="lock" size={15} />{/if}
             </button>
           {/each}
-          {#each onlineRooms as room (`online:${room.code}`)}
+          {#each onlineRooms as room, i (`online:${room.code}`)}
             <button
+              in:fly={{
+                y: 10,
+                duration: ms(260),
+                delay: ms(Math.min(discovered.length + i, 8) * 45),
+                easing: cubicOut
+              }}
               class="server-row"
               class:selected={selectedOnlineCode === room.code}
               onclick={() => chooseOnline(room.code)}
@@ -336,12 +348,14 @@
         <input class="input" type="number" min="1" max="65535" bind:value={port} />
       </label>
     {/if}
+    </div>
+    {/key}
 
     {#if codeStatus}
-      <div class="dim small-text">{codeStatus}</div>
+      <div class="dim small-text" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeStatus}</div>
     {/if}
     {#if codeError}
-      <div class="error">{codeError}</div>
+      <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeError}</div>
       <div class="dim small-text">
         Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
         понадобиться TURN-сервер (Настройки → Сеть).
@@ -349,7 +363,7 @@
     {/if}
 
     {#if showPasswordField}
-      <label>
+      <label transition:slide={{ duration: ms(200), easing: cubicOut }}>
         <span class="dim"
           >{mode === 'host' ? 'Пароль (необязательно)' : 'Пароль комнаты'}</span
         >
@@ -376,7 +390,7 @@
     {/if}
 
     {#if $session.error}
-      <div class="error">{$session.error}</div>
+      <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$session.error}</div>
     {/if}
 
     {#if mode === 'remote'}
@@ -388,11 +402,11 @@
           (needsPassword && password.length === 0)}
         onclick={() => void joinByCode()}
       >
-        {codeBusy || busy ? 'Подключение…' : 'Подключиться'}
+        {#if codeBusy || busy}<span class="btn-spin" aria-hidden="true"></span>{/if}{codeBusy || busy ? 'Подключение…' : 'Подключиться'}
       </button>
     {:else}
       <button class="btn primary" disabled={!canGo} onclick={go}>
-        {busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
+        {#if busy || codeBusy}<span class="btn-spin" aria-hidden="true"></span>{/if}{busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
       </button>
     {/if}
   </div>
@@ -504,6 +518,9 @@
     flex-direction: column;
     gap: 6px;
     max-height: 190px;
+    /* Список только вертикальный: без clip длинное содержимое/трансформы
+       строк включали бы и горизонтальную полосу прокрутки. */
+    overflow-x: clip;
     overflow-y: auto;
   }
   .server-row {
@@ -572,5 +589,58 @@
   }
   .pw-toggle:hover {
     color: var(--text);
+  }
+  .tabs {
+    position: relative;
+  }
+  .tabs::before {
+    content: '';
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 20px) / 3);
+    border-radius: 8px;
+    background: var(--accent);
+    transform: translateX(calc(var(--tab-i, 0) * (100% + 6px)));
+    transition: transform 0.36s var(--ease-spring);
+  }
+  .tabs button {
+    position: relative;
+    transition: color 0.22s ease;
+  }
+  .tabs button.active {
+    background: transparent;
+  }
+  .tabs button:not(.active):hover {
+    color: var(--text);
+  }
+  .pane {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    animation: lv-rise-in 0.3s var(--ease-out) backwards;
+  }
+  .btn-spin {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+  .server-row {
+    transition:
+      background-color 0.16s ease,
+      border-color 0.16s ease,
+      box-shadow 0.16s var(--ease-out);
+  }
+  .server-row:hover {
+    /* Раньше тут был translateX(2px): строка на всю ширину уезжала за
+       правый край .server-list, от чего появлялась горизонтальная полоса
+       прокрутки, а правый край строки обрезался. Акцентная полоса слева
+       через inset-тень даёт тот же отклик без сдвига и без overflow. */
+    box-shadow: inset 3px 0 0 var(--accent);
   }
 </style>

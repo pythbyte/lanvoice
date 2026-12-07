@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { fade } from 'svelte/transition';
+  import { ms } from './motion';
   import type { Snippet } from 'svelte';
   import { setScreenVolume, setVolume } from '../core/controller';
   import {
@@ -573,7 +575,7 @@
   </div>
 
   {#if !win.minimized}
-    <div class="win-body">{@render children()}</div>
+    <div class="win-body" in:fade={{ duration: ms(200) }}>{@render children()}</div>
     {#each handles as dir (dir)}
       <div
         class={`handle h-${dir}`}
@@ -724,4 +726,23 @@
   .h-nw { top: -4px; left: -4px; width: 18px; height: 18px; cursor: nwse-resize; }
   .h-se { bottom: -4px; right: -4px; width: 18px; height: 18px; cursor: nwse-resize; }
   .h-sw { bottom: -4px; left: -4px; width: 18px; height: 18px; cursor: nesw-resize; }
+  .win {
+    animation: lv-win-in 0.28s var(--ease-out) backwards;
+    transition:
+      scale 0.2s var(--ease-out),
+      box-shadow 0.24s ease;
+  }
+  .win:has(.win-head:active) {
+    scale: 1.008;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  }
+  .win-btn {
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease,
+      transform 0.15s var(--ease-out);
+  }
+  .win-btn:active {
+    transform: scale(0.88);
+  }
 </style>

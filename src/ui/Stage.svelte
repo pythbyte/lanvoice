@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { fade } from 'svelte/transition';
+  import { ms } from './motion';
   import { untrack } from 'svelte';
   import {
     cinemaMode,
@@ -230,6 +232,7 @@
     {#if layout.toolbarCollapsed}
       <button
         class="tool-btn stage-collapse-btn"
+        in:fade={{ duration: ms(200) }}
         title="Показать функции сцены"
         aria-expanded={false}
         onclick={() => setToolbarCollapsed(false)}
@@ -237,7 +240,7 @@
         <Icon name="settings" size={15} />
       </button>
     {:else}
-    <div class="stage-toolbar">
+    <div class="stage-toolbar" in:fade={{ duration: ms(200) }}>
       <div class="seg" role="group" aria-label="Режим раскладки сцены">
         {#each modeButtons as b (b.mode)}
           <button
@@ -298,7 +301,12 @@
   {:else if mode === 'focus' && mainTile}
     {@render focusLayout()}
   {:else if mode === 'free'}
-    <div class="canvas" bind:clientWidth={canvasW} bind:clientHeight={canvasH}>
+    <div
+      class="canvas"
+      bind:clientWidth={canvasW}
+      bind:clientHeight={canvasH}
+      in:fade={{ duration: ms(240) }}
+    >
       {#each tiles as t (t.key)}
         {@const win = layout.windows[t.stableKey]}
         {#if win}
@@ -360,7 +368,7 @@
       {/each}
     </div>
   {:else}
-    <div class="grid">
+    <div class="grid" in:fade={{ duration: ms(240) }}>
       {#each tiles as t (t.key)}
         <VideoTile
           stream={t.stream}
@@ -537,5 +545,20 @@
   .watch-btn {
     flex: none;
     margin-right: 2px;
+  }
+  .seg-btn,
+  .tool-btn {
+    transition:
+      background-color 0.18s ease,
+      color 0.18s ease,
+      transform 0.16s var(--ease-out),
+      box-shadow 0.18s ease;
+  }
+  .tool-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+  .tool-btn:active:not(:disabled),
+  .seg-btn:active {
+    transform: scale(0.93);
   }
 </style>
