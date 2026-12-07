@@ -373,6 +373,55 @@
         <div class="dim small-text">
           Масштаб применяется пропорционально ко всему интерфейсу. Минимальный размер окна растёт вместе с масштабом, чтобы элементы не сжимались и не перекрывались.
         </div>
+        <div class="box">
+          <b>Оверлей участников</b>
+          <label class="check">
+            <input type="checkbox" checked={$settings.overlayEnabled} onchange={(e) => updateSettings({ overlayEnabled: e.currentTarget.checked })} />
+            Показывать поверх других окон
+          </label>
+          <div class="dim small-text">
+            Небольшое окно с аватарками и статусами участников текущего канала
+            поверх игр и приложений. Видео в оверлее нет — только аватарки,
+            говорящий подсвечивается.
+          </div>
+          <label>
+            <span class="dim">Позиция</span>
+            <select class="input" value={$settings.overlayPosition} onchange={(e) => updateSettings({ overlayPosition: e.currentTarget.value as Settings['overlayPosition'] })}>
+              <option value="top-left">Сверху слева</option>
+              <option value="top-right">Сверху справа</option>
+              <option value="bottom-left">Снизу слева</option>
+              <option value="bottom-right">Снизу справа</option>
+            </select>
+          </label>
+          <label class="check">
+            <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
+            Пропускать клики мыши (click-through)
+          </label>
+          <div class="dim small-text">
+            Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
+            можно перетаскивать за верхнюю полоску.
+          </div>
+          <label>
+            <!-- Stored as opacity (0.4..1); the slider speaks transparency
+                 (0..60%), so right = more transparent, as labeled. -->
+            <span class="dim">Прозрачность фона: {Math.round((1 - $settings.overlayOpacity) * 100)}%</span>
+            <input
+              type="range"
+              min="0"
+              max="60"
+              step="2"
+              value={Math.round((1 - $settings.overlayOpacity) * 100)}
+              oninput={(e) => updateSettings({ overlayOpacity: 1 - Number(e.currentTarget.value) / 100 })}
+            />
+          </label>
+          <div class="dim small-text">
+            Горячую клавишу вкл/выкл оверлея можно переназначить в разделе
+            «Клавиши». Работает поверх оконного и «безрамочного
+            полноэкранного» режимов игр. Поверх эксклюзивного
+            полноэкранного режима внешнее окно нарисовать нельзя — в игре
+            выберите режим без рамки.
+          </div>
+        </div>
         <div class="themes">
           {#each themes as t (t.id)}
             <button class="theme" class:sel={$settings.theme === t.id} onclick={() => updateSettings({ theme: t.id })}>

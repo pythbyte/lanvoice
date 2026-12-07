@@ -407,6 +407,21 @@ async function registerBindings(): Promise<void> {
       }
     });
   }
+  if (s.overlayKey) {
+    // Debounced: a held key can repeat the global-hotkey press, and a
+    // toggle flipping several times a second just flickers the overlay.
+    let lastToggleAt = 0;
+    list.push({
+      combo: s.overlayKey,
+      down: () => {
+        if (capturing.get()) return;
+        const now = Date.now();
+        if (now - lastToggleAt < 400) return;
+        lastToggleAt = now;
+        toggleOverlay();
+      }
+    });
+  }
   const failed = await applyBindings(list);
   failed.forEach((combo) => notice(`Не удалось назначить клавишу ${formatCombo(combo)}`));
   if (s.micMode !== 'ptt') setPtt(false);
@@ -1702,6 +1717,13 @@ export function toggleDeafen(): void {
   void broadcastState();
 }
 
+/** Flip the participants overlay setting. Shared by the overlay hotkey
+ * (registerBindings) and the ControlBar pin button; the settings store
+ * subscription in core/overlay.ts does the window show/hide. */
+export function toggleOverlay(): void {
+  settings.update((s) => ({ ...s, overlayEnabled: !s.overlayEnabled }));
+}
+
 export async function toggleCamera(): Promise<void> {
   return serializeMedia(toggleCameraLocked);
 }
@@ -2348,7 +2370,8 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     prev.micMode !== next.micMode ||
     prev.pttKey !== next.pttKey ||
     prev.muteKey !== next.muteKey ||
-    prev.deafenKey !== next.deafenKey
+    prev.deafenKey !== next.deafenKey ||
+    prev.overlayKey !== next.overlayKey
   ) {
     await registerBindings();
   }

@@ -20,6 +20,21 @@
         "minHeight": 480,
         "decorations": false,
         "useHttpsScheme": true
+      },
+      {
+        "label": "overlay",
+        "title": "LanVoice — оверлей",
+        "width": 288,
+        "height": 160,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "resizable": false,
+        "focusable": false,
+        "visible": false,
+        "useHttpsScheme": true
       }
     ],
     "security": {

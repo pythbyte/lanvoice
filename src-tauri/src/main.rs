@@ -3,6 +3,7 @@
 mod files;
 mod invite;
 mod mouse;
+mod overlay;
 mod net;
 mod single_instance;
 mod state;
@@ -49,6 +50,12 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Only the main window hides to the tray on close; the overlay
+            // window has no close affordance and must never take the app
+            // with it (or spawn the tray notification).
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
@@ -87,7 +94,9 @@ fn main() {
             files::cache_chat_image,
             tray::set_tray_state,
             tray::set_tray_icon_color,
-            invite::take_pending_invite
+            invite::take_pending_invite,
+            overlay::overlay_apply,
+            overlay::overlay_resize
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -3,17 +3,28 @@ import { mount } from 'svelte';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import App from './ui/App.svelte';
+import Overlay from './ui/Overlay.svelte';
 import { settings } from './core/settings';
 import { init } from './core/controller';
+import { startOverlaySync } from './core/overlay';
 import { ipc } from './core/ipc';
 import { themeAccent, themeScheme, type ThemeId } from './theme/themes';
 import { chatPatternOpacity, chatPatternUrl } from './theme/chatPatterns';
 
 const appWindow = isTauri() ? getCurrentWindow() : null;
+// The `overlay` window mounts the participants overlay instead of the app:
+// no controller init (no second socket/mic/WebRTC in that webview) — it only
+// renders snapshots the main window pushes via core/overlay.ts.
+const isOverlay = appWindow?.label === 'overlay';
 let appliedTheme: ThemeId | null = null;
 
 settings.subscribe((s) => {
   document.documentElement.dataset.theme = s.theme;
+  if (isOverlay) {
+    // Transparent window: no UI zoom (the window is sized in logical px)
+    // and no tray/tint side effects (those belong to the main window).
+    return;
+  }
   // Whole-interface scaling via CSS zoom: every px size (fonts, paddings,
   // icon attributes) scales proportionally, nothing reflows squeezed.
   document.documentElement.style.zoom = String(s.uiScale);
@@ -46,6 +57,11 @@ window.addEventListener(
   { capture: true }
 );
 
-void init();
+if (!isOverlay) {
+  void init();
+  startOverlaySync();
+}
 
-export default mount(App, { target: document.getElementById('app')! });
+export default isOverlay
+  ? mount(Overlay, { target: document.getElementById('app')! })
+  : mount(App, { target: document.getElementById('app')! });

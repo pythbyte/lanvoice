@@ -4,6 +4,7 @@
     toggleCamera,
     toggleDeafen,
     toggleMute,
+    toggleOverlay,
     toggleScreen,
     updateSettings
   } from '../core/controller';
@@ -198,6 +199,15 @@
   </div>
 
   <div class="group">
+    <button
+      class="icon-btn"
+      class:active={$settings.overlayEnabled}
+      aria-pressed={$settings.overlayEnabled}
+      title={`Оверлей участников поверх других окон${$settings.overlayKey ? ` (${formatCombo($settings.overlayKey)})` : ''} (настройка позиции и клавиши — в Настройках)`}
+      onclick={toggleOverlay}
+    >
+      <Icon name="pin" size={20} />
+    </button>
     <button class="icon-btn" title="Настройки" onclick={onsettings}><Icon name="settings" size={20} /></button>
     <button class="icon-btn danger" title="Выйти" onclick={leave}><Icon name="leave" size={20} /></button>
   </div>

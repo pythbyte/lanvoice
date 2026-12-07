@@ -4,6 +4,7 @@ import { writable } from './store';
 export type MicMode = 'ptt' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type StreamHint = 'motion' | 'detail';
+export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface Settings {
   name: string;
@@ -18,6 +19,10 @@ export interface Settings {
   pttKey: string;
   muteKey: string;
   deafenKey: string;
+  /** Global hotkey toggling the participants overlay on/off (same format
+   * as the other key fields: capture output like `Control+Alt+KeyO`, or
+   * a mouse combo; '' = unassigned). */
+  overlayKey: string;
   voiceThresholdDb: number;
   voiceHoldMs: number;
   micGain: number;
@@ -59,6 +64,17 @@ export interface Settings {
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
+  /** Participants overlay: a separate always-on-top transparent window
+   * (avatars + status of the current channel) shown over other apps,
+   * including borderless-fullscreen games. Avatar/status only — a live
+   * <video> MediaStream cannot cross into the second WebView. */
+  overlayEnabled: boolean;
+  overlayPosition: OverlayPosition;
+  /** True (default): mouse events pass through the overlay into the game;
+   * false: the overlay is interactive (draggable by its handle). */
+  overlayClickThrough: boolean;
+  /** Overlay background/card opacity, 0.4..1. */
+  overlayOpacity: number;
 }
 
 export const DEFAULT_SIGNALING_URL = 'wss://lanvoice-signaling.fly.dev/signal';
@@ -95,6 +111,10 @@ const defaults: Settings = {
   pttKey: 'F8',
   muteKey: '',
   deafenKey: '',
+  // Ctrl+Alt+O: a three-key combo that is very unlikely to be pressed by
+  // accident in a game or taken by another app. Reassignable/clearable in
+  // Settings -> Клавиши like the other hotkeys.
+  overlayKey: 'Control+Alt+KeyO',
   voiceThresholdDb: -45,
   voiceHoldMs: 400,
   micGain: 1,
@@ -118,6 +138,10 @@ const defaults: Settings = {
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
+  overlayEnabled: false,
+  overlayPosition: 'top-left',
+  overlayClickThrough: true,
+  overlayOpacity: 0.92,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -167,6 +191,7 @@ function load(): Settings {
       pttKey: str('pttKey'),
       muteKey: str('muteKey'),
       deafenKey: str('deafenKey'),
+      overlayKey: str('overlayKey'),
       voiceThresholdDb: num('voiceThresholdDb', -80, 0),
       voiceHoldMs: num('voiceHoldMs', 0, 5_000),
       micGain: num('micGain', 0, 4),
@@ -195,7 +220,15 @@ function load(): Settings {
       developerMode: bool('developerMode'),
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
-      turnPassword: str('turnPassword')
+      turnPassword: str('turnPassword'),
+      overlayEnabled: bool('overlayEnabled'),
+      overlayPosition: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).includes(
+        raw.overlayPosition as OverlayPosition
+      )
+        ? (raw.overlayPosition as OverlayPosition)
+        : defaults.overlayPosition,
+      overlayClickThrough: bool('overlayClickThrough'),
+      overlayOpacity: num('overlayOpacity', 0.4, 1)
     };
     return merged;
   } catch {

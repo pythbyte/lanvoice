@@ -153,6 +153,12 @@ export const ipc = {
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
   setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),
+  // Overlay window control (Rust-side: positioning/click-through/no-activate
+  // show — see src-tauri/src/overlay.rs). Size is logical px.
+  overlayApply: (visible: boolean, clickThrough: boolean, position: string, width: number, height: number) =>
+    invoke<void>('overlay_apply', { visible, clickThrough, position, width, height }),
+  overlayResize: (position: string, width: number, height: number) =>
+    invoke<void>('overlay_resize', { position, width, height }),
   // Room code from a cold `lanvoice://join/…` launch, pulled once at init
   // (the `invite-link` event below covers arrivals while already running).
   takePendingInvite: () => invoke<string | null>('take_pending_invite'),
