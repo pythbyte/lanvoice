@@ -23,7 +23,7 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
-import { closeAllHosting, getActiveP2pChannel } from './signaling';
+import { closeAllHosting, getActiveP2pChannel, normalizeRoomCode } from './signaling';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -67,6 +67,7 @@ import {
   monitor,
   peerStats,
   peers,
+  pendingInvite,
   session,
   transfers,
   typingPeers,
@@ -1330,6 +1331,27 @@ async function beginReconnect(generation: number): Promise<void> {
   });
 }
 
+let inviteNonce = 0;
+
+/** A `lanvoice://join/<code>` deep link arrived (cold launch arg pulled at
+ * init, or forwarded by a second process while we run). Parking the code
+ * in `pendingInvite` hands it to the connect screen, which switches to
+ * the by-code tab and joins — the manual path, so password prompts and
+ * errors behave exactly as if the user typed the code. Links arriving
+ * while a session is live/busy are dropped with a notice instead of
+ * queueing a surprise join after a later disconnect. */
+function routeInviteCode(raw: string): void {
+  const code = normalizeRoomCode(raw);
+  if (!code) return;
+  if (session.get().status !== 'idle') {
+    notice(
+      'Вы уже подключаетесь или находитесь в комнате — выйдите из неё, чтобы зайти по ссылке-приглашению'
+    );
+    return;
+  }
+  pendingInvite.set({ code, nonce: ++inviteNonce });
+}
+
 export async function init(): Promise<void> {
   if (started) return;
   started = true;
@@ -1398,6 +1420,13 @@ export async function init(): Promise<void> {
     if (kind === 'mute') toggleMute();
     else toggleDeafen();
   });
+  // Invite deep links: listen first (a link can land any moment), then
+  // pull a code a cold launch may have stashed before we existed.
+  await ipc
+    .onInviteLink((code) => routeInviteCode(code))
+    .catch(() => undefined);
+  const launchedInvite = await ipc.takePendingInvite().catch(() => null);
+  if (launchedInvite) routeInviteCode(launchedInvite);
   void ensureNotificationPermission();
   await ipc.onFileProgress((p) => {
     transfers.update((all) =>

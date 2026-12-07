@@ -177,14 +177,18 @@ async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 async fn join_page(Path(code): Path<String>) -> impl IntoResponse {
+    // The deep link below hands the code to the desktop app (registered
+    // `lanvoice://` protocol handler), which joins immediately. The page
+    // auto-attempts it once on load — browsers without the handler just
+    // don't react — and always keeps the code visible for manual entry.
     let body = match normalize_code(&code) {
         Some(c) => format!(
-            "<p>Код комнаты:</p><div class=\"code\">{c}</div><p>Откройте LanVoice, перейдите на вкладку «Онлайн», введите этот код и нажмите «Подключиться».</p>"
+            "<p>Вас приглашают в комнату:</p><div class=\"code\">{c}</div><p><a class=\"btn\" href=\"lanvoice://join/{c}\">Открыть в LanVoice</a></p><p class=\"hint\">Если приложение не открылось, откройте LanVoice, перейдите на вкладку «Онлайн», введите этот код и нажмите «Подключиться».</p><script>setTimeout(function(){{window.location.href='lanvoice://join/{c}';}},400);</script>"
         ),
         None => "<p>Неверный код приглашения.</p>".to_string(),
     };
     Html(format!(
-        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>LanVoice</title><style>body{{font-family:system-ui,sans-serif;background:#14161a;color:#e6e8eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}}main{{max-width:480px;padding:24px}}.code{{font-size:48px;font-weight:700;letter-spacing:6px;margin:16px 0;color:#7cc4ff}}</style></head><body><main><h1>LanVoice</h1>{body}</main></body></html>"
+        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>LanVoice</title><style>body{{font-family:system-ui,sans-serif;background:#14161a;color:#e6e8eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}}main{{max-width:480px;padding:24px}}.code{{font-size:48px;font-weight:700;letter-spacing:6px;margin:16px 0;color:#7cc4ff}}.btn{{display:inline-block;background:#7cc4ff;color:#0b1220;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:600}}.hint{{opacity:.75;font-size:14px;line-height:1.5}}</style></head><body><main><h1>LanVoice</h1>{body}</main></body></html>"
     ))
 }
 

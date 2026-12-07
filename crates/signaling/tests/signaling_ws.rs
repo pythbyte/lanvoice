@@ -231,3 +231,28 @@ async fn invalid_message_gets_error() {
     let e = recv(&mut ws).await;
     assert_eq!(e["type"], "error");
 }
+
+async fn http_get(addr: SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).await.unwrap();
+    buf
+}
+
+#[tokio::test]
+async fn join_page_offers_app_deep_link() {
+    let addr = start().await;
+    // Lowercase + missing dash still normalize to the canonical code.
+    let page = http_get(addr, "/join/k7qx9m2p").await;
+    assert!(page.contains("lanvoice://join/K7QX-9M2P"), "page: {page}");
+    assert!(page.contains("K7QX-9M2P"), "page: {page}");
+
+    let page = http_get(addr, "/join/nope").await;
+    assert!(!page.contains("lanvoice://"), "page: {page}");
+}

@@ -54,23 +54,9 @@ export interface Settings {
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
-  signalingUrl: string;
 }
 
 export const DEFAULT_SIGNALING_URL = 'wss://lanvoice-signaling.fly.dev/signal';
-
-export function normalizeSignalingUrl(raw: string): string {
-  const v = raw.trim();
-  if (!v) return DEFAULT_SIGNALING_URL;
-  try {
-    const u = new URL(v);
-    if (u.protocol === 'wss:') return v;
-    if (u.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return v;
-  } catch {
-    return DEFAULT_SIGNALING_URL;
-  }
-  return DEFAULT_SIGNALING_URL;
-}
 
 export interface ScreenQuality {
   height: number;
@@ -124,7 +110,6 @@ const defaults: Settings = {
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
-  signalingUrl: DEFAULT_SIGNALING_URL,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -201,8 +186,7 @@ function load(): Settings {
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
-      turnPassword: str('turnPassword'),
-      signalingUrl: normalizeSignalingUrl(str('signalingUrl'))
+      turnPassword: str('turnPassword')
     };
     return merged;
   } catch {

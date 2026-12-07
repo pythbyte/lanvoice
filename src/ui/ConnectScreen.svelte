@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
   import { joinRoom } from '../core/signaling';
-  import { session } from '../core/state';
+  import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
   import P2pDebug from './P2pDebug.svelte';
@@ -81,13 +81,14 @@
     addr = serverAddr;
   }
 
-  async function joinByCode() {
-    if (codeBusy || !roomCode.trim() || busy) return;
+  async function joinByCode(codeOverride?: string) {
+    const code = codeOverride ?? roomCode;
+    if (codeBusy || !code.trim() || busy) return;
     codeBusy = true;
     codeError = '';
     codeStatus = 'Подключаемся…';
     try {
-      await joinRoom(roomCode, (s) => (codeStatus = s));
+      await joinRoom(code, (s) => (codeStatus = s));
       codeStatus = 'Входим в комнату…';
       await connectP2p($settings.name, password);
       codeStatus = '';
@@ -98,6 +99,23 @@
       codeBusy = false;
     }
   }
+
+  // Invite deep link (`lanvoice://join/<code>`): switch to the by-code
+  // tab, prefill the code and join right away. The nonce guard keeps the
+  // auto-join to exactly one attempt per link; on failure (e.g. the host
+  // set a password) the code stays in the field for a manual retry.
+  let consumedInviteNonce = 0;
+  $effect(() => {
+    const pending = $pendingInvite;
+    if (!pending || pending.nonce === consumedInviteNonce) return;
+    consumedInviteNonce = pending.nonce;
+    untrack(() => {
+      pendingInvite.set(null);
+      mode = 'remote';
+      roomCode = pending.code;
+      void joinByCode(pending.code);
+    });
+  });
 
   async function go() {
     if (mode === 'remote' || !canGo) return;

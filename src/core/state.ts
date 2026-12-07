@@ -202,4 +202,8 @@ export const typingPeers = writable<Record<string, number>>({});
 /** One-shot request from a user click (channel tree / chat author) to
  * insert an @mention into the composer; nonce makes repeats fire. */
 export const mentionInsert = writable<{ name: string; nonce: number } | null>(null);
+/** One-shot invite deep link (`lanvoice://join/<code>` from the browser):
+ * the controller parks the code here and the connect screen consumes it
+ * (switches to the by-code tab and joins). Nonce distinguishes repeats. */
+export const pendingInvite = writable<{ code: string; nonce: number } | null>(null);
 export const menu = writable<{ id: string; x: number; y: number } | null>(null);

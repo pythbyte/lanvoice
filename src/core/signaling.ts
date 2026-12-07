@@ -1,5 +1,5 @@
 import { getIceServers } from './rtc';
-import { DEFAULT_SIGNALING_URL, normalizeSignalingUrl, settings } from './settings';
+import { DEFAULT_SIGNALING_URL } from './settings';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -212,13 +212,14 @@ export async function getP2pDebugSnapshot(): Promise<string> {
 }
 
 function currentSignalingUrl(): string {
-  return normalizeSignalingUrl(settings.get().signalingUrl) || DEFAULT_SIGNALING_URL;
+  return DEFAULT_SIGNALING_URL;
 }
 
 export function inviteLink(code: string): string {
-  const url = currentSignalingUrl();
-  const base = url.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/signal\/?$/, '');
-  return `${base}/join/${code}`;
+  // Deep link, not the signaling server's https landing page: opening it
+  // in a browser hands the code straight to the app (protocol handler),
+  // which joins the room by itself.
+  return `lanvoice://join/${code}`;
 }
 
 export function inviteText(code: string): string {
