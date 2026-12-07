@@ -11,10 +11,10 @@
     sendDirect,
     sendFiles,
     sendPastedImage,
-    watch,
-    watchCam
+    sendTyping
   } from '../core/controller';
   import { settings } from '../core/settings';
+  import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
     chat,
@@ -24,6 +24,7 @@
     peers,
     session,
     transfers,
+    typingPeers,
     unread,
     type ChatItem,
     type Transfer
@@ -36,7 +37,8 @@
 
   type FeedEntry =
     | { kind: 'chat'; key: string; ts: number; item: ChatItem }
-    | { kind: 'file'; key: string; ts: number; item: Transfer };
+    | { kind: 'file'; key: string; ts: number; item: Transfer }
+    | { kind: 'offer'; key: string; ts: number; item: StreamOffer };
 
   let text = $state('');
   let box = $state<HTMLDivElement>();
@@ -49,6 +51,29 @@
   let searchInput = $state<HTMLInputElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
+
+  // Who is typing in the current composer context (channel or this DM)?
+  // Entries expire in the controller, so this list is self-cleaning.
+  const typingText = $derived.by(() => {
+    const now = Date.now();
+    const names: string[] = [];
+    for (const [key, exp] of Object.entries($typingPeers)) {
+      if (exp <= now) continue;
+      if ($dmTarget) {
+        if (key !== `dm:${$dmTarget}`) continue;
+        const p = $peers[$dmTarget];
+        if (p) names.push(p.name);
+      } else {
+        if (key.startsWith('dm:')) continue;
+        const p = $peers[key];
+        if (p && p.channel === $session.channel) names.push(p.name);
+      }
+    }
+    if (names.length === 0) return '';
+    if (names.length === 1) return `${names[0]} печатает…`;
+    if (names.length === 2) return `${names[0]} и ${names[1]} печатают…`;
+    return `${names[0]} и ещё ${names.length - 1} печатают…`;
+  });
 
   $effect(() => {
     if ($dmTarget) input?.focus();
@@ -152,6 +177,12 @@
       ...$chat.map((m): FeedEntry => ({ kind: 'chat', key: `c:${m.id}`, ts: m.ts, item: m })),
       ...$transfers.map(
         (t): FeedEntry => ({ kind: 'file', key: `f:${t.id}`, ts: t.ts, item: t })
+      ),
+      // Live stream offers sit in the feed as the broadcaster's message,
+      // timestamped when the broadcast started; they vanish from the feed
+      // when the broadcast ends (or once we are watching).
+      ...$streamOffers.map(
+        (o): FeedEntry => ({ kind: 'offer', key: `o:${o.key}`, ts: o.since, item: o })
       )
     ];
     return entries.sort((a, b) => a.ts - b.ts);
@@ -166,7 +197,9 @@
         ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.reply?.text ?? ''}`
             .toLowerCase()
             .includes(queryLower)
-        : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
+        : e.kind === 'offer'
+          ? `${e.item.name} ${e.item.chatLabel}`.toLowerCase().includes(queryLower)
+          : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
     );
   });
 
@@ -180,26 +213,9 @@
     }))
   );
 
-  // Broadcasts in this channel nobody is watching yet (screen shares and
-  // cameras alike): offered here in chat, the stage only appears after
-  // clicking through.
-  const streamOffers = $derived.by(() => {
-    const offers: { id: string; kind: 'screen' | 'cam'; label: string }[] = [];
-    for (const p of Object.values($peers)) {
-      if (p.channel !== $session.channel) continue;
-      if (p.state.screen && !p.watching) {
-        offers.push({
-          id: p.id,
-          kind: 'screen',
-          label: `${p.name} показывает экран${p.state.screen_height ? ` · ${p.state.screen_height}p` : ''} — смотреть`
-        });
-      }
-      if (p.state.camera && !p.camWatching) {
-        offers.push({ id: p.id, kind: 'cam', label: `${p.name} включил камеру — смотреть` });
-      }
-    }
-    return offers;
-  });
+  // Broadcasts in this channel nobody is watching yet come from
+  // core/stage (`streamOffers`) — the same source the stage cards render
+  // from, so the chat feed entries and the stage can never disagree.
 
   const userResults = $derived.by(() => {
     if (!queryLower) return [];
@@ -443,20 +459,6 @@
     {/if}
   {/if}
 
-  {#if streamOffers.length > 0}
-    <div class="stream-offers">
-      {#each streamOffers as offer (offer.id + ':' + offer.kind)}
-        <button
-          class="btn small stream-offer"
-          onclick={() =>
-            offer.kind === 'cam' ? watchCam(offer.id, true) : watch(offer.id, true)}
-        >
-          <Icon name={offer.kind === 'cam' ? 'camera' : 'eye'} size={14} />{offer.label}
-        </button>
-      {/each}
-    </div>
-  {/if}
-
   {#snippet richText(value: string)}
     {#each textParts(value) as part, i (i)}
       {#if part.href}
@@ -546,6 +548,41 @@
             </div>
           </div>
         {/if}
+      {:else if entry.kind === 'offer'}
+        <div class="msg offer-msg">
+          <span
+            class="avatar-hit"
+            role="presentation"
+            title="Упомянуть в чате"
+            onclick={() => mentionUser(entry.item.name)}
+          >
+            <Avatar name={entry.item.name} src={entry.item.avatar} size={34} />
+          </span>
+          <div class="body">
+            <div class="meta">
+              <b
+                class="author"
+                role="presentation"
+                title="Упомянуть в чате"
+                onclick={() => mentionUser(entry.item.name)}>{@render richText(entry.item.name)}</b
+              >
+              <span class="live-badge">
+                <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.item.kind === 'cam' ? 'камера' : 'экран'}
+              </span>
+              <span class="time-wrap">
+                <span class="dim">{formatTime(entry.ts)}</span>
+              </span>
+            </div>
+            <div class="text">
+              {entry.item.kind === 'cam'
+                ? 'включил камеру — трансляция идёт прямо сейчас'
+                : `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} — трансляция идёт прямо сейчас`}
+            </div>
+            <button class="btn small primary offer-watch" onclick={() => watchOffer(entry.item)}>
+              <Icon name="eye" size={14} />Смотреть
+            </button>
+          </div>
+        </div>
       {:else}
         <FileCard transfer={entry.item} />
       {/if}
@@ -579,6 +616,13 @@
     </div>
   {/if}
 
+  {#if typingText}
+    <div class="typing" role="status">
+      <span class="tdots" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span>{typingText}</span>
+    </div>
+  {/if}
+
   <div class="composer" class:dm={!!target}>
     <button class="icon-btn attach" title="Отправить файлы в канал" onclick={pickFiles}>
       <Icon name="clip" />
@@ -589,6 +633,9 @@
       placeholder={target ? `Сообщение для ${target.name}` : 'Сообщение в канал'}
       bind:this={input}
       bind:value={text}
+      oninput={() => {
+        if (text.trim()) sendTyping($dmTarget);
+      }}
       onpaste={onPaste}
       onkeydown={(e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
@@ -637,19 +684,25 @@
     background: var(--bg-hover);
     color: var(--accent);
   }
-  .stream-offers {
-    flex: none;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  .offer-msg {
+    padding: 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
-  .stream-offer {
+  .live-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+  .offer-watch {
+    margin-top: 7px;
   }
   .search-row {
     flex: none;
@@ -926,6 +979,45 @@
   }
   .reply-chip .x:hover {
     background: var(--bg-hover);
+  }
+  .typing {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 14px;
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .tdots {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
+  }
+  .tdots span {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    animation: typing-bounce 1.1s infinite ease-in-out;
+  }
+  .tdots span:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .tdots span:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+  @keyframes typing-bounce {
+    0%,
+    60%,
+    100% {
+      transform: translateY(0);
+      opacity: 0.45;
+    }
+    30% {
+      transform: translateY(-3px);
+      opacity: 1;
+    }
   }
   .composer {
     display: flex;

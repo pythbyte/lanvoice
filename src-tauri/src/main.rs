@@ -3,6 +3,7 @@
 mod files;
 mod mouse;
 mod net;
+mod single_instance;
 mod state;
 mod tls;
 mod tray;
@@ -11,6 +12,12 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 fn main() {
+    // One running instance only: a second launch just raises the existing
+    // window (see single_instance.rs) instead of opening a rival process.
+    if !single_instance::is_first_instance() {
+        single_instance::focus_existing();
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -49,6 +56,12 @@ fn main() {
             net::send,
             net::disconnect,
             files::share_file,
+            files::share_file_p2p,
+            files::p2p_share_size,
+            files::p2p_read_share,
+            files::p2p_begin_part,
+            files::p2p_write_part,
+            files::p2p_finish_part,
             files::revoke_file,
             files::download_file,
             files::pause_download,

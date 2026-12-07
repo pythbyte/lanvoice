@@ -1,9 +1,9 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
-import type { Envelope, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
+import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
-import { ipc, setP2pTransport } from './ipc';
+import { ipc, setP2pTransport, type DownloadOutcome } from './ipc';
 import {
   acquireCamera,
   acquireMic,
@@ -22,9 +22,16 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
-import { getActiveP2pChannel } from './p2p';
+import { closeAllHosting, getActiveP2pChannel } from './signaling';
+import {
+  attachFileChannel,
+  cancelP2pDownload,
+  isP2pDownload,
+  p2pDownload,
+  pauseP2pDownload
+} from './p2pfiles';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
-import { playSound, unlockSounds } from './sounds';
+import { playSound, setLocalSoundsSuppressed, unlockSounds } from './sounds';
 import {
   CAMERA_BITRATE,
   RtcManager,
@@ -61,6 +68,7 @@ import {
   peers,
   session,
   transfers,
+  typingPeers,
   unread,
   type ChatItem,
   type PeerView,
@@ -91,6 +99,7 @@ interface ConnectParams {
 
 interface PeerPrefs {
   volume: number;
+  screenVolume: number;
   localMuted: boolean;
 }
 
@@ -254,6 +263,7 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     localMuted: prev?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
     speaking: prev?.speaking ?? false,
     volume: prev?.volume ?? engine?.getVolume(info.id) ?? 1,
+    screenVolume: prev?.screenVolume ?? engine?.getVolume(`${info.id}:screen`) ?? 1,
     watching: prev?.watching ?? false,
     camWatching: prev?.camWatching ?? false,
     cam: prev?.cam ?? null,
@@ -264,6 +274,40 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
 
 function patchPeer(id: string, patch: Partial<PeerView>): void {
   peers.update((all) => (all[id] ? { ...all, [id]: { ...all[id], ...patch } } : all));
+}
+
+// --- Typing indicators (ephemeral; see the Typing protocol message) ---
+
+const TYPING_TTL_MS = 4000;
+const typingTimers = new Map<string, number>();
+
+function clearTyping(key: string): void {
+  const timer = typingTimers.get(key);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    typingTimers.delete(key);
+  }
+  typingPeers.update((all) => {
+    if (!(key in all)) return all;
+    const next = { ...all };
+    delete next[key];
+    return next;
+  });
+}
+
+function markTyping(key: string): void {
+  typingPeers.update((all) => ({ ...all, [key]: Date.now() + TYPING_TTL_MS }));
+  const prev = typingTimers.get(key);
+  if (prev !== undefined) window.clearTimeout(prev);
+  typingTimers.set(
+    key,
+    window.setTimeout(() => clearTyping(key), TYPING_TTL_MS + 100)
+  );
+}
+
+function onTyping(p: Payload<'typing'>): void {
+  if (!p.from || p.from === session.get().meId) return;
+  markTyping(p.to ? `dm:${p.from}` : p.from);
 }
 
 /** The screen quality actually in effect: user preset stepped down by
@@ -601,6 +645,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     const pref = returning ? prefs.get(info.id) : undefined;
     if (pref) {
       eng.setVolume(info.id, pref.volume);
+      eng.setVolume(`${info.id}:screen`, pref.screenVolume);
       eng.setLocalMuted(info.id, pref.localMuted);
     }
   });
@@ -645,7 +690,8 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
       });
     },
     track: onTrack,
-    state: (id, state) => patchPeer(id, { link: state })
+    state: (id, state) => patchPeer(id, { link: state }),
+    fileChannel: (id, channel) => attachFileChannel(id, channel)
   });
   rtc.setMic(eng.micTrack);
   // Fresh connection: adaptation starts from the user's preset again.
@@ -744,6 +790,8 @@ function onPeerUpdated(info: PeerInfo): void {
 
 function onPeerLeft(id: string): void {
   const prev = peers.get()[id];
+  clearTyping(id);
+  clearTyping(`dm:${id}`);
   dropLink(id);
   engine?.setForcedMuted(id, false);
   engine?.setLocalMuted(id, false);
@@ -862,6 +910,7 @@ function queueHistorySave(): void {
 }
 
 function onChat(p: Payload<'chat'>): void {
+  clearTyping(p.from);
   if (p.from !== session.get().meId) {
     playSound('message');
     activityAlert(p.name || 'Сообщение', p.text);
@@ -885,6 +934,7 @@ function onChat(p: Payload<'chat'>): void {
 }
 
 function onDirect(p: Payload<'direct'>): void {
+  clearTyping(`dm:${p.from}`);
   const ses = session.get();
   const mine = p.from === ses.meId;
   if (!mine) {
@@ -937,9 +987,13 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   const fromName = from?.name ?? '?';
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
   const hash = normalizeFingerprint(offer.hash ?? '');
+  const p2pMarker = `p2p:${offer.id}`;
+  const p2pOffered =
+    /^[0-9a-f]{32}$/.test(offer.id) &&
+    (offer.url === p2pMarker || (Array.isArray(offer.urls) && offer.urls.includes(p2pMarker)));
+  const httpsOffered = isPlausibleOfferUrl(offer.url) && /^[0-9a-f]{64}$/.test(fingerprint);
   if (
-    !isPlausibleOfferUrl(offer.url) ||
-    !/^[0-9a-f]{64}$/.test(fingerprint) ||
+    (!httpsOffered && !p2pOffered) ||
     (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
   ) {
     notice(`Некорректное предложение файла от ${fromName}`);
@@ -956,7 +1010,19 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     toName: p.to ? session.get().meName : '',
     direction: 'in',
     url: offer.url,
-    fingerprint,
+    // Alternate sharer addresses (same port/token/cert): primary first,
+    // then any plausible-looking extras newer builds attach. Older offers
+    // carry none — the single `url` is all we get.
+    urls: [
+      ...new Set([
+        offer.url,
+        ...(Array.isArray(offer.urls)
+          ? offer.urls.filter((u) => u !== offer.url && isPlausibleOfferUrl(u))
+          : []),
+        ...(p2pOffered ? [p2pMarker] : [])
+      ])
+    ],
+    fingerprint: httpsOffered ? fingerprint : '',
     hash,
     status: 'offered',
     received: 0,
@@ -1033,6 +1099,8 @@ async function handle(env: Envelope): Promise<void> {
       return onChat(env.payload);
     case 'direct':
       return onDirect(env.payload);
+    case 'typing':
+      return onTyping(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1054,6 +1122,7 @@ async function stopRoomMedia(): Promise<void> {
   rtc?.closeAll();
   rtc = null;
   engine?.reset();
+  setLocalSoundsSuppressed(false);
   stopStream(micStream);
   stopStream(camStream);
   stopStream(screenStream);
@@ -1083,7 +1152,10 @@ async function teardown(
   // Stop our own embedded server BEFORE going idle: the connect screen
   // mounts (and rescans) as soon as status flips to idle, and must not
   // find the room we just left still answering discovery/health probes.
-  if (before.hosting) await ipc.hostStop().catch(() => undefined);
+  if (before.hosting) {
+    closeAllHosting();
+    await ipc.hostStop().catch(() => undefined);
+  }
   playSound('disconnect');
   session.set({ ...initialSession, error });
   unread.set(0);
@@ -1199,7 +1271,7 @@ async function reconnectLoop(token: number): Promise<void> {
 async function beginReconnect(generation: number): Promise<void> {
   if (generation !== activeGeneration) return;
   const before = session.get();
-  // A P2P code session cannot re-pair by itself (codes are one-shot):
+  // A P2P room-code session cannot re-pair by itself yet:
   // a closed channel is terminal, not a reconnect attempt.
   if (before.status !== 'online' || !lastConnectParams || before.addr === 'p2p') {
     await teardown('Соединение закрыто', generation);
@@ -1208,7 +1280,10 @@ async function beginReconnect(generation: number): Promise<void> {
   restoringSession = true;
   restoreChannelId = before.channel;
   peerPrefsSnapshot = new Map(
-    Object.values(peers.get()).map((p) => [p.id, { volume: p.volume, localMuted: p.localMuted }])
+    Object.values(peers.get()).map((p) => [
+      p.id,
+      { volume: p.volume, screenVolume: p.screenVolume, localMuted: p.localMuted }
+    ])
   );
   // Invalidate the dead generation before any await.
   activeGeneration = ++sessionGeneration;
@@ -1438,7 +1513,7 @@ export async function connect(o: {
   }
 }
 
-/** Guest side of a P2P code pairing: the DataChannel (already open) is
+/** Guest side of a P2P room-code join: the DataChannel (already open) is
  * attached as the transport and we Hello through it to the host's
  * embedded room server, exactly like a LAN WebSocket session. */
 export async function connectP2p(nameRaw: string, password: string): Promise<void> {
@@ -1558,6 +1633,17 @@ async function toggleCameraLocked(): Promise<void> {
   await broadcastState();
 }
 
+/** Local UI sounds must not be played while our screen share transmits
+ * system audio, or viewers would hear them through the loopback capture.
+ * (Voices are subtracted from the share by the audio engine instead.) */
+function syncOwnSoundSuppression(): void {
+  const sharingWithAudio =
+    local.get().screen !== null &&
+    (screenStream?.getAudioTracks().length ?? 0) > 0 &&
+    settings.get().screenAudio;
+  setLocalSoundsSuppressed(sharingWithAudio);
+}
+
 async function stopScreenLocked(): Promise<void> {
   if (!screenStream) return;
   screenStream.getTracks().forEach((t) => {
@@ -1565,8 +1651,10 @@ async function stopScreenLocked(): Promise<void> {
   });
   stopStream(screenStream);
   screenStream = null;
+  engine?.stopProcessedScreenAudio();
   local.update((l) => ({ ...l, screen: null }));
   rtc?.setScreen(null, null);
+  setLocalSoundsSuppressed(false);
   playSound('streamStop');
   await broadcastState();
 }
@@ -1599,6 +1687,18 @@ async function toggleScreenLocked(): Promise<void> {
   if (wantAudio && !audio) {
     notice('Системный звук недоступен для этого источника — трансляция без звука');
   }
+  // Strip this app's own playback (remote voices, mic monitor) out of the
+  // captured system audio: viewers otherwise hear themselves echoed back
+  // through the share. Falls back to the raw track if processing fails.
+  let sendAudio = audio;
+  if (audio && wantAudio && engine) {
+    try {
+      sendAudio = await engine.processScreenAudio(audio);
+    } catch (e) {
+      console.warn('Loopback cleanup unavailable — sending raw system audio', e);
+      sendAudio = audio;
+    }
+  }
   video.contentHint = quality.hint;
   video.onended = () => {
     void stopScreen();
@@ -1606,7 +1706,8 @@ async function toggleScreenLocked(): Promise<void> {
   local.update((l) => ({ ...l, screen: screenStream }));
   rtc?.setScreenQuality(quality.bitrate, quality.fps);
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
-  rtc?.setScreen(video, audio);
+  rtc?.setScreen(video, sendAudio);
+  syncOwnSoundSuppression();
   playSound('streamStart');
   await broadcastState();
 }
@@ -1635,6 +1736,13 @@ export function setVolume(id: string, value: number): void {
   patchPeer(id, { volume: value });
 }
 
+/** Volume of a peer's screen-share audio channel (`${id}:screen` in the
+ * audio engine), kept apart from their microphone volume. */
+export function setScreenVolume(id: string, value: number): void {
+  engine?.setVolume(`${id}:screen`, value);
+  patchPeer(id, { screenVolume: value });
+}
+
 export function setLocalMute(id: string, on: boolean): void {
   engine?.setLocalMuted(id, on);
   patchPeer(id, { localMuted: on });
@@ -1642,6 +1750,20 @@ export function setLocalMute(id: string, on: boolean): void {
 
 export function serverMute(id: string, muted: boolean): void {
   void post({ type: 'server_mute', payload: { target: id, muted } });
+}
+
+const typingSentAt = new Map<string, number>();
+
+/** Notify the channel (to = null) or one peer (DM) that we are typing.
+ * Throttled to one notice per target per 2 s; receivers expire the
+ * indicator after TYPING_TTL_MS, so steady typing keeps it alive. */
+export function sendTyping(to: string | null): void {
+  if (session.get().status !== 'online') return;
+  const key = to ?? '';
+  const now = Date.now();
+  if (now - (typingSentAt.get(key) ?? 0) < 2000) return;
+  typingSentAt.set(key, now);
+  void post({ type: 'typing', payload: { to: key, from: '' } });
 }
 
 export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<boolean> {
@@ -1699,6 +1821,7 @@ function pendingTransfer(path: string, to: string | null): Transfer {
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
     direction: 'out',
     url: '',
+    urls: [],
     fingerprint: '',
     hash: '',
     status: 'preparing',
@@ -1709,15 +1832,26 @@ function pendingTransfer(path: string, to: string | null): Transfer {
   };
 }
 
+async function shareOffer(path: string): Promise<FileOffer> {
+  const online = session.get().addr === 'p2p';
+  const base = online
+    ? await ipc.shareFileP2p(path)
+    : await ipc.shareFile(path).catch(() => ipc.shareFileP2p(path));
+  const marker = `p2p:${base.id}`;
+  const urls = Array.isArray(base.urls) ? base.urls : [];
+  return { ...base, urls: urls.includes(marker) ? urls : [...urls, marker] };
+}
+
 async function sharePending(pending: Transfer, to: string | null): Promise<void> {
   try {
-    const offer = await ipc.shareFile(pending.path);
+    const offer = await shareOffer(pending.path);
     const transfer: Transfer = {
       ...pending,
       id: offer.id,
       name: offer.name,
       size: offer.size,
       url: offer.url,
+      urls: Array.isArray(offer.urls) ? offer.urls : [],
       fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
       hash: normalizeFingerprint(offer.hash ?? ''),
       status: 'offered'
@@ -1767,7 +1901,7 @@ function dequeue(id: string): void {
  * so the transfers can resume after the session is restored). */
 function haltDownloads(mode: 'pause' | 'cancel'): void {
   for (const id of activeDownloads) {
-    void (mode === 'pause' ? ipc.pauseDownload(id) : ipc.cancelDownload(id)).catch(
+    void (mode === 'pause' ? pauseAny(id) : cancelAny(id)).catch(
       () => undefined
     );
   }
@@ -1783,11 +1917,66 @@ function pumpDownloadQueue(): void {
   }
 }
 
+function offeredP2p(t: Transfer): boolean {
+  return t.url.startsWith('p2p:') || t.urls.some((u) => u.startsWith('p2p:'));
+}
+
+function offeredHttps(t: Transfer): boolean {
+  return [t.url, ...t.urls].some((u) => u !== '' && !u.startsWith('p2p:'));
+}
+
+async function runDownload(t: Transfer): Promise<DownloadOutcome> {
+  const viaP2p = () =>
+    p2pDownload(t, (received, total) =>
+      patchTransfer(t.id, { status: 'downloading', received, size: total || t.size })
+    );
+  const viaHttps = () => ipc.downloadFile(t.id, t.url, t.urls, t.name, t.fingerprint, t.hash);
+  const canP2p = offeredP2p(t);
+  if (canP2p && (!offeredHttps(t) || session.get().addr === 'p2p')) return viaP2p();
+  if (!canP2p) return viaHttps();
+  // HTTPS first (faster on a LAN), DataChannel only as a fallback for
+  // failures before any byte arrived — unreachable addresses, bad links.
+  // Once this attempt has made progress, an HTTPS failure (hash mismatch,
+  // mid-transfer drop) is final: retrying over DC would just re-download
+  // (or fail the same integrity check) and bury the real error. The
+  // baseline is this attempt's starting offset, so resuming a paused
+  // download (received > 0) still counts progress correctly. The Rust
+  // side reports progress through file-progress events into the store.
+  const startReceived = t.received;
+  let httpsErr: unknown;
+  try {
+    return await viaHttps();
+  } catch (e) {
+    httpsErr = e;
+  }
+  const progressed =
+    (transfers.get().find((x) => x.id === t.id)?.received ?? startReceived) > startReceived;
+  if (progressed) throw httpsErr;
+  // The file-error event has already flipped the card to 'error'; clear it
+  // so the DC attempt shows as a normal connecting/downloading transfer.
+  patchTransfer(t.id, { status: 'downloading', error: '' });
+  try {
+    return await viaP2p();
+  } catch (p2pErr) {
+    const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const combined = `HTTPS: ${text(httpsErr)}\nP2P: ${text(p2pErr)}`;
+    patchTransfer(t.id, { status: 'error', error: combined });
+    throw new Error(combined);
+  }
+}
+
+function pauseAny(id: string): Promise<void> {
+  return isP2pDownload(id) ? pauseP2pDownload(id) : ipc.pauseDownload(id);
+}
+
+function cancelAny(id: string): Promise<void> {
+  return isP2pDownload(id) ? cancelP2pDownload(id) : ipc.cancelDownload(id);
+}
+
 function startDownload(t: Transfer): void {
   activeDownloads.add(t.id);
   patchTransfer(t.id, { status: 'downloading', error: '' });
-  ipc
-    .downloadFile(t.id, t.url, t.name, t.fingerprint, t.hash)
+  runDownload(t)
     .then((outcome) => {
       if (outcome.status === 'done') {
         patchTransfer(t.id, { status: 'done', path: outcome.path, received: t.size });
@@ -1833,7 +2022,7 @@ export async function pauseDownload(id: string): Promise<void> {
   if (t.status !== 'downloading') return;
   // The Rust loop stops between chunks, keeps the `.part`, and resolves
   // with `paused`, which is what flips the status (and frees the slot).
-  await ipc.pauseDownload(id).catch(() => undefined);
+  await pauseAny(id).catch(() => undefined);
 }
 
 function sendDecline(t: Transfer): void {
@@ -1880,7 +2069,7 @@ export async function cancelDownload(id: string): Promise<void> {
     case 'downloading':
       // The loop exits as `cancelled`, which patches the status and
       // frees the queue slot.
-      await ipc.cancelDownload(id).catch(() => undefined);
+      await cancelAny(id).catch(() => undefined);
       return;
     default:
       return;
@@ -2063,6 +2252,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     const audioTrack = screenStream?.getAudioTracks()[0] ?? null;
     if (audioTrack) audioTrack.enabled = next.screenAudio;
     rtc?.setScreenAudioEnabled(next.screenAudio);
+    syncOwnSoundSuppression();
     if (next.screenAudio && local.get().screen && !audioTrack) {
       notice(
         'Системный звук недоступен для текущего источника — перезапустите трансляцию'

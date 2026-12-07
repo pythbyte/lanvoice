@@ -11,6 +11,7 @@ export interface RtcEvents {
   signal(to: string, data: SignalData): void;
   track(peerId: string, role: Role, track: MediaStreamTrack): void;
   state(peerId: string, state: RTCPeerConnectionState): void;
+  fileChannel(peerId: string, channel: RTCDataChannel): void;
 }
 
 export const CAMERA_BITRATE = 2_500_000;
@@ -148,7 +149,12 @@ class PeerLink {
       this.cam = this.pc.addTransceiver('video', init);
       this.screenV = this.pc.addTransceiver('video', init);
       this.screenA = this.pc.addTransceiver('audio', init);
+      this.events.fileChannel(id, this.pc.createDataChannel('lv-files', { ordered: true }));
     }
+
+    this.pc.ondatachannel = (e) => {
+      if (e.channel.label === 'lv-files') this.events.fileChannel(id, e.channel);
+    };
 
     this.pc.onnegotiationneeded = async () => {
       try {

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { leave } from '../core/controller';
   import { settings } from '../core/settings';
-  import { local, peers, session } from '../core/state';
+  import { cinemaMode, stageVisible } from '../core/stage';
+  import { session } from '../core/state';
   import Chat from './Chat.svelte';
   import ChannelTree from './ChannelTree.svelte';
   import ControlBar from './ControlBar.svelte';
@@ -12,18 +13,15 @@
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
 
-  // The stage only takes up space once there is a tile to show — mirroring
-  // Stage's own tile conditions. (A peer merely joining must not expand
-  // it: their muted receiver tracks exist from negotiation onward, so
-  // `p.cam !== null` alone would show an empty stage.)
-  const showStage = $derived.by(() => {
-    if ($local.cam || $local.screen) return true;
-    return Object.values($peers).some(
-      (p) =>
-        p.channel === $session.channel &&
-        ((p.state.camera && p.camWatching && p.cam !== null) || (p.state.screen && p.watching))
-    );
-  });
+  // The stage only takes up space once the local user is actually watching
+  // something (or sharing themselves) — computed centrally in core/stage.
+  // Someone merely starting to share (an offer in the chat strip) must NOT
+  // pop the stage open; pressing "Смотреть" is what opens it. (A peer
+  // merely joining must not expand it either: their muted receiver tracks
+  // exist from negotiation onward, so `p.cam !== null` alone would show
+  // an empty stage.)
+  const showStage = $derived($stageVisible);
+  const cinema = $derived($cinemaMode && showStage);
 </script>
 
 <div class="wrap">
@@ -36,8 +34,10 @@
     </div>
   {/if}
 
-  <div class="room" class:no-stage={!showStage}>
-    <aside class="side"><ChannelTree /></aside>
+  <div class="room" class:no-stage={!showStage} class:cinema>
+    {#if !cinema}
+      <aside class="side"><ChannelTree /></aside>
+    {/if}
 
     {#if showStage}
       <main class="main">
@@ -45,7 +45,9 @@
       </main>
     {/if}
 
-    <aside class="panel-col"><Chat /></aside>
+    {#if !cinema}
+      <aside class="panel-col"><Chat /></aside>
+    {/if}
   </div>
 
   <ControlBar {onsettings} />
@@ -82,6 +84,9 @@
   }
   .room.no-stage {
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  }
+  .room.cinema {
+    grid-template-columns: minmax(0, 1fr);
   }
   .side,
   .panel-col {

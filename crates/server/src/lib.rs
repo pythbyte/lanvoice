@@ -869,6 +869,25 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 );
             }
         }
+        Message::Typing { to, .. } => {
+            if to.is_empty() {
+                let typing = Message::Typing {
+                    to: String::new(),
+                    from: id.into(),
+                };
+                hub.broadcast(&typing, |p| {
+                    p.info.channel == me.channel && p.info.id != me.id
+                });
+            } else if to != id && hub.peers.contains_key(&to) {
+                hub.send_to(
+                    &to,
+                    &Message::Typing {
+                        to: to.clone(),
+                        from: id.into(),
+                    },
+                );
+            }
+        }
         _ => {}
     }
 }

@@ -86,7 +86,20 @@ const MOTIFS: Record<SoundKind, Note[]> = {
   cameraStop: [{ freq: 987.77, delay: 0, dur: 0.18, type: 'sine', slide: 659.25 }]
 };
 
+// While the local user shares their screen WITH system audio, the
+// loopback capture would transmit these UI blips to every viewer. The
+// controller suppresses them for the duration of such a share (the app's
+// own playback mix is still subtracted from the share by the audio
+// engine; UI sounds play through a separate context and cannot be
+// referenced sample-accurately, so they are simply not played).
+let suppressed = false;
+
+export function setLocalSoundsSuppressed(on: boolean): void {
+  suppressed = on;
+}
+
 export function playSound(kind: SoundKind): void {
+  if (suppressed) return;
   const s = settings.get();
   if (!s.soundsEnabled || s.soundVolume <= 0) return;
   const now = performance.now();

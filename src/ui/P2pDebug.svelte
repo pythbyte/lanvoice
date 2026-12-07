@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { clearP2pDebugLog, getP2pDebugSnapshot } from '../core/p2p';
+  import { clearP2pDebugLog, getP2pDebugSnapshot } from '../core/signaling';
   import Icon from './Icon.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
