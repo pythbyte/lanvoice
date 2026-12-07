@@ -13,11 +13,13 @@
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
 
-  // The stage only takes up space once there is a tile to show OR a stream
-  // offer card to click — both come from core/stage, the same source the
-  // tiles themselves render from. (A peer merely joining must not expand
-  // it: their muted receiver tracks exist from negotiation onward, so
-  // `p.cam !== null` alone would show an empty stage.)
+  // The stage only takes up space once the local user is actually watching
+  // something (or sharing themselves) — computed centrally in core/stage.
+  // Someone merely starting to share (an offer in the chat strip) must NOT
+  // pop the stage open; pressing "Смотреть" is what opens it. (A peer
+  // merely joining must not expand it either: their muted receiver tracks
+  // exist from negotiation onward, so `p.cam !== null` alone would show
+  // an empty stage.)
   const showStage = $derived($stageVisible);
   const cinema = $derived($cinemaMode && showStage);
 </script>

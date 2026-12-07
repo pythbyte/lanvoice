@@ -11,6 +11,12 @@ import { writable } from './store';
  * never show a live preview — it is a card until the user subscribes, at
  * which point the tile takes the card's exact place (same stable key).
  *
+ * Offers never open the stage by themselves: someone starting a share must
+ * not pop the stage open for everyone. The stage appears only after the
+ * local user explicitly pressed "watch" (chat strip / context menu / a card
+ * on an already-open stage) or turned on their own camera/screen. Offer
+ * cards inside the stage then sit next to the live windows.
+ *
  * Persistence scope (decided): the layout is GLOBAL (one localStorage entry,
  * not per room/server/channel — a "room" has no stable identity here), while
  * individual windows are keyed by the owner's stable clientId
@@ -71,7 +77,12 @@ export interface StreamOffer {
 
 export const stageTiles = writable<StageTile[]>([]);
 export const streamOffers = writable<StreamOffer[]>([]);
-/** The stage occupies space when there is anything live OR anything offered. */
+/**
+ * The stage occupies space only when there is a live tile (including own
+ * camera/screen) or the local user has pressed "watch" on something whose
+ * track has not landed yet. Mere offers (somebody else started sharing)
+ * deliberately do NOT open the stage — see the module doc above.
+ */
 export const stageVisible = writable<boolean>(false);
 
 function stableKey(clientId: string, peerId: string, kind: StreamKind): string {
@@ -226,7 +237,16 @@ function recomputeStage(): void {
 
   stageTiles.set(tiles);
   streamOffers.set(offers);
-  stageVisible.set(tiles.length > 0 || offers.length > 0);
+  // Open instantly on the watch *intent* (flag set synchronously by
+  // watch/watchCam), not only once the sender's track arrives — otherwise
+  // pressing "Смотреть" would appear to do nothing for a beat. Offers
+  // alone never open the stage. `watching`/`camWatching` are cleared by
+  // the controller when the share stops or the link drops, so a stale
+  // flag cannot hold an empty stage open.
+  const wantsWatch = here.some(
+    (p) => (p.state.screen && p.watching) || (p.state.camera && p.camWatching)
+  );
+  stageVisible.set(tiles.length > 0 || wantsWatch);
 }
 
 for (const store of [peers, session, local, localStats, peerStats, settings]) {
