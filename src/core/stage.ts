@@ -309,6 +309,23 @@ function unsubscribeTile(tile: StageTile): void {
   else watch(tile.peerId, false);
 }
 
+/** Stop watching one tile's stream (context menu). Unlike minimize this
+ * leaves the window placement/expanded state untouched — the tile just
+ * becomes an offer card again (or the stage closes if it was the last). */
+export function stopWatchingTile(tile: StageTile): void {
+  unsubscribeTile(tile);
+}
+
+/** Exit the stage entirely: stop watching every remote screen/camera.
+ * Own camera/screen is unaffected (that is us broadcasting, not viewing),
+ * so with own media on the stage stays open showing our own preview. */
+export function stopWatchingAll(): void {
+  for (const p of Object.values(peers.get())) {
+    if (p.watching) watch(p.id, false);
+    if (p.camWatching) watchCam(p.id, false);
+  }
+}
+
 /** Minimize = collapse to a card + unsubscribe (remote tiles). This saves
  * the sender a mesh stream per viewer. Own tiles only collapse locally. */
 export function minimizeTile(tile: StageTile): void {

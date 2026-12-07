@@ -12,12 +12,15 @@
     setWindowMinimized,
     stageLayout,
     stageTiles,
+    stopWatchingAll,
+    stopWatchingTile,
     streamOffers,
     tileVolumeKey,
     watchOffer,
     type StageMode,
     type StageTile
   } from '../core/stage';
+  import { peers, session } from '../core/state';
   import Icon from './Icon.svelte';
   import OfferCard from './OfferCard.svelte';
   import StageWindow from './StageWindow.svelte';
@@ -33,6 +36,33 @@
   const snap = $derived(layout.snap);
   const tiles = $derived($stageTiles);
   const offers = $derived($streamOffers);
+
+  // Are we currently watching anything remote? (Drives the exit-stage
+  // button; mirrors the wantsWatch half of stageVisible in core/stage.)
+  const hasRemoteWatch = $derived.by(() =>
+    Object.values($peers).some(
+      (p) =>
+        p.channel === $session.channel &&
+        ((p.state.screen && p.watching) || (p.state.camera && p.camWatching))
+    )
+  );
+
+  // Rectangles of everything currently on the stage (tiles + offer cards),
+  // for snap-mode collision avoidance between free windows.
+  const visibleWindows = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: { stableKey: string; win: (typeof layout.windows)[string] }[] = [];
+    for (const k of [
+      ...tiles.map((t) => t.stableKey),
+      ...offers.map((o) => o.stableKey)
+    ]) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const win = layout.windows[k];
+      if (win) out.push({ stableKey: k, win });
+    }
+    return out;
+  });
 
   let root = $state<HTMLDivElement>();
   let rootW = $state(0);
@@ -222,6 +252,16 @@
       >
         <Icon name="monitor" size={15} />
       </button>
+      <button
+        class="tool-btn exit-watch"
+        disabled={!hasRemoteWatch}
+        title={hasRemoteWatch
+          ? 'Выйти со сцены: прекратить смотреть все трансляции'
+          : 'Вы не смотрите ни одной трансляции'}
+        onclick={stopWatchingAll}
+      >
+        <Icon name="leave" size={15} />
+      </button>
     </div>
   {/if}
 
@@ -244,10 +284,13 @@
             {snap}
             peerId={t.peerId}
             volumeKey={tileVolumeKey(t)}
+            streamKind={t.kind}
+            siblings={visibleWindows.filter((w) => w.stableKey !== t.stableKey)}
             closeTitle={t.peerId ? 'Отписаться и закрыть окно' : 'Закрыть'}
             onClose={t.peerId ? () => closeTile(t) : undefined}
             onMinimize={() => onTileMinimizeButton(t, win.minimized)}
             onFullscreen={t.peerId ? () => enterFullscreen(t) : undefined}
+            onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
           >
             <VideoTile
               stream={t.stream}
@@ -274,6 +317,7 @@
             stageW={canvasW}
             stageH={canvasH}
             {snap}
+            siblings={visibleWindows.filter((w) => w.stableKey !== o.stableKey)}
             closeTitle="Убрать карточку"
             onMinimize={() => setWindowMinimized(o.stableKey, !win.minimized)}
           >
@@ -385,6 +429,14 @@
     background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
     border: 1px solid var(--border);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  }
+  .tool-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .exit-watch:not(:disabled):hover {
+    background: var(--danger);
+    color: #fff;
   }
   .canvas {
     position: relative;

@@ -5,6 +5,7 @@
     bringToFront,
     updateWindow,
     WINDOW_HEADER_H,
+    type StreamKind,
     type WindowLayout
   } from '../core/stage';
   import { peers } from '../core/state';
@@ -28,10 +29,13 @@
     snap,
     peerId = '',
     volumeKey = '',
+    streamKind,
+    siblings = [],
     closeTitle = 'Закрыть',
     onClose,
     onMinimize,
     onFullscreen,
+    onStopWatching,
     children,
     actions
   }: {
@@ -45,10 +49,15 @@
     peerId?: string;
     /** Engine gain key for the header volume slider ('' = no slider). */
     volumeKey?: string;
+    streamKind?: StreamKind;
+    /** Other visible windows (tiles + offers), for snap-mode collision. */
+    siblings?: { stableKey: string; win: WindowLayout }[];
     closeTitle?: string;
     onClose?: () => void;
     onMinimize?: () => void;
     onFullscreen?: () => void;
+    /** Right-click menu action: stop watching this stream. */
+    onStopWatching?: () => void;
     children: Snippet;
     actions?: Snippet;
   } = $props();
@@ -75,6 +84,31 @@
       | (HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> })
       | null;
     void v?.requestPictureInPicture?.().catch(() => undefined);
+  }
+
+  // --- right-click menu (stop watching / volume) ---------------------------
+
+  let menuPos = $state<{ x: number; y: number } | null>(null);
+
+  function onWindowContextMenu(e: MouseEvent): void {
+    if (!peerId || !onStopWatching) return;
+    e.preventDefault();
+    bringToFront(stableKey);
+    const menuW = 224;
+    const menuH = 116;
+    menuPos = {
+      x: Math.min(Math.max(8, e.clientX), Math.max(8, window.innerWidth - menuW - 8)),
+      y: Math.min(Math.max(8, e.clientY), Math.max(8, window.innerHeight - menuH - 8))
+    };
+  }
+
+  function onWindowPointerDown(e: PointerEvent): void {
+    if (!menuPos) return;
+    if (!(e.target as Element).closest?.('.win-menu')) menuPos = null;
+  }
+
+  function onWindowKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') menuPos = null;
   }
 
   // --- drag & resize -------------------------------------------------------
@@ -125,8 +159,50 @@
 
   const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), Math.max(min, max));
 
+  // --- snap-mode collision avoidance ---------------------------------------
+  // With snapping on, a dragged/resized window must not end up overlapping
+  // another visible window. With snapping off, free stacking (z-order)
+  // remains allowed on purpose.
+
+  interface PxRect {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }
+
+  function siblingRectsPx(cw: number, ch: number): PxRect[] {
+    return siblings.map(({ win: w }) => ({
+      x: w.x * cw,
+      y: w.y * ch,
+      w: w.w * cw,
+      // A minimized sibling occupies only its header strip.
+      h: w.minimized ? WINDOW_HEADER_H : w.h * ch
+    }));
+  }
+
+  function collides(rect: PxRect, rects: PxRect[]): boolean {
+    // 1 px tolerance: merely touching edges is fine.
+    return rects.some(
+      (o) =>
+        rect.x < o.x + o.w - 1 &&
+        rect.x + rect.w > o.x + 1 &&
+        rect.y < o.y + o.h - 1 &&
+        rect.y + rect.h > o.y + 1
+    );
+  }
+
+  function overlapArea(rect: PxRect, rects: PxRect[]): number {
+    return rects.reduce((sum, o) => {
+      const w = Math.max(0, Math.min(rect.x + rect.w, o.x + o.w) - Math.max(rect.x, o.x));
+      const h = Math.max(0, Math.min(rect.y + rect.h, o.y + o.h) - Math.max(rect.y, o.y));
+      return sum + w * h;
+    }, 0);
+  }
+
   function beginGesture(e: PointerEvent, kind: 'move' | 'resize', dir: Dir = 'se'): void {
     if (e.button !== 0 || !el) return;
+    menuPos = null;
     bringToFront(stableKey);
     const captureEl = e.currentTarget as HTMLElement;
     gesture = {
@@ -183,6 +259,45 @@
       yPx = snapCoord(yPx, s.h * ch, ch);
       xPx = clamp(xPx, 0, Math.max(0, cw - s.w * cw));
       yPx = clamp(yPx, 0, Math.max(0, ch - s.h * ch));
+      if (snap && siblings.length > 0) {
+        const sibs = siblingRectsPx(cw, ch);
+        const wPxS = s.w * cw;
+        const hPxS = s.h * ch;
+        const desired: PxRect = { x: xPx, y: yPx, w: wPxS, h: hPxS };
+        if (collides(desired, sibs)) {
+          // Slide along the obstacle if possible, else stay put.
+          const xOnly: PxRect = { x: xPx, y: s.y * ch, w: wPxS, h: hPxS };
+          const yOnly: PxRect = { x: s.x * cw, y: yPx, w: wPxS, h: hPxS };
+          if (!collides(xOnly, sibs)) {
+            xPx = xOnly.x;
+            yPx = xOnly.y;
+          } else if (!collides(yOnly, sibs)) {
+            xPx = yOnly.x;
+            yPx = yOnly.y;
+          } else {
+            // Legacy/cascade layouts may already overlap: allow any move
+            // that strictly reduces the overlapped area (escaping the
+            // overlap), instead of freezing the window in place.
+            const startRect: PxRect = { x: s.x * cw, y: s.y * ch, w: wPxS, h: hPxS };
+            let bestArea = overlapArea(startRect, sibs);
+            let best: PxRect | null = null;
+            for (const opt of [xOnly, yOnly, desired]) {
+              const area = overlapArea(opt, sibs);
+              if (area < bestArea) {
+                bestArea = area;
+                best = opt;
+              }
+            }
+            if (best) {
+              xPx = best.x;
+              yPx = best.y;
+            } else {
+              xPx = s.x * cw;
+              yPx = s.y * ch;
+            }
+          }
+        }
+      }
       gesture.candidate = { x: xPx / cw, y: yPx / ch, w: s.w, h: s.h };
     } else {
       const dir = gesture.dir;
@@ -251,6 +366,38 @@
       if (hasW) wPx = sRight - xPx;
       if (hasN) hPx = sBottom - yPx;
 
+      if (snap && siblings.length > 0) {
+        const sibs = siblingRectsPx(cw, ch);
+        const desired: PxRect = { x: xPx, y: yPx, w: wPx, h: hPx };
+        if (collides(desired, sibs)) {
+          // Grow only as far as the obstacle: binary-search the largest
+          // feasible interpolation between the start rect and the desired
+          // rect (both aspect-locked, so interpolation keeps the ratio).
+          let lo = 0;
+          let hi = 1;
+          let chosen: PxRect = { x: sx, y: sy, w: sw, h: sh };
+          for (let i = 0; i < 12; i++) {
+            const t = (lo + hi) / 2;
+            const cand: PxRect = {
+              x: sx + (desired.x - sx) * t,
+              y: sy + (desired.y - sy) * t,
+              w: sw + (desired.w - sw) * t,
+              h: sh + (desired.h - sh) * t
+            };
+            if (!collides(cand, sibs)) {
+              chosen = cand;
+              lo = t;
+            } else {
+              hi = t;
+            }
+          }
+          xPx = chosen.x;
+          yPx = chosen.y;
+          wPx = chosen.w;
+          hPx = chosen.h;
+        }
+      }
+
       gesture.candidate = { x: xPx / cw, y: yPx / ch, w: wPx / cw, h: hPx / ch };
     }
     applyCandidateToDom(gesture.candidate);
@@ -302,6 +449,7 @@
   style:height={win.minimized ? undefined : `${win.h * 100}%`}
   style:z-index={win.pinned ? 10000 + win.z : win.z}
   onpointerdown={() => bringToFront(stableKey)}
+  oncontextmenu={onWindowContextMenu}
   role="presentation"
 >
   <div
@@ -340,13 +488,13 @@
           oninput={(e) => onVolumeInput(Number(e.currentTarget.value))}
         />
       </label>
-      <button class="win-btn" title="Картинка в картинке" onclick={onPip}>
+      <button class="win-btn btn-pip" title="Картинка в картинке" onclick={onPip}>
         <Icon name="pip" size={14} />
       </button>
     {/if}
 
     <button
-      class="win-btn"
+      class="win-btn btn-aspect"
       class:active={win.aspectLocked}
       title={win.aspectLocked
         ? 'Пропорции 16:9 зафиксированы — нажмите, чтобы снять'
@@ -356,7 +504,7 @@
       <Icon name={win.aspectLocked ? 'link' : 'unlock'} size={14} />
     </button>
     <button
-      class="win-btn"
+      class="win-btn btn-pin"
       class:active={win.pinned}
       title={win.pinned ? 'Снять закрепление поверх остальных' : 'Закрепить поверх остальных окон'}
       onclick={() => updateWindow(stableKey, { pinned: !win.pinned })}
@@ -365,7 +513,7 @@
     </button>
 
     {#if onFullscreen && !win.minimized}
-      <button class="win-btn" title="Во весь экран" onclick={() => onFullscreen()}>
+      <button class="win-btn btn-fs" title="Во весь экран" onclick={() => onFullscreen()}>
         <Icon name="fullscreen" size={14} />
       </button>
     {/if}
@@ -399,6 +547,49 @@
     {/each}
   {/if}
 </div>
+
+<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} onblur={() => (menuPos = null)} />
+
+{#if menuPos && peerId}
+  <div
+    class="win-menu panel"
+    role="menu"
+    tabindex="-1"
+    style:left={`${menuPos.x}px`}
+    style:top={`${menuPos.y}px`}
+    onpointerdown={(e) => e.stopPropagation()}
+    oncontextmenu={(e) => e.preventDefault()}
+  >
+    <button
+      class="win-menu-item"
+      role="menuitem"
+      onclick={() => {
+        onStopWatching?.();
+        menuPos = null;
+      }}
+    >
+      <Icon name="eye-off" size={15} />{streamKind === 'cam'
+        ? 'Прекратить смотреть камеру'
+        : 'Прекратить смотреть экран'}
+    </button>
+    <div class="win-menu-vol">
+      <div class="vrow">
+        <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={15} />
+        <span>{isScreenVol ? 'Громкость экрана' : 'Громкость'}</span>
+        <span class="dim pct">{Math.round(volume * 100)}%</span>
+      </div>
+      <input
+        type="range"
+        min="0"
+        max="2"
+        step="0.05"
+        value={volume}
+        oninput={(e) => onVolumeInput(Number(e.currentTarget.value))}
+        ondblclick={() => onVolumeInput(1)}
+      />
+    </div>
+  </div>
+{/if}
 
 <style>
   .win {
@@ -491,11 +682,71 @@
     width: 62px;
     accent-color: var(--accent);
   }
-  @container (max-width: 360px) {
-    .vol input,
-    .win-meta {
+  /* Narrow windows: progressively hide secondary header controls instead
+     of squeezing/clipping them. Minimize & close always stay. */
+  @container (max-width: 440px) {
+    .win-meta,
+    .vol input {
       display: none;
     }
+  }
+  @container (max-width: 400px) {
+    .btn-pip,
+    .btn-aspect {
+      display: none;
+    }
+  }
+  @container (max-width: 320px) {
+    .btn-pin,
+    .btn-fs,
+    .vol {
+      display: none;
+    }
+  }
+  .win-menu {
+    position: fixed;
+    z-index: 100000;
+    width: 224px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
+  .win-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 0;
+    background: transparent;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .win-menu-item:hover {
+    background: var(--bg-hover);
+  }
+  .win-menu-vol {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .win-menu-vol .vrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .win-menu-vol .pct {
+    margin-left: auto;
+  }
+  .win-menu-vol input {
+    width: 100%;
+    accent-color: var(--accent);
   }
   .handle {
     position: absolute;
