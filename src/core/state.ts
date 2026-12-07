@@ -76,6 +76,12 @@ export interface ChatItem {
   ts: number;
   system: boolean;
   direct: boolean;
+  /** Channel the message was sent in, captured at receipt (the server
+   * only delivers channel chat to members of the sender's channel, so
+   * the author's channel at that moment is the message's channel).
+   * Undefined for DMs, system notices and legacy history written before
+   * channel tagging — the chat UI treats those as lobby messages. */
+  channel?: string;
   to: string;
   toName: string;
   reply?: ReplyInfo;
@@ -94,6 +100,9 @@ export interface Transfer {
   fromName: string;
   to: string;
   toName: string;
+  /** Channel a channel file was offered in (captured at receipt /
+   * send time like `ChatItem.channel`); undefined for DM files. */
+  channel?: string;
   direction: 'in' | 'out';
   url: string;
   /** Alternate sharer addresses for the same download (single-URL offers
@@ -199,6 +208,12 @@ export const capturing = writable<boolean>(false);
  * title prefix and the tray tooltip; cleared when the window regains focus. */
 export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
+/** Which conversation the chat panel shows: the current channel, the
+ * whole server (every channel the client has received, sending still
+ * goes to the current channel), or a DM with `dmTarget`. Reset to
+ * 'channel' on a fresh join / leave; kept across reconnects. */
+export type ChatView = 'channel' | 'server' | 'dm';
+export const chatView = writable<ChatView>('channel');
 /** Ephemeral typing indicators: key (`peerId` for channel, `dm:peerId`
  * for direct messages) -> expiry timestamp (ms). Entries are removed by
  * timer in the controller; the chat renders whoever is still unexpired. */

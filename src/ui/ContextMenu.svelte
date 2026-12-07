@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { pickFilesFor, serverMute, setLocalMute, setVolume } from '../core/controller';
   import { watchPeerStream } from '../core/stage';
-  import { dmTarget, menu, peers, session } from '../core/state';
+  import { chatView, dmTarget, menu, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -30,7 +30,10 @@
   }
 
   function message() {
-    if (peer) dmTarget.set(peer.id);
+    if (peer) {
+      dmTarget.set(peer.id);
+      chatView.set('dm');
+    }
     close();
   }
 

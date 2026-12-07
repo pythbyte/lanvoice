@@ -55,6 +55,7 @@ import {
   capturing,
   channels,
   chat,
+  chatView,
   devices,
   dmTarget,
   initialLocal,
@@ -670,6 +671,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     chat.set(loadHistory(key) ?? []);
     transfers.set([]);
     dmTarget.set(null);
+    chatView.set('channel');
     unread.set(0);
   } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
     dmTarget.set(null);
@@ -910,6 +912,7 @@ async function persistHistory(): Promise<void> {
       ts: t.ts,
       system: false,
       direct: !!t.to,
+      channel: t.to ? undefined : t.channel,
       to: t.to,
       toName: t.toName,
       image: { path, name: t.name, size: t.size }
@@ -945,6 +948,14 @@ function onChat(p: Payload<'chat'>): void {
       ts: p.ts,
       system: false,
       direct: false,
+      // The server only delivers this to members of the author's
+      // channel, so the author's channel right now is the message's
+      // channel (for our own echo, our channel). Tagging it lets the
+      // chat panel split the feed by channel / whole server.
+      channel:
+        p.from === session.get().meId
+          ? session.get().channel
+          : (peers.get()[p.from]?.channel ?? session.get().channel),
       to: '',
       toName: '',
       reply: p.reply ?? undefined
@@ -1027,6 +1038,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     fromName,
     to: p.to ?? '',
     toName: p.to ? session.get().meName : '',
+    channel: p.to ? undefined : (from?.channel ?? session.get().channel),
     direction: 'in',
     url: offer.url,
     // Alternate sharer addresses (same port/token/cert): primary first,
@@ -1184,6 +1196,7 @@ async function teardown(
   peers.set({});
   channels.set([]);
   dmTarget.set(null);
+  chatView.set('channel');
   await ipc.disconnect().catch(() => undefined);
   if (micTesting) await startMic();
 }
@@ -1766,9 +1779,11 @@ async function toggleScreenLocked(): Promise<void> {
 let mentionCounter = 0;
 
 /** Left-clicking a user addresses them in the channel composer: switch
- * out of any DM and ask the chat input to insert the @mention. */
+ * the chat view out of any DM (the DM counterpart selection itself is
+ * kept for when the user switches back) and ask the chat input to
+ * insert the @mention. */
 export function mentionUser(name: string): void {
-  dmTarget.set(null);
+  chatView.set('channel');
   mentionInsert.set({ name, nonce: ++mentionCounter });
 }
 
@@ -1870,6 +1885,7 @@ function pendingTransfer(path: string, to: string | null): Transfer {
     fromName: ses.meName,
     to: to ?? '',
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
+    channel: to ? undefined : ses.channel,
     direction: 'out',
     url: '',
     urls: [],

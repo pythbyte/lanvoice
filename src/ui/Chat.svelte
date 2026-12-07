@@ -6,7 +6,7 @@
   import {
     mentionUser,
     openExternalLink,
-    pickFiles,
+    pickFilesFor,
     sendChat,
     sendDirect,
     sendFiles,
@@ -17,7 +17,9 @@
   import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
+    channels,
     chat,
+    chatView,
     dmTarget,
     mentionInsert,
     menu,
@@ -27,6 +29,7 @@
     typingPeers,
     unread,
     type ChatItem,
+    type ChatView,
     type Transfer
   } from '../core/state';
   import Avatar from './Avatar.svelte';
@@ -52,6 +55,38 @@
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
+  // Conversation scope chosen in the head switcher: current channel,
+  // whole server, or this DM. The composer routes by scope — in
+  // 'server' view messages still go to the current channel, and
+  // `dmTarget` (last DM counterpart) is retained while another scope
+  // is shown so switching back to ЛС returns to the same person.
+  const view = $derived($chatView);
+  const currentChannelName = $derived(
+    $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
+  );
+  const composerTarget = $derived(view === 'dm' ? $dmTarget : null);
+  const onlinePeers = $derived.by(() =>
+    Object.values($peers)
+      .filter((p) => p.id !== $session.meId)
+      .sort(
+        (a, b) =>
+          Number(a.channel !== $session.channel) - Number(b.channel !== $session.channel) ||
+          a.name.localeCompare(b.name, 'ru')
+      )
+  );
+
+  function channelNameOf(id: string): string {
+    return $channels.find((c) => c.id === id)?.name ?? id;
+  }
+
+  function selectView(v: ChatView): void {
+    chatView.set(v);
+  }
+
+  function pickDmPerson(id: string): void {
+    if (id) dmTarget.set(id);
+  }
+
   // Who is typing in the current composer context (channel or this DM)?
   // Entries expire in the controller, so this list is self-cleaning.
   const typingText = $derived.by(() => {
@@ -59,8 +94,8 @@
     const names: string[] = [];
     for (const [key, exp] of Object.entries($typingPeers)) {
       if (exp <= now) continue;
-      if ($dmTarget) {
-        if (key !== `dm:${$dmTarget}`) continue;
+      if (view === 'dm') {
+        if (!$dmTarget || key !== `dm:${$dmTarget}`) continue;
         const p = $peers[$dmTarget];
         if (p) names.push(p.name);
       } else {
@@ -76,7 +111,7 @@
   });
 
   $effect(() => {
-    if ($dmTarget) input?.focus();
+    if (view === 'dm' && target) input?.focus();
   });
 
   // Left-clicking a user (here or in the channel tree) asks for an
@@ -188,10 +223,76 @@
     return entries.sort((a, b) => a.ts - b.ts);
   });
 
+  /** Whether a DM message belongs to the conversation with the
+   * currently selected person — by live session id, or by stable
+   * client id so history from previous sessions (rotated session ids)
+   * still lands in the right conversation. */
+  function dmMatches(item: ChatItem): boolean {
+    if (!item.direct || !$dmTarget) return false;
+    const mine = isMine(item);
+    if ((mine ? item.to : item.from) === $dmTarget) return true;
+    const otherClientId = mine ? item.toClientId : item.clientId;
+    return !!otherClientId && !!target && otherClientId === target.clientId;
+  }
+
+  function transferDmMatches(t: Transfer): boolean {
+    if (!t.to || !$dmTarget) return false;
+    if (t.from === $session.meId) return t.to === $dmTarget;
+    return (
+      t.from === $dmTarget ||
+      (!!target && !!t.fromClientId && t.fromClientId === target.clientId)
+    );
+  }
+
+  /** Legacy items written before channel tagging count as lobby (most
+   * pre-tag history is lobby anyway; new items always carry a tag). */
+  const itemChannelOf = (channel?: string): string => channel ?? 'lobby';
+
+  // The feed filtered to the selected conversation scope. Stream
+  // offers only ever come from the current channel, so they belong to
+  // the channel/server views, never to a DM.
+  const scopedFeed = $derived.by(() => {
+    if (view === 'dm') {
+      if (!target) return [];
+      return feed.filter((e) =>
+        e.kind === 'chat'
+          ? dmMatches(e.item)
+          : e.kind === 'file'
+            ? transferDmMatches(e.item)
+            : false
+      );
+    }
+    if (view === 'channel') {
+      return feed.filter((e) =>
+        e.kind === 'offer'
+          ? true
+          : e.kind === 'chat'
+            ? !e.item.direct &&
+              (e.item.system || itemChannelOf(e.item.channel) === $session.channel)
+            : !e.item.to && itemChannelOf(e.item.channel) === $session.channel
+      );
+    }
+    // Whole server: every channel message this client has received.
+    return feed.filter((e) =>
+      e.kind === 'offer' ? true : e.kind === 'chat' ? !e.item.direct : !e.item.to
+    );
+  });
+
+  const emptyText = $derived.by(() => {
+    if (view === 'dm')
+      return target
+        ? 'Личных сообщений с этим человеком пока нет.'
+        : 'Выберите человека выше, чтобы начать личное сообщение.';
+    if (view === 'server') return 'Сообщений сервера пока нет.';
+    return 'В этом канале пока нет сообщений.';
+  });
+
   const queryLower = $derived(query.trim().toLowerCase());
 
+  // An active search spans the whole feed (all scopes, as before);
+  // without one, the selected scope filters the feed.
   const visibleFeed = $derived.by(() => {
-    if (!queryLower) return feed;
+    if (!queryLower) return scopedFeed;
     return feed.filter((e) =>
       e.kind === 'chat'
         ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.reply?.text ?? ''}`
@@ -226,6 +327,7 @@
 
   function pickUser(id: string) {
     dmTarget.set(id);
+    chatView.set('dm');
     query = '';
     showSearch = false;
     input?.focus();
@@ -277,17 +379,18 @@
 
   function startReply(item: ChatItem) {
     replyTo = item;
-    // The composer must be in the same mode as the quoted message: a
-    // reply to a DM belongs in that DM (and vice versa), never wherever
-    // the DM chip happens to point right now.
+    // The composer must be in the same conversation as the quoted
+    // message: a reply to a DM belongs in that DM (and a channel reply
+    // never goes to a DM), so the view follows the quoted message.
     if (item.direct) {
       const otherClientId = isMine(item) ? item.toClientId : item.clientId;
       const currentId = otherClientId
         ? Object.values($peers).find((p) => p.clientId === otherClientId)?.id
         : undefined;
       dmTarget.set(currentId ?? (isMine(item) ? item.to : item.from));
+      chatView.set('dm');
     } else {
-      dmTarget.set(null);
+      chatView.set('channel');
     }
     input?.focus();
   }
@@ -303,9 +406,12 @@
       f.type.startsWith('image/')
     );
     if (!files.length) return;
+    // In the DM scope with nobody selected there is nowhere to send:
+    // let the paste fall through as plain text instead.
+    if (view === 'dm' && !target) return;
     e.preventDefault();
     for (const file of files) {
-      await sendPastedImage(file, $dmTarget);
+      await sendPastedImage(file, composerTarget);
     }
   }
 
@@ -329,7 +435,7 @@
 
   let shown = -1;
   $effect(() => {
-    const count = feed.length;
+    const count = scopedFeed.length;
     if (count === shown) return;
     const added = shown < 0 ? 0 : count - shown;
     shown = count;
@@ -341,6 +447,17 @@
       } else if (added > 0) {
         belowUnread += added;
       }
+    });
+  });
+
+  // Switching conversation starts at its end, not mid-history.
+  $effect(() => {
+    void view;
+    void $dmTarget;
+    stick = true;
+    belowUnread = 0;
+    void tick().then(() => {
+      if (box) box.scrollTop = box.scrollHeight;
     });
   });
 
@@ -370,7 +487,9 @@
         }
 
         dragging = false;
-        if (overPanel && payload.paths.length > 0) void sendFiles(payload.paths);
+        if (overPanel && payload.paths.length > 0 && !(view === 'dm' && !target)) {
+          void sendFiles(payload.paths, composerTarget);
+        }
       })
       .then((fn) => {
         if (disposed) fn();
@@ -389,8 +508,9 @@
       ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: replyTo.text }
       : null;
     // Route by the quoted message, not the current composer mode: a
-    // reply to a DM must stay in that DM even if the chip was cleared
-    // (e.g. by an @mention click) in between.
+    // reply to a DM must stay in that DM even if the view switched
+    // (e.g. by an @mention click) in between. Plain sends follow the
+    // selected scope (server view sends to the current channel).
     const ok =
       replyTo?.direct
         ? await sendDirect(
@@ -400,8 +520,8 @@
           )
         : replyTo
           ? await sendChat(text, reply)
-          : $dmTarget
-            ? await sendDirect($dmTarget, text, reply)
+          : composerTarget
+            ? await sendDirect(composerTarget, text, reply)
             : await sendChat(text, reply);
     if (ok) {
       text = '';
@@ -412,7 +532,29 @@
 
 <div class="chat" bind:this={root}>
   <div class="chat-head">
-    <span>Чат</span>
+    <div class="scope-switch" role="tablist" aria-label="Выбор чата">
+      <button
+        role="tab"
+        aria-selected={view === 'channel'}
+        class:active={view === 'channel'}
+        title={`Чат канала «${currentChannelName}»`}
+        onclick={() => selectView('channel')}>Канал</button
+      >
+      <button
+        role="tab"
+        aria-selected={view === 'server'}
+        class:active={view === 'server'}
+        title="Сообщения всех каналов сервера"
+        onclick={() => selectView('server')}>Сервер</button
+      >
+      <button
+        role="tab"
+        aria-selected={view === 'dm'}
+        class:active={view === 'dm'}
+        title={target ? `Личное сообщение: ${target.name}` : 'Личное сообщение'}
+        onclick={() => selectView('dm')}>ЛС</button
+      >
+    </div>
     {#if $unread > 0}
       <span class="badge" title="Непрочитанные сообщения">{$unread > 99 ? '99+' : $unread}</span>
     {/if}
@@ -457,6 +599,27 @@
         {/each}
       </div>
     {/if}
+  {/if}
+
+  {#if view === 'dm'}
+    <div class="dm-picker">
+      <span class="dim small-text">Кому:</span>
+      <select
+        class="input dm-select"
+        aria-label="Получатель личного сообщения"
+        onchange={(e) => pickDmPerson(e.currentTarget.value)}
+      >
+        <option value="" selected={!target} disabled>Выберите человека</option>
+        {#each onlinePeers as p (p.id)}
+          <option value={p.id} selected={!!target && $dmTarget === p.id}
+            >{p.name} · {channelNameOf(p.channel)}</option
+          >
+        {/each}
+      </select>
+      {#if onlinePeers.length === 0}
+        <span class="dim small-text">никого в сети</span>
+      {/if}
+    </div>
   {/if}
 
   {#snippet richText(value: string)}
@@ -589,21 +752,13 @@
     {/each}
     {#if queryLower && visibleFeed.length === 0}
       <div class="dim system">Ничего не найдено</div>
+    {:else if visibleFeed.length === 0}
+      <div class="dim system">{emptyText}</div>
     {/if}
   </div>
 
   {#if !stick && belowUnread > 0}
     <button class="jump btn small" onclick={jumpToBottom}>Новые сообщения ({belowUnread}) ↓</button>
-  {/if}
-
-  {#if target}
-    <div class="dm-chip">
-      <Icon name="message" size={14} />
-      <span>Личное сообщение: <b>{target.name}</b></span>
-      <button class="x" title="Отменить" onclick={() => dmTarget.set(null)}>
-        <Icon name="close" size={13} />
-      </button>
-    </div>
   {/if}
 
   {#if replyTo}
@@ -623,18 +778,28 @@
     </div>
   {/if}
 
-  <div class="composer" class:dm={!!target}>
-    <button class="icon-btn attach" title="Отправить файлы в канал" onclick={pickFiles}>
+  <div class="composer">
+    <button
+      class="icon-btn attach"
+      title={view === 'dm' ? 'Отправить файлы личным сообщением' : 'Отправить файлы в канал'}
+      disabled={view === 'dm' && !target}
+      onclick={() => pickFilesFor(composerTarget)}
+    >
       <Icon name="clip" />
     </button>
     <textarea
       class="input"
       rows="1"
-      placeholder={target ? `Сообщение для ${target.name}` : 'Сообщение в канал'}
+      placeholder={view === 'dm'
+        ? target
+          ? `Сообщение для ${target.name}`
+          : 'Выберите человека выше'
+        : `Сообщение в канал «${currentChannelName}»`}
+      disabled={view === 'dm' && !target}
       bind:this={input}
       bind:value={text}
       oninput={() => {
-        if (text.trim()) sendTyping($dmTarget);
+        if (text.trim()) sendTyping(composerTarget);
       }}
       onpaste={onPaste}
       onkeydown={(e) => {
@@ -644,7 +809,12 @@
         }
       }}
     ></textarea>
-    <button class="icon-btn" title="Отправить" disabled={!text.trim()} onclick={() => void submit()}><Icon name="send" /></button>
+    <button
+      class="icon-btn"
+      title="Отправить"
+      disabled={!text.trim() || (view === 'dm' && !target)}
+      onclick={() => void submit()}><Icon name="send" /></button
+    >
   </div>
 
   {#if dragging}
@@ -667,12 +837,49 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     height: 34px;
-    padding: 0 12px;
+    padding: 0 10px;
     border-bottom: 1px solid var(--border);
     font-size: 14px;
     font-weight: 600;
+  }
+  .scope-switch {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--bg-input);
+    flex: none;
+  }
+  .scope-switch button {
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .scope-switch button.active {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .dm-picker {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .dm-select {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 8px;
+    font-size: 13px;
   }
   .head-btn {
     margin-left: auto;
@@ -896,38 +1103,6 @@
     color: var(--accent);
     font-weight: 600;
   }
-  .dm-chip {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-top: 1px solid var(--border);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    color: var(--accent);
-    font-size: 13px;
-  }
-  .dm-chip span {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .dm-chip .x {
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    border-radius: 6px;
-    cursor: pointer;
-    color: inherit;
-  }
-  .dm-chip .x:hover {
-    background: var(--bg-hover);
-  }
   .text {
     font-size: 15px;
     line-height: 1.45;
@@ -1028,9 +1203,6 @@
        two bottom dividers sit on one line in the single-line state. */
     padding: 8px 12px;
     border-top: 1px solid var(--border);
-  }
-  .composer.dm {
-    border-top: 0;
   }
   .composer .icon-btn {
     flex: none;
