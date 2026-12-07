@@ -14,7 +14,7 @@
     sendTyping
   } from '../core/controller';
   import { settings } from '../core/settings';
-  import { streamOffers, watchOffer } from '../core/stage';
+  import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
     chat,
@@ -37,7 +37,8 @@
 
   type FeedEntry =
     | { kind: 'chat'; key: string; ts: number; item: ChatItem }
-    | { kind: 'file'; key: string; ts: number; item: Transfer };
+    | { kind: 'file'; key: string; ts: number; item: Transfer }
+    | { kind: 'offer'; key: string; ts: number; item: StreamOffer };
 
   let text = $state('');
   let box = $state<HTMLDivElement>();
@@ -176,6 +177,12 @@
       ...$chat.map((m): FeedEntry => ({ kind: 'chat', key: `c:${m.id}`, ts: m.ts, item: m })),
       ...$transfers.map(
         (t): FeedEntry => ({ kind: 'file', key: `f:${t.id}`, ts: t.ts, item: t })
+      ),
+      // Live stream offers sit in the feed as the broadcaster's message,
+      // timestamped when the broadcast started; they vanish from the feed
+      // when the broadcast ends (or once we are watching).
+      ...$streamOffers.map(
+        (o): FeedEntry => ({ kind: 'offer', key: `o:${o.key}`, ts: o.since, item: o })
       )
     ];
     return entries.sort((a, b) => a.ts - b.ts);
@@ -190,7 +197,9 @@
         ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.reply?.text ?? ''}`
             .toLowerCase()
             .includes(queryLower)
-        : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
+        : e.kind === 'offer'
+          ? `${e.item.name} ${e.item.chatLabel}`.toLowerCase().includes(queryLower)
+          : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
     );
   });
 
@@ -206,8 +215,7 @@
 
   // Broadcasts in this channel nobody is watching yet come from
   // core/stage (`streamOffers`) — the same source the stage cards render
-  // from, so the chat strip and the stage can never disagree. The strip
-  // stays as a duplicate entry point next to the stage cards.
+  // from, so the chat feed entries and the stage can never disagree.
 
   const userResults = $derived.by(() => {
     if (!queryLower) return [];
@@ -451,16 +459,6 @@
     {/if}
   {/if}
 
-  {#if $streamOffers.length > 0}
-    <div class="stream-offers">
-      {#each $streamOffers as offer (offer.key)}
-        <button class="btn small stream-offer" onclick={() => watchOffer(offer)}>
-          <Icon name={offer.kind === 'cam' ? 'camera' : 'eye'} size={14} />{offer.chatLabel}
-        </button>
-      {/each}
-    </div>
-  {/if}
-
   {#snippet richText(value: string)}
     {#each textParts(value) as part, i (i)}
       {#if part.href}
@@ -550,6 +548,41 @@
             </div>
           </div>
         {/if}
+      {:else if entry.kind === 'offer'}
+        <div class="msg offer-msg">
+          <span
+            class="avatar-hit"
+            role="presentation"
+            title="Упомянуть в чате"
+            onclick={() => mentionUser(entry.item.name)}
+          >
+            <Avatar name={entry.item.name} src={entry.item.avatar} size={34} />
+          </span>
+          <div class="body">
+            <div class="meta">
+              <b
+                class="author"
+                role="presentation"
+                title="Упомянуть в чате"
+                onclick={() => mentionUser(entry.item.name)}>{@render richText(entry.item.name)}</b
+              >
+              <span class="live-badge">
+                <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.item.kind === 'cam' ? 'камера' : 'экран'}
+              </span>
+              <span class="time-wrap">
+                <span class="dim">{formatTime(entry.ts)}</span>
+              </span>
+            </div>
+            <div class="text">
+              {entry.item.kind === 'cam'
+                ? 'включил камеру — трансляция идёт прямо сейчас'
+                : `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} — трансляция идёт прямо сейчас`}
+            </div>
+            <button class="btn small primary offer-watch" onclick={() => watchOffer(entry.item)}>
+              <Icon name="eye" size={14} />Смотреть
+            </button>
+          </div>
+        </div>
       {:else}
         <FileCard transfer={entry.item} />
       {/if}
@@ -651,19 +684,25 @@
     background: var(--bg-hover);
     color: var(--accent);
   }
-  .stream-offers {
-    flex: none;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  .offer-msg {
+    padding: 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
-  .stream-offer {
+  .live-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+  .offer-watch {
+    margin-top: 7px;
   }
   .search-row {
     flex: none;

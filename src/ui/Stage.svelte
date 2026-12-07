@@ -373,6 +373,11 @@
 <style>
   .stage {
     position: relative;
+    /* Own stacking context: free windows carry ever-growing z-indices
+       (bring-to-front counter, pinned at 10000+) and must stay below app
+       modals such as Settings (backdrop z-index 10) instead of painting
+       over them. */
+    z-index: 0;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
