@@ -396,6 +396,9 @@ export interface StageLayout {
   snap: boolean;
   /** Stable key of the tile promoted in focus mode / fullscreen. */
   focusKey: string | null;
+  /** Stage toolbar (mode switcher, snap, cinema, exit) collapsed to a
+   * single expand button. Persisted like the rest of the layout. */
+  toolbarCollapsed: boolean;
 }
 
 /** Header height of a free window in px; aspect math counts on it. */
@@ -411,7 +414,13 @@ const clamp01 = (v: number, fallback: number): number =>
   Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
 
 function loadLayout(): StageLayout {
-  const empty: StageLayout = { mode: 'free', windows: {}, snap: true, focusKey: null };
+  const empty: StageLayout = {
+    mode: 'free',
+    windows: {},
+    snap: true,
+    focusKey: null,
+    toolbarCollapsed: false
+  };
   try {
     const currentRaw = localStorage.getItem(LAYOUT_KEY);
     const legacy = currentRaw === null;
@@ -448,7 +457,8 @@ function loadLayout(): StageLayout {
       mode,
       windows,
       snap: raw.snap !== false,
-      focusKey: typeof raw.focusKey === 'string' ? raw.focusKey : null
+      focusKey: typeof raw.focusKey === 'string' ? raw.focusKey : null,
+      toolbarCollapsed: raw.toolbarCollapsed === true
     };
   } catch {
     return empty;
@@ -475,6 +485,12 @@ export function setStageMode(mode: StageMode): void {
 
 export function setStageSnap(snap: boolean): void {
   stageLayout.update((l) => (l.snap === snap ? l : { ...l, snap }));
+}
+
+export function setToolbarCollapsed(collapsed: boolean): void {
+  stageLayout.update((l) =>
+    l.toolbarCollapsed === collapsed ? l : { ...l, toolbarCollapsed: collapsed }
+  );
 }
 
 export function setFocusKey(stableKey: string | null): void {

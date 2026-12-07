@@ -9,6 +9,7 @@
     setFocusKey,
     setStageMode,
     setStageSnap,
+    setToolbarCollapsed,
     setWindowMinimized,
     stageLayout,
     exitStage,
@@ -226,6 +227,16 @@
   onmousemove={wake}
 >
   {#if !stageFull}
+    {#if layout.toolbarCollapsed}
+      <button
+        class="tool-btn stage-collapse-btn"
+        title="Показать функции сцены"
+        aria-expanded={false}
+        onclick={() => setToolbarCollapsed(false)}
+      >
+        <Icon name="settings" size={15} />
+      </button>
+    {:else}
     <div class="stage-toolbar">
       <div class="seg" role="group" aria-label="Режим раскладки сцены">
         {#each modeButtons as b (b.mode)}
@@ -270,7 +281,16 @@
       >
         <Icon name="leave" size={15} />
       </button>
+      <button
+        class="tool-btn"
+        title="Свернуть функции сцены"
+        aria-expanded={true}
+        onclick={() => setToolbarCollapsed(true)}
+      >
+        <Icon name="chevron-down" size={15} />
+      </button>
     </div>
+    {/if}
   {/if}
 
   {#if stageFull}
@@ -397,6 +417,24 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  /* In free mode the toolbar floats over the canvas corner instead of
+     taking a row in the flow — otherwise windows clamp to the canvas top
+     below the toolbar row and hit an invisible wall above it. Raising it
+     above pinned windows (z 10000+) within the stage stacking context. */
+  .stage.mode-free .stage-toolbar,
+  .stage.mode-free .stage-collapse-btn {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 999999;
+  }
+  .stage.mode-free .stage-toolbar {
+    align-self: auto;
+  }
+  .stage-collapse-btn {
+    align-self: flex-end;
+    flex: none;
   }
   .seg {
     display: flex;
