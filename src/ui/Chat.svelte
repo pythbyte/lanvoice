@@ -10,7 +10,8 @@
     sendChat,
     sendDirect,
     sendFiles,
-    sendPastedImage
+    sendPastedImage,
+    sendTyping
   } from '../core/controller';
   import { settings } from '../core/settings';
   import { streamOffers, watchOffer } from '../core/stage';
@@ -23,6 +24,7 @@
     peers,
     session,
     transfers,
+    typingPeers,
     unread,
     type ChatItem,
     type Transfer
@@ -48,6 +50,29 @@
   let searchInput = $state<HTMLInputElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
+
+  // Who is typing in the current composer context (channel or this DM)?
+  // Entries expire in the controller, so this list is self-cleaning.
+  const typingText = $derived.by(() => {
+    const now = Date.now();
+    const names: string[] = [];
+    for (const [key, exp] of Object.entries($typingPeers)) {
+      if (exp <= now) continue;
+      if ($dmTarget) {
+        if (key !== `dm:${$dmTarget}`) continue;
+        const p = $peers[$dmTarget];
+        if (p) names.push(p.name);
+      } else {
+        if (key.startsWith('dm:')) continue;
+        const p = $peers[key];
+        if (p && p.channel === $session.channel) names.push(p.name);
+      }
+    }
+    if (names.length === 0) return '';
+    if (names.length === 1) return `${names[0]} печатает…`;
+    if (names.length === 2) return `${names[0]} и ${names[1]} печатают…`;
+    return `${names[0]} и ещё ${names.length - 1} печатают…`;
+  });
 
   $effect(() => {
     if ($dmTarget) input?.focus();
@@ -558,6 +583,13 @@
     </div>
   {/if}
 
+  {#if typingText}
+    <div class="typing" role="status">
+      <span class="tdots" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span>{typingText}</span>
+    </div>
+  {/if}
+
   <div class="composer" class:dm={!!target}>
     <button class="icon-btn attach" title="Отправить файлы в канал" onclick={pickFiles}>
       <Icon name="clip" />
@@ -568,6 +600,9 @@
       placeholder={target ? `Сообщение для ${target.name}` : 'Сообщение в канал'}
       bind:this={input}
       bind:value={text}
+      oninput={() => {
+        if (text.trim()) sendTyping($dmTarget);
+      }}
       onpaste={onPaste}
       onkeydown={(e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
@@ -905,6 +940,45 @@
   }
   .reply-chip .x:hover {
     background: var(--bg-hover);
+  }
+  .typing {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 14px;
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .tdots {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
+  }
+  .tdots span {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    animation: typing-bounce 1.1s infinite ease-in-out;
+  }
+  .tdots span:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .tdots span:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+  @keyframes typing-bounce {
+    0%,
+    60%,
+    100% {
+      transform: translateY(0);
+      opacity: 0.45;
+    }
+    30% {
+      transform: translateY(-3px);
+      opacity: 1;
+    }
   }
   .composer {
     display: flex;

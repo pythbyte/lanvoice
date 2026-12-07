@@ -10,6 +10,7 @@
   } from '../core/stage';
   import { peers } from '../core/state';
   import Icon from './Icon.svelte';
+  import TileContextMenu from './TileContextMenu.svelte';
 
   /**
    * Free-layout window shell: header (drag handle + actions), body snippet
@@ -95,20 +96,11 @@
     e.preventDefault();
     bringToFront(stableKey);
     const menuW = 224;
-    const menuH = 116;
+    const menuH = streamKind === 'cam' ? 52 : 116;
     menuPos = {
       x: Math.min(Math.max(8, e.clientX), Math.max(8, window.innerWidth - menuW - 8)),
       y: Math.min(Math.max(8, e.clientY), Math.max(8, window.innerHeight - menuH - 8))
     };
-  }
-
-  function onWindowPointerDown(e: PointerEvent): void {
-    if (!menuPos) return;
-    if (!(e.target as Element).closest?.('.win-menu')) menuPos = null;
-  }
-
-  function onWindowKeyDown(e: KeyboardEvent): void {
-    if (e.key === 'Escape') menuPos = null;
   }
 
   // --- drag & resize -------------------------------------------------------
@@ -192,14 +184,6 @@
     );
   }
 
-  function overlapArea(rect: PxRect, rects: PxRect[]): number {
-    return rects.reduce((sum, o) => {
-      const w = Math.max(0, Math.min(rect.x + rect.w, o.x + o.w) - Math.max(rect.x, o.x));
-      const h = Math.max(0, Math.min(rect.y + rect.h, o.y + o.h) - Math.max(rect.y, o.y));
-      return sum + w * h;
-    }, 0);
-  }
-
   function beginGesture(e: PointerEvent, kind: 'move' | 'resize', dir: Dir = 'se'): void {
     if (e.button !== 0 || !el) return;
     menuPos = null;
@@ -260,43 +244,51 @@
       xPx = clamp(xPx, 0, Math.max(0, cw - s.w * cw));
       yPx = clamp(yPx, 0, Math.max(0, ch - s.h * ch));
       if (snap && siblings.length > 0) {
+        // Swept axis-separated resolution from the last accepted position:
+        // the window travels until it rests against an obstacle (and slides
+        // along it), instead of ignoring the pointer while overlapping and
+        // then jumping past the obstacle once the target clears it.
+        // Obstacles the window already overlaps are skipped, so a legacy
+        // overlapped layout can always be dragged apart.
         const sibs = siblingRectsPx(cw, ch);
         const wPxS = s.w * cw;
         const hPxS = s.h * ch;
+        const cur: PxRect = gesture.candidate
+          ? { x: gesture.candidate.x * cw, y: gesture.candidate.y * ch, w: wPxS, h: hPxS }
+          : { x: s.x * cw, y: s.y * ch, w: wPxS, h: hPxS };
         const desired: PxRect = { x: xPx, y: yPx, w: wPxS, h: hPxS };
-        if (collides(desired, sibs)) {
-          // Slide along the obstacle if possible, else stay put.
-          const xOnly: PxRect = { x: xPx, y: s.y * ch, w: wPxS, h: hPxS };
-          const yOnly: PxRect = { x: s.x * cw, y: yPx, w: wPxS, h: hPxS };
-          if (!collides(xOnly, sibs)) {
-            xPx = xOnly.x;
-            yPx = xOnly.y;
-          } else if (!collides(yOnly, sibs)) {
-            xPx = yOnly.x;
-            yPx = yOnly.y;
-          } else {
-            // Legacy/cascade layouts may already overlap: allow any move
-            // that strictly reduces the overlapped area (escaping the
-            // overlap), instead of freezing the window in place.
-            const startRect: PxRect = { x: s.x * cw, y: s.y * ch, w: wPxS, h: hPxS };
-            let bestArea = overlapArea(startRect, sibs);
-            let best: PxRect | null = null;
-            for (const opt of [xOnly, yOnly, desired]) {
-              const area = overlapArea(opt, sibs);
-              if (area < bestArea) {
-                bestArea = area;
-                best = opt;
-              }
-            }
-            if (best) {
-              xPx = best.x;
-              yPx = best.y;
-            } else {
-              xPx = s.x * cw;
-              yPx = s.y * ch;
-            }
+
+        let newX = xPx;
+        if (desired.x !== cur.x) {
+          for (const o of sibs) {
+            if (collides(cur, [o])) continue;
+            const yOverlap = cur.y < o.y + o.h - 1 && cur.y + cur.h > o.y + 1;
+            if (!yOverlap) continue;
+            const sweepL = Math.min(cur.x, desired.x);
+            const sweepR = Math.max(cur.x + wPxS, desired.x + wPxS);
+            if (!(sweepL < o.x + o.w - 1 && sweepR > o.x + 1)) continue;
+            if (desired.x > cur.x) newX = Math.min(newX, o.x - wPxS);
+            else newX = Math.max(newX, o.x + o.w);
           }
         }
+        newX = clamp(newX, 0, Math.max(0, cw - wPxS));
+
+        let newY = yPx;
+        if (desired.y !== cur.y) {
+          for (const o of sibs) {
+            if (collides(cur, [o])) continue;
+            const xOverlap = newX < o.x + o.w - 1 && newX + wPxS > o.x + 1;
+            if (!xOverlap) continue;
+            const sweepT = Math.min(cur.y, desired.y);
+            const sweepB = Math.max(cur.y + hPxS, desired.y + hPxS);
+            if (!(sweepT < o.y + o.h - 1 && sweepB > o.y + 1)) continue;
+            if (desired.y > cur.y) newY = Math.min(newY, o.y - hPxS);
+            else newY = Math.max(newY, o.y + o.h);
+          }
+        }
+        newY = clamp(newY, 0, Math.max(0, ch - hPxS));
+        xPx = newX;
+        yPx = newY;
       }
       gesture.candidate = { x: xPx / cw, y: yPx / ch, w: s.w, h: s.h };
     } else {
@@ -473,21 +465,23 @@
     {/if}
 
     {#if peerId && !win.minimized}
-      <label
-        class="vol"
-        title={isScreenVol ? 'Громкость звука демонстрации' : 'Громкость'}
-        onpointerdown={(e) => e.stopPropagation()}
-      >
-        <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={14} />
-        <input
-          type="range"
-          min="0"
-          max="2"
-          step="0.05"
-          value={volume}
-          oninput={(e) => onVolumeInput(Number(e.currentTarget.value))}
-        />
-      </label>
+      {#if streamKind !== 'cam'}
+        <label
+          class="vol"
+          title={isScreenVol ? 'Громкость звука демонстрации' : 'Громкость'}
+          onpointerdown={(e) => e.stopPropagation()}
+        >
+          <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={14} />
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.05"
+            value={volume}
+            oninput={(e) => onVolumeInput(Number(e.currentTarget.value))}
+          />
+        </label>
+      {/if}
       <button class="win-btn btn-pip" title="Картинка в картинке" onclick={onPip}>
         <Icon name="pip" size={14} />
       </button>
@@ -548,47 +542,17 @@
   {/if}
 </div>
 
-<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} onblur={() => (menuPos = null)} />
-
-{#if menuPos && peerId}
-  <div
-    class="win-menu panel"
-    role="menu"
-    tabindex="-1"
-    style:left={`${menuPos.x}px`}
-    style:top={`${menuPos.y}px`}
-    onpointerdown={(e) => e.stopPropagation()}
-    oncontextmenu={(e) => e.preventDefault()}
-  >
-    <button
-      class="win-menu-item"
-      role="menuitem"
-      onclick={() => {
-        onStopWatching?.();
-        menuPos = null;
-      }}
-    >
-      <Icon name="eye-off" size={15} />{streamKind === 'cam'
-        ? 'Прекратить смотреть камеру'
-        : 'Прекратить смотреть экран'}
-    </button>
-    <div class="win-menu-vol">
-      <div class="vrow">
-        <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={15} />
-        <span>{isScreenVol ? 'Громкость экрана' : 'Громкость'}</span>
-        <span class="dim pct">{Math.round(volume * 100)}%</span>
-      </div>
-      <input
-        type="range"
-        min="0"
-        max="2"
-        step="0.05"
-        value={volume}
-        oninput={(e) => onVolumeInput(Number(e.currentTarget.value))}
-        ondblclick={() => onVolumeInput(1)}
-      />
-    </div>
-  </div>
+{#if menuPos && peerId && onStopWatching}
+  <TileContextMenu
+    x={menuPos.x}
+    y={menuPos.y}
+    kind={streamKind}
+    {volume}
+    showVolume={streamKind !== 'cam'}
+    {onVolumeInput}
+    {onStopWatching}
+    onClose={() => (menuPos = null)}
+  />
 {/if}
 
 <style>
@@ -702,51 +666,6 @@
     .vol {
       display: none;
     }
-  }
-  .win-menu {
-    position: fixed;
-    z-index: 100000;
-    width: 224px;
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-  }
-  .win-menu-item {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border: 0;
-    background: transparent;
-    border-radius: 8px;
-    cursor: pointer;
-    text-align: left;
-    color: var(--text);
-    font-size: 13px;
-  }
-  .win-menu-item:hover {
-    background: var(--bg-hover);
-  }
-  .win-menu-vol {
-    padding: 8px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .win-menu-vol .vrow {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 13px;
-  }
-  .win-menu-vol .pct {
-    margin-left: auto;
-  }
-  .win-menu-vol input {
-    width: 100%;
-    accent-color: var(--accent);
   }
   .handle {
     position: absolute;

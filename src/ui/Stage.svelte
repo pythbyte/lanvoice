@@ -11,8 +11,8 @@
     setStageSnap,
     setWindowMinimized,
     stageLayout,
+    exitStage,
     stageTiles,
-    stopWatchingAll,
     stopWatchingTile,
     streamOffers,
     tileVolumeKey,
@@ -20,7 +20,7 @@
     type StageMode,
     type StageTile
   } from '../core/stage';
-  import { peers, session } from '../core/state';
+  import { local, peers, session } from '../core/state';
   import Icon from './Icon.svelte';
   import OfferCard from './OfferCard.svelte';
   import StageWindow from './StageWindow.svelte';
@@ -37,8 +37,8 @@
   const tiles = $derived($stageTiles);
   const offers = $derived($streamOffers);
 
-  // Are we currently watching anything remote? (Drives the exit-stage
-  // button; mirrors the wantsWatch half of stageVisible in core/stage.)
+  // Are we currently watching anything remote? (Mirrors the wantsWatch
+  // half of stageVisible in core/stage.)
   const hasRemoteWatch = $derived.by(() =>
     Object.values($peers).some(
       (p) =>
@@ -46,6 +46,10 @@
         ((p.state.screen && p.watching) || (p.state.camera && p.camWatching))
     )
   );
+
+  // The exit button is enabled while there is anything to leave: watching
+  // someone else and/or broadcasting ourselves (it ends both).
+  const canExitStage = $derived(hasRemoteWatch || !!$local.cam || !!$local.screen);
 
   // Rectangles of everything currently on the stage (tiles + offer cards),
   // for snap-mode collision avoidance between free windows.
@@ -165,12 +169,14 @@
           idle={idle}
           stats={mainTile.stats ?? null}
           preset={mainTile.preset ?? ''}
+          streamKind={mainTile.kind}
           onFullscreen={stageFull
             ? exitFullscreen
             : mainTile.peerId
               ? () => enterFullscreen(mainTile)
               : undefined}
           onMinimize={!stageFull && mainTile.peerId ? () => minimizeTile(mainTile) : undefined}
+          onStopWatching={mainTile.peerId ? () => stopWatchingTile(mainTile) : undefined}
         />
       </div>
     {/if}
@@ -192,8 +198,10 @@
               mirror={t.mirror ?? false}
               peerId={t.peerId}
               frameless
+              streamKind={t.kind}
               stats={t.stats ?? null}
               preset={t.preset ?? ''}
+              onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
             />
           </button>
         {/each}
@@ -254,11 +262,11 @@
       </button>
       <button
         class="tool-btn exit-watch"
-        disabled={!hasRemoteWatch}
-        title={hasRemoteWatch
-          ? 'Выйти со сцены: прекратить смотреть все трансляции'
-          : 'Вы не смотрите ни одной трансляции'}
-        onclick={stopWatchingAll}
+        disabled={!canExitStage}
+        title={canExitStage
+          ? 'Выйти со сцены: прекратить просмотр и завершить свою трансляцию (экран и камеру)'
+          : 'Вы не смотрите трансляции и не раздаёте'}
+        onclick={exitStage}
       >
         <Icon name="leave" size={15} />
       </button>
@@ -300,6 +308,7 @@
               fill
               hideLabel
               hideMeta
+              streamKind={t.kind}
               stats={t.stats ?? null}
               preset={t.preset ?? ''}
             />
@@ -346,10 +355,12 @@
           wide={t.wide ?? false}
           peerId={t.peerId}
           volumeKey={tileVolumeKey(t)}
+          streamKind={t.kind}
           stats={t.stats ?? null}
           preset={t.preset ?? ''}
           onFullscreen={t.peerId ? () => enterFullscreen(t) : undefined}
           onMinimize={t.peerId ? () => minimizeTile(t) : undefined}
+          onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
         />
       {/each}
       {#each offers as o (o.key)}

@@ -7,23 +7,15 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import {
-    normalizeSignalingUrl,
-    resetAppToFirstRun,
-    resolveScreenQuality,
-    screenPresets,
-    settings,
-    type QualityPreset,
-    type Settings
-  } from '../core/settings';
+  import { normalizeSignalingUrl, resetAppToFirstRun, settings, type Settings } from '../core/settings';
   import { playSound } from '../core/sounds';
-  import { capturing, devices, local, localStats, meter, monitor } from '../core/state';
+  import { capturing, devices, local, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
   import AvatarPicker from './AvatarPicker.svelte';
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
 
-  type Tab = 'profile' | 'audio' | 'keys' | 'stream' | 'look' | 'net';
+  type Tab = 'profile' | 'audio' | 'keys' | 'look' | 'net';
 
   let { onclose, ondebugfirstrun }: { onclose: () => void; ondebugfirstrun?: () => void } =
     $props();
@@ -32,7 +24,6 @@
     { id: 'profile', label: 'Профиль' },
     { id: 'audio', label: 'Звук' },
     { id: 'keys', label: 'Клавиши' },
-    { id: 'stream', label: 'Трансляция' },
     { id: 'look', label: 'Оформление' },
     { id: 'net', label: 'Сеть' }
   ];
@@ -44,8 +35,6 @@
   let keysCapturing = $state(false);
   // Two-step confirmation for the destructive settings reset (debug box).
   let confirmReset = $state(false);
-
-  const quality = $derived(resolveScreenQuality($settings));
 
   const FOCUSABLE =
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -95,18 +84,6 @@
     if (e.key === 'Escape' && !keysCapturing) onclose();
   }
 
-  function setPreset(preset: QualityPreset) {
-    if (preset === 'custom') {
-      void updateSettings({
-        screenPreset: 'custom',
-        screenHeight: quality.height,
-        screenFps: quality.fps,
-        screenBitrate: Math.round(quality.bitrate / 1000)
-      });
-    } else {
-      void updateSettings({ screenPreset: preset });
-    }
-  }
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -321,71 +298,6 @@
         </div>
       {:else if tab === 'keys'}
         <HotkeySettings oncapturingchange={(c) => (keysCapturing = c)} />
-      {:else if tab === 'stream'}
-        <label>
-          <span class="dim">Качество трансляции экрана</span>
-          <select class="input" value={$settings.screenPreset} onchange={(e) => setPreset(e.currentTarget.value as QualityPreset)}>
-            {#each Object.entries(screenPresets) as [id, p] (id)}
-              <option value={id}>{p.label} — {p.height}p, {p.fps} к/с, {p.bitrate / 1000} Мбит/с</option>
-            {/each}
-            <option value="custom">Свои настройки</option>
-          </select>
-        </label>
-
-        {#if $settings.screenPreset === 'custom'}
-          <label>
-            <span class="dim">Разрешение</span>
-            <select class="input" value={$settings.screenHeight} onchange={(e) => updateSettings({ screenHeight: Number(e.currentTarget.value) })}>
-              <option value={360}>360p</option>
-              <option value={480}>480p</option>
-              <option value={720}>720p</option>
-              <option value={1080}>1080p</option>
-              <option value={1440}>1440p</option>
-              <option value={0}>Как на экране</option>
-            </select>
-          </label>
-          <label>
-            <span class="dim">Частота кадров</span>
-            <select class="input" value={$settings.screenFps} onchange={(e) => updateSettings({ screenFps: Number(e.currentTarget.value) })}>
-              <option value={5}>5 к/с</option>
-              <option value={15}>15 к/с</option>
-              <option value={30}>30 к/с</option>
-              <option value={60}>60 к/с</option>
-            </select>
-          </label>
-          <label>
-            <span class="dim">Битрейт: {($settings.screenBitrate / 1000).toFixed(1)} Мбит/с</span>
-            <input
-              type="range"
-              min="500"
-              max="20000"
-              step="500"
-              value={$settings.screenBitrate}
-              oninput={(e) => updateSettings({ screenBitrate: Number(e.currentTarget.value) })}
-            />
-          </label>
-        {/if}
-
-        <label>
-          <span class="dim">Приоритет</span>
-          <select class="input" value={$settings.screenHint} onchange={(e) => updateSettings({ screenHint: e.currentTarget.value as Settings['screenHint'] })}>
-            <option value="motion">Плавность (игры, видео)</option>
-            <option value="detail">Чёткость (текст, код)</option>
-          </select>
-        </label>
-
-        <label class="check">
-          <input type="checkbox" checked={$settings.screenAudio} onchange={(e) => updateSettings({ screenAudio: e.currentTarget.checked })} />
-          Системный звук в трансляции экрана
-        </label>
-        <div class="dim small-text">
-          Если источник или система не дают звук, трансляция начнётся без него (с уведомлением). Отключение во время трансляции сразу убирает звук у зрителей.
-        </div>
-
-        <div class="dim small-text">
-          Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с на зрителя. Изменения применяются сразу, в том числе во время трансляции.
-          {#if $localStats.adaptLevel > 0}При плохой сети включена адаптация (уровень {$localStats.adaptLevel}): битрейт и разрешение снижены автоматически.{/if}
-        </div>
       {:else if tab === 'net'}
         <div class="dim small-text">
           TURN-релей нужен для подключений вне локальной сети, где прямой путь

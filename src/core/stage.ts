@@ -1,4 +1,4 @@
-import { watch, watchCam } from './controller';
+import { toggleCamera, toggleScreen, watch, watchCam } from './controller';
 import { adaptScreenQuality, resolveScreenQuality, settings } from './settings';
 import { local, localStats, peers, peerStats, session } from './state';
 import { writable } from './store';
@@ -316,14 +316,22 @@ export function stopWatchingTile(tile: StageTile): void {
   unsubscribeTile(tile);
 }
 
-/** Exit the stage entirely: stop watching every remote screen/camera.
- * Own camera/screen is unaffected (that is us broadcasting, not viewing),
- * so with own media on the stage stays open showing our own preview. */
+/** Stop watching every remote screen/camera. */
 export function stopWatchingAll(): void {
   for (const p of Object.values(peers.get())) {
     if (p.watching) watch(p.id, false);
     if (p.camWatching) watchCam(p.id, false);
   }
+}
+
+/** The stage exit button: leave completely — stop watching everything
+ * remote AND end our own broadcast (screen share and camera), so the
+ * stage closes instead of staying open on our own preview. */
+export function exitStage(): void {
+  stopWatchingAll();
+  const loc = local.get();
+  if (loc.screen) void toggleScreen();
+  if (loc.cam) void toggleCamera();
 }
 
 /** Minimize = collapse to a card + unsubscribe (remote tiles). This saves
@@ -373,19 +381,31 @@ export interface StageLayout {
 /** Header height of a free window in px; aspect math counts on it. */
 export const WINDOW_HEADER_H = 34;
 
-const LAYOUT_KEY = 'lanvoice.stageLayout.v1';
+// v2 changes the default mode from grid to free. Existing v1 layouts are
+// migrated once (window rectangles kept, a saved 'grid' becomes 'free');
+// from then on the user's explicit choice — including grid — persists in v2.
+const LAYOUT_KEY = 'lanvoice.stageLayout.v2';
+const LEGACY_LAYOUT_KEY = 'lanvoice.stageLayout.v1';
 
 const clamp01 = (v: number, fallback: number): number =>
   Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
 
 function loadLayout(): StageLayout {
-  const empty: StageLayout = { mode: 'grid', windows: {}, snap: true, focusKey: null };
+  const empty: StageLayout = { mode: 'free', windows: {}, snap: true, focusKey: null };
   try {
-    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as Record<string, unknown>;
+    const currentRaw = localStorage.getItem(LAYOUT_KEY);
+    const legacy = currentRaw === null;
+    const raw = JSON.parse(
+      (currentRaw ?? localStorage.getItem(LEGACY_LAYOUT_KEY) ?? '{}') as string
+    ) as Record<string, unknown>;
     const mode =
-      raw.mode === 'free' || raw.mode === 'focus' || raw.mode === 'grid'
-        ? (raw.mode as StageMode)
-        : 'grid';
+      legacy
+        ? raw.mode === 'focus' || raw.mode === 'free'
+          ? (raw.mode as StageMode)
+          : 'free'
+        : raw.mode === 'free' || raw.mode === 'focus' || raw.mode === 'grid'
+          ? (raw.mode as StageMode)
+          : 'free';
     const windows: Record<string, WindowLayout> = {};
     const rawWindows = (raw.windows ?? {}) as Record<string, Record<string, unknown>>;
     if (rawWindows && typeof rawWindows === 'object') {
@@ -501,8 +521,59 @@ function overlaps(a: PxRect, b: PxRect, margin = 8): boolean {
 const clampPx = (v: number, min: number, max: number): number =>
   Math.min(Math.max(v, min), Math.max(min, max));
 
-/** First free spot (scanning rows/columns) for a new window of this kind,
- * else a cascade offset from the top-left corner. */
+function intersectionArea(a: PxRect, b: PxRect): number {
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return w * h;
+}
+
+/** Candidate top-left positions snug against existing windows' edges (and
+ * the canvas corners), in reading order. Edge-derived candidates find
+ * pockets that a coarse placement grid aligned to the new window's size
+ * would miss between arbitrarily dragged windows. */
+function candidatePositions(
+  wPx: number,
+  hPx: number,
+  occupied: PxRect[],
+  stageW: number,
+  stageH: number
+): PxRect[] {
+  const maxX = Math.max(8, stageW - wPx - 8);
+  const maxY = Math.max(8, stageH - hPx - 8);
+  const xs = new Set<number>([8, maxX]);
+  const ys = new Set<number>([8, maxY]);
+  for (const o of occupied) {
+    xs.add(Math.round(o.x + o.w + 8));
+    xs.add(Math.round(o.x - wPx - 8));
+    ys.add(Math.round(o.y + o.h + 8));
+    ys.add(Math.round(o.y - hPx - 8));
+  }
+  const xList = [...xs].filter((x) => x >= 8 && x <= maxX).sort((a, b) => a - b);
+  const yList = [...ys].filter((y) => y >= 8 && y <= maxY).sort((a, b) => a - b);
+  const out: PxRect[] = [];
+  for (const y of yList) {
+    for (const x of xList) out.push({ x, y, w: wPx, h: hPx });
+  }
+  return out;
+}
+
+function findFreeSpot(
+  wPx: number,
+  hPx: number,
+  occupied: PxRect[],
+  stageW: number,
+  stageH: number
+): PxRect | null {
+  for (const rect of candidatePositions(wPx, hPx, occupied, stageW, stageH)) {
+    if (!occupied.some((o) => overlaps(rect, o))) return rect;
+  }
+  return null;
+}
+
+/** Placement for a new window: first free spot at the preferred size
+ * (shrinking progressively to fit a pocket instead of covering a window),
+ * else the spot with the least overlap — so a new stream never lands
+ * hidden behind an existing tile when any free space exists. */
 function pickPlacement(
   kind: StreamKind,
   occupied: PxRect[],
@@ -519,22 +590,39 @@ function pickPlacement(
     hPx = Math.max(110, stageH - 16);
     wPx = Math.min(wPx, Math.max(120, ((hPx - WINDOW_HEADER_H) * 16) / 9));
   }
-  const cols = Math.max(1, Math.floor(stageW / (wPx + 12)));
-  const rows = Math.max(1, Math.floor(stageH / (hPx + 12)));
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const rect: PxRect = { x: 8 + col * (wPx + 12), y: 8 + row * (hPx + 12), w: wPx, h: hPx };
-      if (rect.x + rect.w > stageW - 4 || rect.y + rect.h > stageH - 4) continue;
-      if (!occupied.some((o) => overlaps(rect, o))) return rect;
+  wPx = Math.min(wPx, Math.max(80, stageW - 16));
+
+  for (const scale of [1, 0.85, 0.7, 0.55, 0.4]) {
+    const w = wPx * scale;
+    const h = (w * 9) / 16 + WINDOW_HEADER_H;
+    if (w < 160 || h < 100) continue;
+    const spot = findFreeSpot(w, h, occupied, stageW, stageH);
+    if (spot) return spot;
+  }
+
+  // Canvas is genuinely full at every reasonable size: take the position
+  // with the smallest total overlap (new windows also get top z, so they
+  // stay visible), preferring the classic cascade offsets on ties.
+  const candidates = candidatePositions(wPx, hPx, occupied, stageW, stageH);
+  for (let k = 0; k < 6; k++) {
+    const off = 16 + k * 24;
+    candidates.push({
+      x: Math.min(off, Math.max(8, stageW - wPx - 8)),
+      y: Math.min(off, Math.max(8, stageH - hPx - 8)),
+      w: wPx,
+      h: hPx
+    });
+  }
+  let best = candidates[0] ?? { x: 8, y: 8, w: wPx, h: hPx };
+  let bestArea = Infinity;
+  for (const rect of candidates) {
+    const area = occupied.reduce((sum, o) => sum + intersectionArea(rect, o), 0);
+    if (area < bestArea) {
+      bestArea = area;
+      best = rect;
     }
   }
-  const off = 16 + (occupied.length % 6) * 24;
-  return {
-    x: Math.min(off, Math.max(8, stageW - wPx - 8)),
-    y: Math.min(off, Math.max(8, stageH - hPx - 8)),
-    w: wPx,
-    h: hPx
-  };
+  return best;
 }
 
 /** Give every visible stable key (tile or offer) a window rectangle if it
@@ -553,7 +641,13 @@ export function ensureWindowPlacements(
     const visibleKeys = new Set(inputs.map((i) => i.stableKey));
     const occupied: PxRect[] = Object.entries(windows)
       .filter(([k]) => visibleKeys.has(k))
-      .map(([, w]) => ({ x: w.x * stageW, y: w.y * stageH, w: w.w * stageW, h: w.h * stageH }));
+      .map(([, w]) => ({
+        x: w.x * stageW,
+        y: w.y * stageH,
+        w: w.w * stageW,
+        // A minimized window only occupies its header strip.
+        h: w.minimized ? WINDOW_HEADER_H : w.h * stageH
+      }));
     let maxZ = Math.max(0, ...Object.values(windows).map((w) => w.z));
     for (const input of missing) {
       if (windows[input.stableKey]) continue;

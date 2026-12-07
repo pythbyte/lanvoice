@@ -228,6 +228,16 @@ pub enum Message {
         to: String,
         from: String,
     },
+    /// Ephemeral "is typing" notice for the chat composer. `to` is the
+    /// DM counterpart's peer id, or empty for channel typing; the server
+    /// rewrites `from` and forwards to the channel (or that peer). Never
+    /// persisted; clients expire it after a few seconds.
+    Typing {
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        from: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]

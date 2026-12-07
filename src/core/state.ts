@@ -195,6 +195,10 @@ export const capturing = writable<boolean>(false);
  * title prefix and the tray tooltip; cleared when the window regains focus. */
 export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
+/** Ephemeral typing indicators: key (`peerId` for channel, `dm:peerId`
+ * for direct messages) -> expiry timestamp (ms). Entries are removed by
+ * timer in the controller; the chat renders whoever is still unexpired. */
+export const typingPeers = writable<Record<string, number>>({});
 /** One-shot request from a user click (channel tree / chat author) to
  * insert an @mention into the composer; nonce makes repeats fire. */
 export const mentionInsert = writable<{ name: string; nonce: number } | null>(null);

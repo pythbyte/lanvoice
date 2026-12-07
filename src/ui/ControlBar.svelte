@@ -1,8 +1,21 @@
 <script lang="ts">
-  import { leave, toggleCamera, toggleDeafen, toggleMute, toggleScreen } from '../core/controller';
-  import { settings } from '../core/settings';
-  import { local, session } from '../core/state';
+  import {
+    leave,
+    toggleCamera,
+    toggleDeafen,
+    toggleMute,
+    toggleScreen,
+    updateSettings
+  } from '../core/controller';
   import { formatCombo } from '../core/hotkeys';
+  import {
+    resolveScreenQuality,
+    screenPresets,
+    settings,
+    type QualityPreset,
+    type Settings
+  } from '../core/settings';
+  import { local, localStats, session } from '../core/state';
   import Icon from './Icon.svelte';
 
   let { onsettings }: { onsettings: () => void } = $props();
@@ -10,7 +23,54 @@
   const micOff = $derived(
     $local.muted || $local.deafened || $session.serverMuted || !$local.micAvailable
   );
+
+  // Screen-share settings live here now, in a small popover above the
+  // broadcast button: pressing the button confirms quality/system-audio
+  // first and only then starts the capture. While already broadcasting,
+  // the same button stops immediately.
+  let showStreamMenu = $state(false);
+
+  const quality = $derived(resolveScreenQuality($settings));
+
+  function setPreset(preset: QualityPreset) {
+    if (preset === 'custom') {
+      void updateSettings({
+        screenPreset: 'custom',
+        screenHeight: quality.height,
+        screenFps: quality.fps,
+        screenBitrate: Math.round(quality.bitrate / 1000)
+      });
+    } else {
+      void updateSettings({ screenPreset: preset });
+    }
+  }
+
+  function onScreenButton(): void {
+    if ($local.screen) {
+      showStreamMenu = false;
+      void toggleScreen();
+    } else {
+      showStreamMenu = !showStreamMenu;
+    }
+  }
+
+  function startStream(): void {
+    showStreamMenu = false;
+    void toggleScreen();
+  }
+
+  function onWindowPointerDown(e: PointerEvent): void {
+    if (showStreamMenu && !(e.target as Element).closest?.('.screen-wrap')) {
+      showStreamMenu = false;
+    }
+  }
+
+  function onWindowKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') showStreamMenu = false;
+  }
 </script>
+
+<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} />
 
 <div class="bar">
   <div class="group">
@@ -29,9 +89,102 @@
     <button class="icon-btn" class:active={$local.cam !== null} aria-pressed={$local.cam !== null} title="Камера" onclick={toggleCamera}>
       <Icon name={$local.cam ? 'camera' : 'camera-off'} size={20} />
     </button>
-    <button class="icon-btn" class:active={$local.screen !== null} aria-pressed={$local.screen !== null} title="Демонстрация экрана" onclick={toggleScreen}>
-      <Icon name={$local.screen ? 'monitor' : 'monitor-off'} size={20} />
-    </button>
+
+    <div class="screen-wrap">
+      <button
+        class="icon-btn"
+        class:active={$local.screen !== null}
+        class:armed={showStreamMenu}
+        aria-pressed={$local.screen !== null}
+        title="Демонстрация экрана"
+        onclick={onScreenButton}
+      >
+        <Icon name={$local.screen ? 'monitor' : 'monitor-off'} size={20} />
+      </button>
+
+      {#if showStreamMenu}
+        <div
+          class="stream-popover panel"
+          role="dialog"
+          aria-label="Настройки трансляции экрана"
+          tabindex="-1"
+          onpointerdown={(e) => e.stopPropagation()}
+          onclick={(e) => e.stopPropagation()}
+          onkeydown={(e) => {
+            if (e.key !== 'Escape') e.stopPropagation();
+          }}
+        >
+          <div class="pop-title">Трансляция экрана</div>
+
+          <label>
+            <span class="dim">Качество трансляции экрана</span>
+            <select class="input" value={$settings.screenPreset} onchange={(e) => setPreset(e.currentTarget.value as QualityPreset)}>
+              {#each Object.entries(screenPresets) as [id, p] (id)}
+                <option value={id}>{p.label} — {p.height}p, {p.fps} к/с, {p.bitrate / 1000} Мбит/с</option>
+              {/each}
+              <option value="custom">Свои настройки</option>
+            </select>
+          </label>
+
+          {#if $settings.screenPreset === 'custom'}
+            <label>
+              <span class="dim">Разрешение</span>
+              <select class="input" value={$settings.screenHeight} onchange={(e) => updateSettings({ screenHeight: Number(e.currentTarget.value) })}>
+                <option value={360}>360p</option>
+                <option value={480}>480p</option>
+                <option value={720}>720p</option>
+                <option value={1080}>1080p</option>
+                <option value={1440}>1440p</option>
+                <option value={0}>Как на экране</option>
+              </select>
+            </label>
+            <label>
+              <span class="dim">Частота кадров</span>
+              <select class="input" value={$settings.screenFps} onchange={(e) => updateSettings({ screenFps: Number(e.currentTarget.value) })}>
+                <option value={5}>5 к/с</option>
+                <option value={15}>15 к/с</option>
+                <option value={30}>30 к/с</option>
+                <option value={60}>60 к/с</option>
+              </select>
+            </label>
+            <label>
+              <span class="dim">Битрейт: {($settings.screenBitrate / 1000).toFixed(1)} Мбит/с</span>
+              <input
+                type="range"
+                min="500"
+                max="20000"
+                step="500"
+                value={$settings.screenBitrate}
+                oninput={(e) => updateSettings({ screenBitrate: Number(e.currentTarget.value) })}
+              />
+            </label>
+          {/if}
+
+          <label>
+            <span class="dim">Приоритет</span>
+            <select class="input" value={$settings.screenHint} onchange={(e) => updateSettings({ screenHint: e.currentTarget.value as Settings['screenHint'] })}>
+              <option value="motion">Плавность (игры, видео)</option>
+              <option value="detail">Чёткость (текст, код)</option>
+            </select>
+          </label>
+
+          <label class="check">
+            <input type="checkbox" checked={$settings.screenAudio} onchange={(e) => updateSettings({ screenAudio: e.currentTarget.checked })} />
+            Системный звук в трансляции экрана
+          </label>
+
+          <div class="dim small-text">
+            Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с на зрителя.
+            {#if $localStats.adaptLevel > 0}При плохой сети включена адаптация (уровень {$localStats.adaptLevel}): битрейт и разрешение снижены автоматически.{/if}
+          </div>
+
+          <div class="pop-actions">
+            <button class="btn small" onclick={() => (showStreamMenu = false)}>Отмена</button>
+            <button class="btn small primary" onclick={startStream}>Начать трансляцию</button>
+          </div>
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="status dim">
@@ -69,12 +222,55 @@
     border-radius: 999px;
     border: 1px solid var(--border);
   }
-  .forced {
-    color: var(--danger);
-  }
   .ptt.on {
     background: var(--ok);
     border-color: var(--ok);
     color: #fff;
+  }
+  .screen-wrap {
+    position: relative;
+    display: flex;
+  }
+  .icon-btn.armed {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .stream-popover {
+    position: absolute;
+    left: -8px;
+    bottom: calc(100% + 10px);
+    z-index: 50;
+    width: 300px;
+    max-width: calc(100vw - 24px);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .pop-title {
+    font-weight: 600;
+  }
+  .pop-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .stream-popover label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .stream-popover label.check {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  .stream-popover input[type='range'] {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+  .small-text {
+    font-size: 12px;
   }
 </style>

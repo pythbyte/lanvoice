@@ -68,6 +68,7 @@ import {
   peers,
   session,
   transfers,
+  typingPeers,
   unread,
   type ChatItem,
   type PeerView,
@@ -273,6 +274,40 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
 
 function patchPeer(id: string, patch: Partial<PeerView>): void {
   peers.update((all) => (all[id] ? { ...all, [id]: { ...all[id], ...patch } } : all));
+}
+
+// --- Typing indicators (ephemeral; see the Typing protocol message) ---
+
+const TYPING_TTL_MS = 4000;
+const typingTimers = new Map<string, number>();
+
+function clearTyping(key: string): void {
+  const timer = typingTimers.get(key);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    typingTimers.delete(key);
+  }
+  typingPeers.update((all) => {
+    if (!(key in all)) return all;
+    const next = { ...all };
+    delete next[key];
+    return next;
+  });
+}
+
+function markTyping(key: string): void {
+  typingPeers.update((all) => ({ ...all, [key]: Date.now() + TYPING_TTL_MS }));
+  const prev = typingTimers.get(key);
+  if (prev !== undefined) window.clearTimeout(prev);
+  typingTimers.set(
+    key,
+    window.setTimeout(() => clearTyping(key), TYPING_TTL_MS + 100)
+  );
+}
+
+function onTyping(p: Payload<'typing'>): void {
+  if (!p.from || p.from === session.get().meId) return;
+  markTyping(p.to ? `dm:${p.from}` : p.from);
 }
 
 /** The screen quality actually in effect: user preset stepped down by
@@ -755,6 +790,8 @@ function onPeerUpdated(info: PeerInfo): void {
 
 function onPeerLeft(id: string): void {
   const prev = peers.get()[id];
+  clearTyping(id);
+  clearTyping(`dm:${id}`);
   dropLink(id);
   engine?.setForcedMuted(id, false);
   engine?.setLocalMuted(id, false);
@@ -873,6 +910,7 @@ function queueHistorySave(): void {
 }
 
 function onChat(p: Payload<'chat'>): void {
+  clearTyping(p.from);
   if (p.from !== session.get().meId) {
     playSound('message');
     activityAlert(p.name || 'Сообщение', p.text);
@@ -896,6 +934,7 @@ function onChat(p: Payload<'chat'>): void {
 }
 
 function onDirect(p: Payload<'direct'>): void {
+  clearTyping(`dm:${p.from}`);
   const ses = session.get();
   const mine = p.from === ses.meId;
   if (!mine) {
@@ -1060,6 +1099,8 @@ async function handle(env: Envelope): Promise<void> {
       return onChat(env.payload);
     case 'direct':
       return onDirect(env.payload);
+    case 'typing':
+      return onTyping(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1709,6 +1750,20 @@ export function setLocalMute(id: string, on: boolean): void {
 
 export function serverMute(id: string, muted: boolean): void {
   void post({ type: 'server_mute', payload: { target: id, muted } });
+}
+
+const typingSentAt = new Map<string, number>();
+
+/** Notify the channel (to = null) or one peer (DM) that we are typing.
+ * Throttled to one notice per target per 2 s; receivers expire the
+ * indicator after TYPING_TTL_MS, so steady typing keeps it alive. */
+export function sendTyping(to: string | null): void {
+  if (session.get().status !== 'online') return;
+  const key = to ?? '';
+  const now = Date.now();
+  if (now - (typingSentAt.get(key) ?? 0) < 2000) return;
+  typingSentAt.set(key, now);
+  void post({ type: 'typing', payload: { to: key, from: '' } });
 }
 
 export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<boolean> {

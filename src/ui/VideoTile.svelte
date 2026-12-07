@@ -1,8 +1,9 @@
 <script lang="ts">
   import { setScreenVolume, setVolume } from '../core/controller';
-  import type { TileStats } from '../core/stage';
+  import type { StreamKind, TileStats } from '../core/stage';
   import { peers } from '../core/state';
   import Icon from './Icon.svelte';
+  import TileContextMenu from './TileContextMenu.svelte';
 
   // Fullscreen itself is managed by Stage (one fullscreen container with a
   // main window and a strip). This component only reports intent:
@@ -27,8 +28,10 @@
     hideMeta = false,
     stats = null,
     preset = '',
+    streamKind,
     onFullscreen,
-    onMinimize
+    onMinimize,
+    onStopWatching
   }: {
     stream: MediaStream;
     label: string;
@@ -45,9 +48,13 @@
     hideMeta?: boolean;
     stats?: TileStats | null;
     preset?: string;
+    streamKind?: StreamKind;
     onFullscreen?: () => void;
     /** Remote tiles in grid/focus: minimize = unsubscribe (see core/stage). */
     onMinimize?: () => void;
+    /** Enables the right-click menu (stop watching). Not passed in free
+     * mode, where StageWindow owns the menu for the whole window. */
+    onStopWatching?: () => void;
   } = $props();
 
   let el = $state<HTMLVideoElement>();
@@ -67,6 +74,21 @@
   function onPip(): void {
     const v = el as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }) | undefined;
     void v?.requestPictureInPicture?.().catch(() => undefined);
+  }
+
+  // Right-click menu (grid/focus modes; free mode is handled by StageWindow).
+  let menuPos = $state<{ x: number; y: number } | null>(null);
+
+  function onContextMenu(e: MouseEvent): void {
+    if (!peerId || !onStopWatching) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 224;
+    const menuH = streamKind === 'cam' ? 52 : 116;
+    menuPos = {
+      x: Math.min(Math.max(8, e.clientX), Math.max(8, window.innerWidth - menuW - 8)),
+      y: Math.min(Math.max(8, e.clientY), Math.max(8, window.innerHeight - menuH - 8))
+    };
   }
 
   // Compact one-line summary: active screen preset (when known) plus the
@@ -107,6 +129,7 @@
   class:idle={bar && idle}
   role="presentation"
   ondblclick={onDblClick}
+  oncontextmenu={onContextMenu}
 >
   <video bind:this={el} autoplay playsinline muted class:mirror></video>
   {#if !hideLabel}
@@ -119,7 +142,7 @@
   {#if bar}
     <div class="fsbar" role="presentation" ondblclick={(e) => e.stopPropagation()}>
       <span class="fs-label">{label}{meta ? ` · ${meta}` : ''}</span>
-      {#if peerId}
+      {#if peerId && streamKind !== 'cam'}
         <label class="vol">
           <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={16} />
           <input
@@ -179,6 +202,19 @@
     </button>
   {/if}
 </div>
+
+{#if menuPos && peerId && onStopWatching}
+  <TileContextMenu
+    x={menuPos.x}
+    y={menuPos.y}
+    kind={streamKind}
+    {volume}
+    showVolume={streamKind !== 'cam'}
+    {onVolumeInput}
+    {onStopWatching}
+    onClose={() => (menuPos = null)}
+  />
+{/if}
 
 <style>
   .tile {
