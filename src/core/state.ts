@@ -39,6 +39,9 @@ export interface PeerView {
   localMuted: boolean;
   speaking: boolean;
   volume: number;
+  /** Separate gain for this peer's screen-share audio (engine key
+   * `${id}:screen`), independent of their microphone volume above. */
+  screenVolume: number;
   watching: boolean;
   camWatching: boolean;
   cam: MediaStream | null;

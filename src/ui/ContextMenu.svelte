@@ -1,13 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import {
-    pickFilesFor,
-    serverMute,
-    setLocalMute,
-    setVolume,
-    watch,
-    watchCam
-  } from '../core/controller';
+  import { pickFilesFor, serverMute, setLocalMute, setVolume } from '../core/controller';
+  import { watchPeerStream } from '../core/stage';
   import { dmTarget, menu, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
@@ -56,12 +50,12 @@
   }
 
   function toggleWatch() {
-    if (peer) watch(peer.id, !peer.watching);
+    if (peer) watchPeerStream(peer, 'screen', !peer.watching);
     close();
   }
 
   function toggleCamWatch() {
-    if (peer) watchCam(peer.id, !peer.camWatching);
+    if (peer) watchPeerStream(peer, 'cam', !peer.camWatching);
     close();
   }
 

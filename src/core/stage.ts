@@ -1,0 +1,545 @@
+import { watch, watchCam } from './controller';
+import { adaptScreenQuality, resolveScreenQuality, settings } from './settings';
+import { local, localStats, peers, peerStats, session } from './state';
+import { writable } from './store';
+
+/**
+ * Single source of truth for everything the stage renders: live tiles and
+ * not-yet-watched stream offers, plus the persisted free-window layout.
+ *
+ * The sender only streams to viewers who pressed "watch", so an offer can
+ * never show a live preview — it is a card until the user subscribes, at
+ * which point the tile takes the card's exact place (same stable key).
+ *
+ * Persistence scope (decided): the layout is GLOBAL (one localStorage entry,
+ * not per room/server/channel — a "room" has no stable identity here), while
+ * individual windows are keyed by the owner's stable clientId
+ * (`clientId:screen` / `clientId:cam`), so a person's window returns to its
+ * place across reconnects and rooms. Peers without a clientId (older
+ * builds) fall back to their session peerId, which rotates per session.
+ */
+
+// ---------------------------------------------------------------------------
+// Tiles & offers (derived from peers/local/stats/settings)
+// ---------------------------------------------------------------------------
+
+export interface TileStats {
+  rttMs: number | null;
+  lossPct: number | null;
+  fps: number | null;
+  width: number | null;
+  height: number | null;
+  bitrateKbps: number | null;
+}
+
+export type StreamKind = 'screen' | 'cam';
+
+export interface StageTile {
+  /** Runtime key (`peerId:screen`, `local-screen`). Changes every session. */
+  key: string;
+  /** Stable key for layout persistence (`clientId:screen`, `local:screen`). */
+  stableKey: string;
+  stream: MediaStream;
+  label: string;
+  kind: StreamKind;
+  isLocal: boolean;
+  mirror?: boolean;
+  wide?: boolean;
+  /** Runtime session id of the owner; '' for own tiles. */
+  peerId: string;
+  /** Stable client identity of the owner ('' when the peer sends none). */
+  clientId: string;
+  stats?: TileStats | null;
+  preset?: string;
+}
+
+export interface StreamOffer {
+  /** Runtime key, same shape as the tile key it will become. */
+  key: string;
+  stableKey: string;
+  peerId: string;
+  clientId: string;
+  name: string;
+  avatar: string | null;
+  kind: StreamKind;
+  /** Short stage label, e.g. "Anna — экран". */
+  label: string;
+  /** The exact line the chat strip shows, e.g. "Anna показывает экран · 1080p — смотреть". */
+  chatLabel: string;
+  preset?: string;
+}
+
+export const stageTiles = writable<StageTile[]>([]);
+export const streamOffers = writable<StreamOffer[]>([]);
+/** The stage occupies space when there is anything live OR anything offered. */
+export const stageVisible = writable<boolean>(false);
+
+function stableKey(clientId: string, peerId: string, kind: StreamKind): string {
+  return `${clientId || `peer-${peerId}`}:${kind}`;
+}
+
+function recomputeStage(): void {
+  const ses = session.get();
+  const set = settings.get();
+  const loc = local.get();
+  const ls = localStats.get();
+  const psAll = peerStats.get();
+  const here = Object.values(peers.get()).filter((p) => p.channel === ses.channel);
+
+  const localPreset = (() => {
+    const q = adaptScreenQuality(resolveScreenQuality(set), ls.adaptLevel);
+    return q.height > 0 ? `${q.height}p` : '';
+  })();
+
+  const tiles: StageTile[] = [];
+  if (loc.screen) {
+    const s = ls.screen;
+    tiles.push({
+      key: 'local-screen',
+      stableKey: 'local:screen',
+      stream: loc.screen,
+      label: `${ses.meName} — экран`,
+      kind: 'screen',
+      isLocal: true,
+      wide: true,
+      peerId: '',
+      clientId: set.clientId,
+      preset: localPreset,
+      stats: {
+        rttMs: ls.rttMs,
+        lossPct: ls.lossPct,
+        fps: s.sentFps ?? s.fps,
+        width: s.width,
+        height: s.height,
+        bitrateKbps: s.sentBitrateKbps
+      }
+    });
+  }
+  if (loc.cam) {
+    const s = ls.cam;
+    tiles.push({
+      key: 'local-cam',
+      stableKey: 'local:cam',
+      stream: loc.cam,
+      label: ses.meName,
+      kind: 'cam',
+      isLocal: true,
+      mirror: true,
+      peerId: '',
+      clientId: set.clientId,
+      stats: {
+        rttMs: ls.rttMs,
+        lossPct: ls.lossPct,
+        fps: s.sentFps ?? s.fps,
+        width: s.width,
+        height: s.height,
+        bitrateKbps: s.sentBitrateKbps
+      }
+    });
+  }
+
+  const offers: StreamOffer[] = [];
+  for (const p of here) {
+    const ps = psAll[p.id];
+    if (p.state.screen && p.watching && p.screen) {
+      const s = ps?.screen;
+      tiles.push({
+        key: `${p.id}:screen`,
+        stableKey: stableKey(p.clientId, p.id, 'screen'),
+        stream: p.screen,
+        label: `${p.name} — экран`,
+        kind: 'screen',
+        isLocal: false,
+        wide: true,
+        peerId: p.id,
+        clientId: p.clientId,
+        preset:
+          p.state.screen_height > 0
+            ? `${p.state.screen_height}p`
+            : s?.height
+              ? `${s.height}p`
+              : '',
+        stats: s
+          ? {
+              rttMs: ps?.rttMs ?? null,
+              lossPct: s.lossPct,
+              fps: s.fps,
+              width: s.width,
+              height: s.height,
+              bitrateKbps: s.bitrateKbps
+            }
+          : null
+      });
+    }
+    if (p.state.camera && p.camWatching && p.cam) {
+      const s = ps?.cam;
+      tiles.push({
+        key: `${p.id}:cam`,
+        stableKey: stableKey(p.clientId, p.id, 'cam'),
+        stream: p.cam,
+        label: p.name,
+        kind: 'cam',
+        isLocal: false,
+        mirror: true,
+        peerId: p.id,
+        clientId: p.clientId,
+        stats: s
+          ? {
+              rttMs: ps?.rttMs ?? null,
+              lossPct: s.lossPct,
+              fps: s.fps,
+              width: s.width,
+              height: s.height,
+              bitrateKbps: s.bitrateKbps
+            }
+          : null
+      });
+    }
+    if (p.state.screen && !p.watching) {
+      offers.push({
+        key: `${p.id}:screen`,
+        stableKey: stableKey(p.clientId, p.id, 'screen'),
+        peerId: p.id,
+        clientId: p.clientId,
+        name: p.name,
+        avatar: p.avatar,
+        kind: 'screen',
+        label: `${p.name} — экран`,
+        chatLabel: `${p.name} показывает экран${p.state.screen_height ? ` · ${p.state.screen_height}p` : ''} — смотреть`,
+        preset: p.state.screen_height > 0 ? `${p.state.screen_height}p` : ''
+      });
+    }
+    if (p.state.camera && !p.camWatching) {
+      offers.push({
+        key: `${p.id}:cam`,
+        stableKey: stableKey(p.clientId, p.id, 'cam'),
+        peerId: p.id,
+        clientId: p.clientId,
+        name: p.name,
+        avatar: p.avatar,
+        kind: 'cam',
+        label: p.name,
+        chatLabel: `${p.name} включил камеру — смотреть`
+      });
+    }
+  }
+
+  stageTiles.set(tiles);
+  streamOffers.set(offers);
+  stageVisible.set(tiles.length > 0 || offers.length > 0);
+}
+
+for (const store of [peers, session, local, localStats, peerStats, settings]) {
+  store.subscribe(recomputeStage);
+}
+
+/** Compact one-line summary for a tile header: preset + live numbers. */
+export function formatTileMeta(tile: Pick<StageTile, 'stats' | 'preset'>): string {
+  const stats = tile.stats;
+  const parts: string[] = [];
+  if (tile.preset) parts.push(tile.preset);
+  if (stats?.rttMs !== null && stats?.rttMs !== undefined) parts.push(`${Math.round(stats.rttMs)} мс`);
+  if (stats?.fps) parts.push(`${stats.fps} к/с`);
+  if (stats?.lossPct !== null && stats?.lossPct !== undefined && stats.lossPct >= 0.5) {
+    parts.push(`потери ${stats.lossPct.toFixed(stats.lossPct < 10 ? 1 : 0)}%`);
+  }
+  if (stats?.bitrateKbps) {
+    parts.push(
+      stats.bitrateKbps >= 1000
+        ? `${(stats.bitrateKbps / 1000).toFixed(1)} Мбит/с`
+        : `${stats.bitrateKbps} кбит/с`
+    );
+  }
+  return parts.join(' · ');
+}
+
+/** Engine volume key for a tile: screen shares have their own gain channel. */
+export function tileVolumeKey(tile: Pick<StageTile, 'peerId' | 'kind'>): string {
+  if (!tile.peerId) return '';
+  return tile.kind === 'screen' ? `${tile.peerId}:screen` : tile.peerId;
+}
+
+// ---------------------------------------------------------------------------
+// Watch / minimize / close actions (shared by chat strip, cards, windows)
+// ---------------------------------------------------------------------------
+
+/** Subscribe to an offered stream. Clears any minimized flag so the free
+ * window expands back into a live tile at the same place. */
+export function watchOffer(offer: StreamOffer): void {
+  setWindowMinimized(offer.stableKey, false);
+  if (offer.kind === 'cam') watchCam(offer.peerId, true);
+  else watch(offer.peerId, true);
+}
+
+/** Subscribe/unsubscribe by peer (context menu): subscribing also clears a
+ * persisted minimized flag so the free window opens expanded. */
+export function watchPeerStream(
+  peer: { id: string; clientId: string },
+  kind: StreamKind,
+  on: boolean
+): void {
+  if (on) setWindowMinimized(stableKey(peer.clientId, peer.id, kind), false);
+  if (kind === 'cam') watchCam(peer.id, on);
+  else watch(peer.id, on);
+}
+
+function unsubscribeTile(tile: StageTile): void {
+  if (!tile.peerId) return;
+  if (tile.kind === 'cam') watchCam(tile.peerId, false);
+  else watch(tile.peerId, false);
+}
+
+/** Minimize = collapse to a card + unsubscribe (remote tiles). This saves
+ * the sender a mesh stream per viewer. Own tiles only collapse locally. */
+export function minimizeTile(tile: StageTile): void {
+  setWindowMinimized(tile.stableKey, true);
+  unsubscribeTile(tile);
+}
+
+/** Close = unsubscribe AND forget the placement; the offer card that
+ * appears next gets a fresh spot instead of reopening collapsed. */
+export function closeTile(tile: StageTile): void {
+  removeWindow(tile.stableKey);
+  unsubscribeTile(tile);
+}
+
+// ---------------------------------------------------------------------------
+// Layout: mode + window rectangles (fractions of the stage canvas), persisted
+// ---------------------------------------------------------------------------
+
+export type StageMode = 'grid' | 'free' | 'focus';
+
+/** Window rectangle in fractions (0..1) of the stage canvas, so the layout
+ * survives window resizes and fullscreen switches. */
+export interface WindowLayout {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  z: number;
+  minimized: boolean;
+  /** Always on top of non-pinned windows. */
+  pinned: boolean;
+  /** Keep the 16:9 video aspect while resizing. */
+  aspectLocked: boolean;
+}
+
+export interface StageLayout {
+  mode: StageMode;
+  windows: Record<string, WindowLayout>;
+  /** Snap free windows to edges / a 16 px grid while dragging & resizing. */
+  snap: boolean;
+  /** Stable key of the tile promoted in focus mode / fullscreen. */
+  focusKey: string | null;
+}
+
+/** Header height of a free window in px; aspect math counts on it. */
+export const WINDOW_HEADER_H = 34;
+
+const LAYOUT_KEY = 'lanvoice.stageLayout.v1';
+
+const clamp01 = (v: number, fallback: number): number =>
+  Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
+
+function loadLayout(): StageLayout {
+  const empty: StageLayout = { mode: 'grid', windows: {}, snap: true, focusKey: null };
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as Record<string, unknown>;
+    const mode =
+      raw.mode === 'free' || raw.mode === 'focus' || raw.mode === 'grid'
+        ? (raw.mode as StageMode)
+        : 'grid';
+    const windows: Record<string, WindowLayout> = {};
+    const rawWindows = (raw.windows ?? {}) as Record<string, Record<string, unknown>>;
+    if (rawWindows && typeof rawWindows === 'object') {
+      for (const [key, w] of Object.entries(rawWindows)) {
+        if (!w || typeof w !== 'object') continue;
+        const num = (k: string, fb: number) => (typeof w[k] === 'number' ? (w[k] as number) : fb);
+        windows[key] = {
+          x: clamp01(num('x', 0.04), 0.04),
+          y: clamp01(num('y', 0.06), 0.06),
+          w: Math.min(1, Math.max(0.05, Number.isFinite(num('w', 0.4)) ? num('w', 0.4) : 0.4)),
+          h: Math.min(1, Math.max(0.05, Number.isFinite(num('h', 0.4)) ? num('h', 0.4) : 0.4)),
+          z: Math.round(num('z', 1)),
+          minimized: w.minimized === true,
+          pinned: w.pinned === true,
+          aspectLocked: w.aspectLocked !== false
+        };
+      }
+    }
+    return {
+      mode,
+      windows,
+      snap: raw.snap !== false,
+      focusKey: typeof raw.focusKey === 'string' ? raw.focusKey : null
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export const stageLayout = writable<StageLayout>(loadLayout());
+
+let layoutSaveTimer: number | undefined;
+stageLayout.subscribe((value) => {
+  if (layoutSaveTimer !== undefined) window.clearTimeout(layoutSaveTimer);
+  layoutSaveTimer = window.setTimeout(() => {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(value));
+    } catch {
+      // Storage unavailable: layout simply does not persist.
+    }
+  }, 150);
+});
+
+export function setStageMode(mode: StageMode): void {
+  stageLayout.update((l) => (l.mode === mode ? l : { ...l, mode }));
+}
+
+export function setStageSnap(snap: boolean): void {
+  stageLayout.update((l) => (l.snap === snap ? l : { ...l, snap }));
+}
+
+export function setFocusKey(stableKey: string | null): void {
+  stageLayout.update((l) => (l.focusKey === stableKey ? l : { ...l, focusKey: stableKey }));
+}
+
+export function updateWindow(stableKey: string, patch: Partial<WindowLayout>): void {
+  stageLayout.update((l) => {
+    const cur = l.windows[stableKey];
+    if (!cur) return l;
+    const next: WindowLayout = {
+      ...cur,
+      ...patch,
+      x: clamp01(patch.x ?? cur.x, cur.x),
+      y: clamp01(patch.y ?? cur.y, cur.y),
+      w: Math.min(1, Math.max(0.05, patch.w ?? cur.w)),
+      h: Math.min(1, Math.max(0.05, patch.h ?? cur.h))
+    };
+    return { ...l, windows: { ...l.windows, [stableKey]: next } };
+  });
+}
+
+export function setWindowMinimized(stableKey: string, minimized: boolean): void {
+  const cur = stageLayout.get().windows[stableKey];
+  if (!cur || cur.minimized === minimized) return;
+  updateWindow(stableKey, { minimized });
+}
+
+export function removeWindow(stableKey: string): void {
+  stageLayout.update((l) => {
+    if (!(stableKey in l.windows)) return l;
+    const windows = { ...l.windows };
+    delete windows[stableKey];
+    return { ...l, windows, focusKey: l.focusKey === stableKey ? null : l.focusKey };
+  });
+}
+
+/** Raise a window above all others (pinned windows render above anyway). */
+export function bringToFront(stableKey: string): void {
+  const windows = stageLayout.get().windows;
+  const cur = windows[stableKey];
+  if (!cur) return;
+  const maxZ = Math.max(0, ...Object.values(windows).map((w) => w.z));
+  if (cur.z >= maxZ) return;
+  updateWindow(stableKey, { z: maxZ + 1 });
+}
+
+interface PxRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function overlaps(a: PxRect, b: PxRect, margin = 8): boolean {
+  return (
+    a.x - margin < b.x + b.w &&
+    a.x + a.w + margin > b.x &&
+    a.y - margin < b.y + b.h &&
+    a.y + a.h + margin > b.y
+  );
+}
+
+const clampPx = (v: number, min: number, max: number): number =>
+  Math.min(Math.max(v, min), Math.max(min, max));
+
+/** First free spot (scanning rows/columns) for a new window of this kind,
+ * else a cascade offset from the top-left corner. */
+function pickPlacement(
+  kind: StreamKind,
+  occupied: PxRect[],
+  stageW: number,
+  stageH: number
+): PxRect {
+  const maxW = Math.max(120, stageW - 16);
+  let wPx =
+    kind === 'screen'
+      ? clampPx(stageW * 0.48, Math.min(260, maxW), Math.min(640, maxW))
+      : clampPx(stageW * 0.34, Math.min(220, maxW), Math.min(460, maxW));
+  let hPx = (wPx * 9) / 16 + WINDOW_HEADER_H;
+  if (hPx > stageH - 16) {
+    hPx = Math.max(110, stageH - 16);
+    wPx = Math.min(wPx, Math.max(120, ((hPx - WINDOW_HEADER_H) * 16) / 9));
+  }
+  const cols = Math.max(1, Math.floor(stageW / (wPx + 12)));
+  const rows = Math.max(1, Math.floor(stageH / (hPx + 12)));
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const rect: PxRect = { x: 8 + col * (wPx + 12), y: 8 + row * (hPx + 12), w: wPx, h: hPx };
+      if (rect.x + rect.w > stageW - 4 || rect.y + rect.h > stageH - 4) continue;
+      if (!occupied.some((o) => overlaps(rect, o))) return rect;
+    }
+  }
+  const off = 16 + (occupied.length % 6) * 24;
+  return {
+    x: Math.min(off, Math.max(8, stageW - wPx - 8)),
+    y: Math.min(off, Math.max(8, stageH - hPx - 8)),
+    w: wPx,
+    h: hPx
+  };
+}
+
+/** Give every visible stable key (tile or offer) a window rectangle if it
+ * lacks one. Cards and the tiles they turn into share the key, hence the
+ * same rectangle. Call only from effects, never during render. */
+export function ensureWindowPlacements(
+  inputs: { stableKey: string; kind: StreamKind }[],
+  stageW: number,
+  stageH: number
+): void {
+  if (stageW < 50 || stageH < 50 || inputs.length === 0) return;
+  const missing = inputs.filter((i) => !(i.stableKey in stageLayout.get().windows));
+  if (missing.length === 0) return;
+  stageLayout.update((l) => {
+    const windows = { ...l.windows };
+    const visibleKeys = new Set(inputs.map((i) => i.stableKey));
+    const occupied: PxRect[] = Object.entries(windows)
+      .filter(([k]) => visibleKeys.has(k))
+      .map(([, w]) => ({ x: w.x * stageW, y: w.y * stageH, w: w.w * stageW, h: w.h * stageH }));
+    let maxZ = Math.max(0, ...Object.values(windows).map((w) => w.z));
+    for (const input of missing) {
+      if (windows[input.stableKey]) continue;
+      const rect = pickPlacement(input.kind, occupied, stageW, stageH);
+      occupied.push(rect);
+      maxZ += 1;
+      windows[input.stableKey] = {
+        x: rect.x / stageW,
+        y: rect.y / stageH,
+        w: rect.w / stageW,
+        h: rect.h / stageH,
+        z: maxZ,
+        minimized: false,
+        pinned: false,
+        aspectLocked: true
+      };
+    }
+    return { ...l, windows };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cinema mode (hide side panels) — session-only, not persisted
+// ---------------------------------------------------------------------------
+
+export const cinemaMode = writable<boolean>(false);

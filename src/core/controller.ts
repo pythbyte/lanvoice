@@ -98,6 +98,7 @@ interface ConnectParams {
 
 interface PeerPrefs {
   volume: number;
+  screenVolume: number;
   localMuted: boolean;
 }
 
@@ -261,6 +262,7 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     localMuted: prev?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
     speaking: prev?.speaking ?? false,
     volume: prev?.volume ?? engine?.getVolume(info.id) ?? 1,
+    screenVolume: prev?.screenVolume ?? engine?.getVolume(`${info.id}:screen`) ?? 1,
     watching: prev?.watching ?? false,
     camWatching: prev?.camWatching ?? false,
     cam: prev?.cam ?? null,
@@ -608,6 +610,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     const pref = returning ? prefs.get(info.id) : undefined;
     if (pref) {
       eng.setVolume(info.id, pref.volume);
+      eng.setVolume(`${info.id}:screen`, pref.screenVolume);
       eng.setLocalMuted(info.id, pref.localMuted);
     }
   });
@@ -1236,7 +1239,10 @@ async function beginReconnect(generation: number): Promise<void> {
   restoringSession = true;
   restoreChannelId = before.channel;
   peerPrefsSnapshot = new Map(
-    Object.values(peers.get()).map((p) => [p.id, { volume: p.volume, localMuted: p.localMuted }])
+    Object.values(peers.get()).map((p) => [
+      p.id,
+      { volume: p.volume, screenVolume: p.screenVolume, localMuted: p.localMuted }
+    ])
   );
   // Invalidate the dead generation before any await.
   activeGeneration = ++sessionGeneration;
@@ -1686,6 +1692,13 @@ export function watchCam(id: string, on: boolean): void {
 export function setVolume(id: string, value: number): void {
   engine?.setVolume(id, value);
   patchPeer(id, { volume: value });
+}
+
+/** Volume of a peer's screen-share audio channel (`${id}:screen` in the
+ * audio engine), kept apart from their microphone volume. */
+export function setScreenVolume(id: string, value: number): void {
+  engine?.setVolume(`${id}:screen`, value);
+  patchPeer(id, { screenVolume: value });
 }
 
 export function setLocalMute(id: string, on: boolean): void {

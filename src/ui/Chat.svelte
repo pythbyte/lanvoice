@@ -10,11 +10,10 @@
     sendChat,
     sendDirect,
     sendFiles,
-    sendPastedImage,
-    watch,
-    watchCam
+    sendPastedImage
   } from '../core/controller';
   import { settings } from '../core/settings';
+  import { streamOffers, watchOffer } from '../core/stage';
   import {
     authorAvatars,
     chat,
@@ -180,26 +179,10 @@
     }))
   );
 
-  // Broadcasts in this channel nobody is watching yet (screen shares and
-  // cameras alike): offered here in chat, the stage only appears after
-  // clicking through.
-  const streamOffers = $derived.by(() => {
-    const offers: { id: string; kind: 'screen' | 'cam'; label: string }[] = [];
-    for (const p of Object.values($peers)) {
-      if (p.channel !== $session.channel) continue;
-      if (p.state.screen && !p.watching) {
-        offers.push({
-          id: p.id,
-          kind: 'screen',
-          label: `${p.name} показывает экран${p.state.screen_height ? ` · ${p.state.screen_height}p` : ''} — смотреть`
-        });
-      }
-      if (p.state.camera && !p.camWatching) {
-        offers.push({ id: p.id, kind: 'cam', label: `${p.name} включил камеру — смотреть` });
-      }
-    }
-    return offers;
-  });
+  // Broadcasts in this channel nobody is watching yet come from
+  // core/stage (`streamOffers`) — the same source the stage cards render
+  // from, so the chat strip and the stage can never disagree. The strip
+  // stays as a duplicate entry point next to the stage cards.
 
   const userResults = $derived.by(() => {
     if (!queryLower) return [];
@@ -443,15 +426,11 @@
     {/if}
   {/if}
 
-  {#if streamOffers.length > 0}
+  {#if $streamOffers.length > 0}
     <div class="stream-offers">
-      {#each streamOffers as offer (offer.id + ':' + offer.kind)}
-        <button
-          class="btn small stream-offer"
-          onclick={() =>
-            offer.kind === 'cam' ? watchCam(offer.id, true) : watch(offer.id, true)}
-        >
-          <Icon name={offer.kind === 'cam' ? 'camera' : 'eye'} size={14} />{offer.label}
+      {#each $streamOffers as offer (offer.key)}
+        <button class="btn small stream-offer" onclick={() => watchOffer(offer)}>
+          <Icon name={offer.kind === 'cam' ? 'camera' : 'eye'} size={14} />{offer.chatLabel}
         </button>
       {/each}
     </div>

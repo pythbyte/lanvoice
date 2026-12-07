@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { setVolume } from '../core/controller';
+  import { setScreenVolume, setVolume } from '../core/controller';
+  import type { TileStats } from '../core/stage';
   import { peers } from '../core/state';
   import Icon from './Icon.svelte';
 
@@ -8,14 +9,8 @@
   // - onFullscreen + no bar: normal grid tile, button/dblclick enter stage fullscreen
   // - bar: main window inside stage fullscreen, bottom bar with volume + exit
   // - frameless: strip thumbnail (parent button handles clicks)
-  export interface TileStats {
-    rttMs: number | null;
-    lossPct: number | null;
-    fps: number | null;
-    width: number | null;
-    height: number | null;
-    bitrateKbps: number | null;
-  }
+  // - fill: stretch to the parent (free window / focus main), no own aspect
+  export type { TileStats };
 
   let {
     stream,
@@ -23,29 +18,56 @@
     mirror = false,
     wide = false,
     peerId = '',
+    volumeKey = '',
     bar = false,
     idle = false,
     frameless = false,
+    fill = false,
+    hideLabel = false,
+    hideMeta = false,
     stats = null,
     preset = '',
-    onFullscreen
+    onFullscreen,
+    onMinimize
   }: {
     stream: MediaStream;
     label: string;
     mirror?: boolean;
     wide?: boolean;
     peerId?: string;
+    /** Engine gain key; defaults to peerId. Screen tiles pass `${peerId}:screen`. */
+    volumeKey?: string;
     bar?: boolean;
     idle?: boolean;
     frameless?: boolean;
+    fill?: boolean;
+    hideLabel?: boolean;
+    hideMeta?: boolean;
     stats?: TileStats | null;
     preset?: string;
     onFullscreen?: () => void;
+    /** Remote tiles in grid/focus: minimize = unsubscribe (see core/stage). */
+    onMinimize?: () => void;
   } = $props();
 
   let el = $state<HTMLVideoElement>();
 
-  const volume = $derived(peerId ? ($peers[peerId]?.volume ?? 1) : 1);
+  const volKey = $derived(volumeKey || peerId);
+  const isScreenVol = $derived(!!peerId && volKey === `${peerId}:screen`);
+  const volume = $derived(
+    peerId ? (isScreenVol ? ($peers[peerId]?.screenVolume ?? 1) : ($peers[peerId]?.volume ?? 1)) : 1
+  );
+
+  function onVolumeInput(value: number): void {
+    if (!peerId) return;
+    if (isScreenVol) setScreenVolume(peerId, value);
+    else setVolume(peerId, value);
+  }
+
+  function onPip(): void {
+    const v = el as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }) | undefined;
+    void v?.requestPictureInPicture?.().catch(() => undefined);
+  }
 
   // Compact one-line summary: active screen preset (when known) plus the
   // live numbers for this tile, e.g. "1080p · 42 мс · 30 к/с · 1%".
@@ -81,13 +103,16 @@
   class:wide
   class:bar
   class:frameless
+  class:fill
   class:idle={bar && idle}
   role="presentation"
   ondblclick={onDblClick}
 >
   <video bind:this={el} autoplay playsinline muted class:mirror></video>
-  <span class="label">{label}</span>
-  {#if meta && !frameless}
+  {#if !hideLabel}
+    <span class="label">{label}</span>
+  {/if}
+  {#if meta && !frameless && !hideMeta}
     <span class="meta" class:bar-meta={bar}>{meta}</span>
   {/if}
 
@@ -103,15 +128,43 @@
             max="2"
             step="0.05"
             value={volume}
-            oninput={(e) => setVolume(peerId, Number(e.currentTarget.value))}
+            oninput={(e) => onVolumeInput(Number(e.currentTarget.value))}
           />
           <span>{Math.round(volume * 100)}%</span>
         </label>
       {/if}
+      <button class="exit" title="Картинка в картинке" onclick={onPip}>
+        <Icon name="pip" size={16} />
+      </button>
       <button class="exit" title="Выйти из полноэкранного режима" onclick={() => onFullscreen?.()}>
         <Icon name="fullscreen-exit" size={16} />Выйти
       </button>
     </div>
+  {:else if onMinimize && !frameless}
+    <button
+      class="fs-btn min-btn"
+      title="Свернуть (отписаться от потока)"
+      onclick={(e) => {
+        e.stopPropagation();
+        onMinimize();
+      }}
+      ondblclick={(e) => e.stopPropagation()}
+    >
+      <Icon name="eye-off" size={16} />
+    </button>
+    {#if onFullscreen}
+      <button
+        class="fs-btn"
+        title="Во весь экран"
+        onclick={(e) => {
+          e.stopPropagation();
+          onFullscreen();
+        }}
+        ondblclick={(e) => e.stopPropagation()}
+      >
+        <Icon name="fullscreen" size={16} />
+      </button>
+    {/if}
   {:else if onFullscreen && !frameless}
     <button
       class="fs-btn"
@@ -146,6 +199,13 @@
     border-radius: 0;
   }
   .tile.frameless {
+    border: 0;
+    border-radius: 0;
+  }
+  .tile.fill {
+    aspect-ratio: auto;
+    height: 100%;
+    width: 100%;
     border: 0;
     border-radius: 0;
   }
@@ -208,6 +268,10 @@
   }
   .tile:hover .fs-btn {
     opacity: 1;
+  }
+  .fs-btn.min-btn {
+    right: auto;
+    left: 8px;
   }
   .fsbar {
     position: absolute;
