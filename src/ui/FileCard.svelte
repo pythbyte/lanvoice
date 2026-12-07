@@ -18,6 +18,10 @@
   const percent = $derived(
     transfer.size > 0 ? Math.min(100, Math.round((transfer.received / transfer.size) * 100)) : 0
   );
+  // No bytes yet on this attempt (connecting to the peer, or waiting out
+  // unreachable candidate addresses before the P2P fallback kicks in) —
+  // show that instead of a frozen 0%.
+  const connecting = $derived(transfer.status === 'downloading' && transfer.received === 0);
 
   // Inline preview for images we actually have on disk: our own shared
   // file (temp pastes, Pictures, Desktop) or a finished download. Paths
@@ -58,7 +62,7 @@
           <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
         {:else if transfer.status === 'downloading'}
           <progress max={transfer.size || 1} value={transfer.received}></progress>
-          <span>Загрузка · {percent}%</span>
+          <span>{connecting ? 'Подключение…' : `Загрузка · ${percent}%`}</span>
           <span class="placeholder-actions">
             <button class="btn small" onclick={() => void pauseDownload(transfer.id)}>
               <Icon name="pause" size={13} />Пауза
@@ -118,7 +122,7 @@
   {#if transfer.status === 'downloading' || transfer.status === 'paused' || transfer.status === 'queued'}
     <progress max={transfer.size || 1} value={transfer.received}></progress>
     <div class="dim sub">
-      {#if transfer.status === 'downloading'}Скачивание · {percent}%
+      {#if transfer.status === 'downloading'}{connecting ? 'Подключение…' : `Скачивание · ${percent}%`}
       {:else if transfer.status === 'paused'}Пауза · скачано {formatSize(transfer.received)} из {formatSize(transfer.size)}
       {:else}В очереди…{/if}
     </div>
@@ -167,7 +171,7 @@
     {:else if transfer.status === 'declined'}
       <span class="dim sub">Получатель отклонил</span>
     {:else if transfer.status === 'offered'}
-      <span class="dim sub">Доступен по защищённой ссылке ≈30 мин</span>
+      <span class="dim sub">{transfer.url.startsWith('p2p:') ? 'Доступен участникам канала ≈30 мин' : 'Доступен по защищённой ссылке ≈30 мин'}</span>
       <button class="btn small" onclick={() => revokeShare(transfer.id)}>Закрыть доступ</button>
     {/if}
   </div>
@@ -245,5 +249,10 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  /* Combined HTTPS+P2P failure text arrives as two lines. */
+  .error {
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 </style>

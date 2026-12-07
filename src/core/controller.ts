@@ -1,9 +1,9 @@
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
-import type { Envelope, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
+import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
-import { ipc, setP2pTransport } from './ipc';
+import { ipc, setP2pTransport, type DownloadOutcome } from './ipc';
 import {
   acquireCamera,
   acquireMic,
@@ -23,6 +23,13 @@ import {
   type StoredAuthor
 } from './history';
 import { closeAllHosting, getActiveP2pChannel } from './signaling';
+import {
+  attachFileChannel,
+  cancelP2pDownload,
+  isP2pDownload,
+  p2pDownload,
+  pauseP2pDownload
+} from './p2pfiles';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { playSound, setLocalSoundsSuppressed, unlockSounds } from './sounds';
 import {
@@ -645,7 +652,8 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
       });
     },
     track: onTrack,
-    state: (id, state) => patchPeer(id, { link: state })
+    state: (id, state) => patchPeer(id, { link: state }),
+    fileChannel: (id, channel) => attachFileChannel(id, channel)
   });
   rtc.setMic(eng.micTrack);
   // Fresh connection: adaptation starts from the user's preset again.
@@ -937,9 +945,13 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   const fromName = from?.name ?? '?';
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
   const hash = normalizeFingerprint(offer.hash ?? '');
+  const p2pMarker = `p2p:${offer.id}`;
+  const p2pOffered =
+    /^[0-9a-f]{32}$/.test(offer.id) &&
+    (offer.url === p2pMarker || (Array.isArray(offer.urls) && offer.urls.includes(p2pMarker)));
+  const httpsOffered = isPlausibleOfferUrl(offer.url) && /^[0-9a-f]{64}$/.test(fingerprint);
   if (
-    !isPlausibleOfferUrl(offer.url) ||
-    !/^[0-9a-f]{64}$/.test(fingerprint) ||
+    (!httpsOffered && !p2pOffered) ||
     (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
   ) {
     notice(`Некорректное предложение файла от ${fromName}`);
@@ -960,12 +972,15 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     // then any plausible-looking extras newer builds attach. Older offers
     // carry none — the single `url` is all we get.
     urls: [
-      offer.url,
-      ...(Array.isArray(offer.urls)
-        ? offer.urls.filter((u) => u !== offer.url && isPlausibleOfferUrl(u))
-        : [])
+      ...new Set([
+        offer.url,
+        ...(Array.isArray(offer.urls)
+          ? offer.urls.filter((u) => u !== offer.url && isPlausibleOfferUrl(u))
+          : []),
+        ...(p2pOffered ? [p2pMarker] : [])
+      ])
     ],
-    fingerprint,
+    fingerprint: httpsOffered ? fingerprint : '',
     hash,
     status: 'offered',
     received: 0,
@@ -1748,9 +1763,19 @@ function pendingTransfer(path: string, to: string | null): Transfer {
   };
 }
 
+async function shareOffer(path: string): Promise<FileOffer> {
+  const online = session.get().addr === 'p2p';
+  const base = online
+    ? await ipc.shareFileP2p(path)
+    : await ipc.shareFile(path).catch(() => ipc.shareFileP2p(path));
+  const marker = `p2p:${base.id}`;
+  const urls = Array.isArray(base.urls) ? base.urls : [];
+  return { ...base, urls: urls.includes(marker) ? urls : [...urls, marker] };
+}
+
 async function sharePending(pending: Transfer, to: string | null): Promise<void> {
   try {
-    const offer = await ipc.shareFile(pending.path);
+    const offer = await shareOffer(pending.path);
     const transfer: Transfer = {
       ...pending,
       id: offer.id,
@@ -1807,7 +1832,7 @@ function dequeue(id: string): void {
  * so the transfers can resume after the session is restored). */
 function haltDownloads(mode: 'pause' | 'cancel'): void {
   for (const id of activeDownloads) {
-    void (mode === 'pause' ? ipc.pauseDownload(id) : ipc.cancelDownload(id)).catch(
+    void (mode === 'pause' ? pauseAny(id) : cancelAny(id)).catch(
       () => undefined
     );
   }
@@ -1823,11 +1848,66 @@ function pumpDownloadQueue(): void {
   }
 }
 
+function offeredP2p(t: Transfer): boolean {
+  return t.url.startsWith('p2p:') || t.urls.some((u) => u.startsWith('p2p:'));
+}
+
+function offeredHttps(t: Transfer): boolean {
+  return [t.url, ...t.urls].some((u) => u !== '' && !u.startsWith('p2p:'));
+}
+
+async function runDownload(t: Transfer): Promise<DownloadOutcome> {
+  const viaP2p = () =>
+    p2pDownload(t, (received, total) =>
+      patchTransfer(t.id, { status: 'downloading', received, size: total || t.size })
+    );
+  const viaHttps = () => ipc.downloadFile(t.id, t.url, t.urls, t.name, t.fingerprint, t.hash);
+  const canP2p = offeredP2p(t);
+  if (canP2p && (!offeredHttps(t) || session.get().addr === 'p2p')) return viaP2p();
+  if (!canP2p) return viaHttps();
+  // HTTPS first (faster on a LAN), DataChannel only as a fallback for
+  // failures before any byte arrived — unreachable addresses, bad links.
+  // Once this attempt has made progress, an HTTPS failure (hash mismatch,
+  // mid-transfer drop) is final: retrying over DC would just re-download
+  // (or fail the same integrity check) and bury the real error. The
+  // baseline is this attempt's starting offset, so resuming a paused
+  // download (received > 0) still counts progress correctly. The Rust
+  // side reports progress through file-progress events into the store.
+  const startReceived = t.received;
+  let httpsErr: unknown;
+  try {
+    return await viaHttps();
+  } catch (e) {
+    httpsErr = e;
+  }
+  const progressed =
+    (transfers.get().find((x) => x.id === t.id)?.received ?? startReceived) > startReceived;
+  if (progressed) throw httpsErr;
+  // The file-error event has already flipped the card to 'error'; clear it
+  // so the DC attempt shows as a normal connecting/downloading transfer.
+  patchTransfer(t.id, { status: 'downloading', error: '' });
+  try {
+    return await viaP2p();
+  } catch (p2pErr) {
+    const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const combined = `HTTPS: ${text(httpsErr)}\nP2P: ${text(p2pErr)}`;
+    patchTransfer(t.id, { status: 'error', error: combined });
+    throw new Error(combined);
+  }
+}
+
+function pauseAny(id: string): Promise<void> {
+  return isP2pDownload(id) ? pauseP2pDownload(id) : ipc.pauseDownload(id);
+}
+
+function cancelAny(id: string): Promise<void> {
+  return isP2pDownload(id) ? cancelP2pDownload(id) : ipc.cancelDownload(id);
+}
+
 function startDownload(t: Transfer): void {
   activeDownloads.add(t.id);
   patchTransfer(t.id, { status: 'downloading', error: '' });
-  ipc
-    .downloadFile(t.id, t.url, t.urls, t.name, t.fingerprint, t.hash)
+  runDownload(t)
     .then((outcome) => {
       if (outcome.status === 'done') {
         patchTransfer(t.id, { status: 'done', path: outcome.path, received: t.size });
@@ -1873,7 +1953,7 @@ export async function pauseDownload(id: string): Promise<void> {
   if (t.status !== 'downloading') return;
   // The Rust loop stops between chunks, keeps the `.part`, and resolves
   // with `paused`, which is what flips the status (and frees the slot).
-  await ipc.pauseDownload(id).catch(() => undefined);
+  await pauseAny(id).catch(() => undefined);
 }
 
 function sendDecline(t: Transfer): void {
@@ -1920,7 +2000,7 @@ export async function cancelDownload(id: string): Promise<void> {
     case 'downloading':
       // The loop exits as `cancelled`, which patches the status and
       // frees the queue slot.
-      await ipc.cancelDownload(id).catch(() => undefined);
+      await cancelAny(id).catch(() => undefined);
       return;
     default:
       return;

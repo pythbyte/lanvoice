@@ -126,6 +126,15 @@ export const ipc = {
     return invoke<void>('send', { msg: text });
   },
   shareFile: (path: string) => invoke<FileOffer>('share_file', { path }),
+  shareFileP2p: (path: string) => invoke<FileOffer>('share_file_p2p', { path }),
+  p2pShareSize: (id: string) => invoke<number>('p2p_share_size', { id }),
+  p2pReadShare: (id: string, offset: number, len: number) =>
+    invoke<ArrayBuffer>('p2p_read_share', { id, offset, len }),
+  p2pBeginPart: (id: string) => invoke<number>('p2p_begin_part', { id }),
+  p2pWritePart: (id: string, offset: number, data: Uint8Array) =>
+    invoke<void>('p2p_write_part', data, { headers: { 'x-id': id, 'x-offset': String(offset) } }),
+  p2pFinishPart: (id: string, name: string, hash: string, total: number) =>
+    invoke<DownloadOutcome>('p2p_finish_part', { id, name, hash, total }),
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
   downloadFile: (
     id: string,

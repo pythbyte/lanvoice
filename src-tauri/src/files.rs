@@ -327,6 +327,28 @@ fn build_share_urls(primary: IpAddr, others: &[IpAddr], port: u16, token: &str) 
         .collect()
 }
 
+fn register_share(state: &AppState, token: &str, path: &str) {
+    let mut files = state.files.lock().unwrap();
+    let now = Instant::now();
+    prune_expired(&mut files, now);
+    if files.len() >= MAX_SHARES {
+        if let Some(oldest) = files
+            .iter()
+            .min_by_key(|(_, f)| f.expires_at)
+            .map(|(k, _)| k.clone())
+        {
+            files.remove(&oldest);
+        }
+    }
+    files.insert(
+        token.to_string(),
+        SharedFile {
+            path: PathBuf::from(path),
+            expires_at: now + TOKEN_TTL,
+        },
+    );
+}
+
 #[tauri::command]
 pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<FileOffer, String> {
     let ip = {
@@ -349,28 +371,7 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
     let hash = sha256_file(Path::new(&path)).await?;
     let (port, fingerprint) = ensure_server(&state).await?;
     let token = uuid::Uuid::new_v4().simple().to_string();
-    {
-        let mut files = state.files.lock().unwrap();
-        let now = Instant::now();
-        prune_expired(&mut files, now);
-        if files.len() >= MAX_SHARES {
-            // Evict the token that expires soonest.
-            if let Some(oldest) = files
-                .iter()
-                .min_by_key(|(_, f)| f.expires_at)
-                .map(|(k, _)| k.clone())
-            {
-                files.remove(&oldest);
-            }
-        }
-        files.insert(
-            token.clone(),
-            SharedFile {
-                path: PathBuf::from(&path),
-                expires_at: now + TOKEN_TTL,
-            },
-        );
-    }
+    register_share(&state, &token, &path);
     let other_ips: Vec<IpAddr> = local_ip_address::list_afinet_netifas()
         .unwrap_or_default()
         .into_iter()
@@ -387,6 +388,164 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
         fingerprint,
         hash,
     })
+}
+
+fn shared_path(state: &AppState, id: &str) -> Result<PathBuf, String> {
+    if !is_token(id) {
+        return Err("Некорректный идентификатор файла".into());
+    }
+    let mut files = state.files.lock().unwrap();
+    prune_expired(&mut files, Instant::now());
+    let found = files.get(id).map(|f| f.path.clone());
+    found.ok_or_else(|| "Файл больше недоступен: срок действия истёк или доступ закрыт".to_string())
+}
+
+#[tauri::command]
+pub async fn share_file_p2p(state: State<'_, AppState>, path: String) -> Result<FileOffer, String> {
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Это не файл".into());
+    }
+    let name = Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let hash = sha256_file(Path::new(&path)).await?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    register_share(&state, &token, &path);
+    Ok(FileOffer {
+        id: token.clone(),
+        from: String::new(),
+        name,
+        size: meta.len(),
+        url: format!("p2p:{token}"),
+        urls: vec![format!("p2p:{token}")],
+        fingerprint: String::new(),
+        hash,
+    })
+}
+
+#[tauri::command]
+pub async fn p2p_share_size(state: State<'_, AppState>, id: String) -> Result<u64, String> {
+    let path = shared_path(&state, &id)?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(meta.len())
+}
+
+#[tauri::command]
+pub async fn p2p_read_share(
+    state: State<'_, AppState>,
+    id: String,
+    offset: u64,
+    len: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let path = shared_path(&state, &id)?;
+    let len = (len as usize).min(4 * 1024 * 1024);
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; len];
+    let mut filled = 0usize;
+    while filled < len {
+        let n = file
+            .read(&mut buf[filled..])
+            .await
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    buf.truncate(filled);
+    Ok(tauri::ipc::Response::new(buf))
+}
+
+#[tauri::command]
+pub async fn p2p_begin_part(app: AppHandle, id: String) -> Result<u64, String> {
+    if !is_token(&id) {
+        return Err("Некорректный идентификатор загрузки".into());
+    }
+    let dir = download_dir(&app)?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    cleanup_stale_parts(&dir).await;
+    let part = part_path(&dir, &id);
+    tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(&part)
+        .await
+        .map_err(|e| e.to_string())?;
+    let meta = tokio::fs::metadata(&part)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(meta.len())
+}
+
+#[tauri::command]
+pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let header = |name: &str| -> Result<String, String> {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.to_string())
+            .ok_or_else(|| format!("Нет заголовка {name}"))
+    };
+    let id = header("x-id")?;
+    let offset: u64 = header("x-offset")?
+        .parse()
+        .map_err(|_| "Некорректное смещение".to_string())?;
+    if !is_token(&id) {
+        return Err("Некорректный идентификатор загрузки".into());
+    }
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Ожидались бинарные данные".into());
+    };
+    if offset.saturating_add(data.len() as u64) > MAX_DOWNLOAD_BYTES {
+        return Err("Файл слишком большой".into());
+    }
+    let dir = download_dir(&app)?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(part_path(&dir, &id))
+        .await
+        .map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|e| e.to_string())?;
+    file.write_all(data).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn p2p_finish_part(
+    app: AppHandle,
+    id: String,
+    name: String,
+    hash: String,
+    total: u64,
+) -> Result<DownloadOutcome, String> {
+    if !is_token(&id) {
+        return Err("Некорректный идентификатор загрузки".into());
+    }
+    let hash = normalize_hash(&hash)?;
+    let dir = download_dir(&app)?;
+    let temp = part_path(&dir, &id);
+    let received = tokio::fs::metadata(&temp)
+        .await
+        .map_err(|e| e.to_string())?
+        .len();
+    finish_download(&temp, &dir, &name, &hash, received, total).await
 }
 
 #[tauri::command]
