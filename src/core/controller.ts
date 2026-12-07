@@ -8,6 +8,7 @@ import {
   acquireCamera,
   acquireMic,
   acquireScreen,
+  isOwnAudioRestricted,
   applyScreenQuality,
   errorText,
   listDevices,
@@ -108,6 +109,7 @@ let rtc: RtcManager | null = null;
 let micStream: MediaStream | null = null;
 let camStream: MediaStream | null = null;
 let screenStream: MediaStream | null = null;
+let screenOwnAudioRestricted = false;
 let queue: Promise<void> = Promise.resolve();
 let started = false;
 let ticker: number | undefined;
@@ -1639,6 +1641,7 @@ async function toggleCameraLocked(): Promise<void> {
 function syncOwnSoundSuppression(): void {
   const sharingWithAudio =
     local.get().screen !== null &&
+    !screenOwnAudioRestricted &&
     (screenStream?.getAudioTracks().length ?? 0) > 0 &&
     settings.get().screenAudio;
   setLocalSoundsSuppressed(sharingWithAudio);
@@ -1651,6 +1654,7 @@ async function stopScreenLocked(): Promise<void> {
   });
   stopStream(screenStream);
   screenStream = null;
+  screenOwnAudioRestricted = false;
   engine?.stopProcessedScreenAudio();
   local.update((l) => ({ ...l, screen: null }));
   rtc?.setScreen(null, null);
@@ -1691,7 +1695,9 @@ async function toggleScreenLocked(): Promise<void> {
   // captured system audio: viewers otherwise hear themselves echoed back
   // through the share. Falls back to the raw track if processing fails.
   let sendAudio = audio;
-  if (audio && wantAudio && engine) {
+  screenOwnAudioRestricted = isOwnAudioRestricted(audio);
+  console.info('[screen-audio] restrictOwnAudio applied:', screenOwnAudioRestricted);
+  if (audio && wantAudio && engine && !screenOwnAudioRestricted) {
     try {
       sendAudio = await engine.processScreenAudio(audio);
     } catch (e) {

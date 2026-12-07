@@ -68,10 +68,12 @@ function screenConstraints(q: ScreenQuality): MediaTrackConstraints {
 }
 
 export function acquireScreen(q: ScreenQuality, withAudio = true): Promise<MediaStream> {
-  const build = (audio: boolean) => ({
-    video: screenConstraints(q),
-    audio
-  });
+  const build = (audio: boolean) =>
+    ({
+      video: screenConstraints(q),
+      audio: audio ? { restrictOwnAudio: true } : false,
+      systemAudio: 'include'
+    }) as DisplayMediaStreamOptions;
   return navigator.mediaDevices.getDisplayMedia(build(withAudio)).catch(async (e) => {
     // System audio is best-effort: some sources/browsers reject the audio
     // constraint outright. Fall back to video-only rather than failing the
@@ -80,6 +82,12 @@ export function acquireScreen(q: ScreenQuality, withAudio = true): Promise<Media
     if (!withAudio || (e instanceof DOMException && e.name === 'NotAllowedError')) throw e;
     return navigator.mediaDevices.getDisplayMedia(build(false));
   });
+}
+
+export function isOwnAudioRestricted(track: MediaStreamTrack | null): boolean {
+  if (!track) return false;
+  const settings = track.getSettings() as MediaTrackSettings & { restrictOwnAudio?: boolean };
+  return settings.restrictOwnAudio === true;
 }
 
 export async function applyScreenQuality(track: MediaStreamTrack, q: ScreenQuality): Promise<void> {
