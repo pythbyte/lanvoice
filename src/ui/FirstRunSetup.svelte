@@ -766,9 +766,11 @@
     position: absolute;
     /* The native WebView2 prompt always sits in the top-left corner,
        so the arrow hangs under it, pointing straight up at it. Static
-       (no bounce), lowered a bit for a clearer gap from the prompt. */
+       (no bounce), lowered a bit for a clearer gap from the prompt.
+       `left` targets the prompt's right-hand «Разрешить» button, not the
+       prompt centre — at ~184px the tip landed on «Не разрешать». */
     top: 190px;
-    left: 184px;
+    left: 250px;
     transform: translateX(-50%);
     display: flex;
     flex-direction: column;

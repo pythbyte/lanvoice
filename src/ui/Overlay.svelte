@@ -88,9 +88,15 @@
 </div>
 
 <style>
-  :global(html),
-  :global(body),
-  :global(#app) {
+  /* Both windows share one CSS bundle and :global() is unscoped, so this
+     rule must stay gated on the `overlay-window` class main.ts adds to
+     <html> ONLY in the overlay window. Ungated, `background: transparent
+     !important` also matched the main window and wiped every per-theme
+     body pattern in theme.css (`:root[data-theme='…'] body`), leaving a
+     flat canvas colour behind the stage / connect screen. */
+  :global(html.overlay-window),
+  :global(html.overlay-window body),
+  :global(html.overlay-window #app) {
     background: transparent !important;
   }
   .overlay {

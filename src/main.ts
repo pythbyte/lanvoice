@@ -16,6 +16,10 @@ const appWindow = isTauri() ? getCurrentWindow() : null;
 // no controller init (no second socket/mic/WebRTC in that webview) — it only
 // renders snapshots the main window pushes via core/overlay.ts.
 const isOverlay = appWindow?.label === 'overlay';
+// Gate for Overlay.svelte's :global(html/body/#app) transparency rule: both
+// windows share one CSS bundle, so that rule must only match here — in the
+// main window it would kill the per-theme body backgrounds (see that file).
+if (isOverlay) document.documentElement.classList.add('overlay-window');
 let appliedTheme: ThemeId | null = null;
 
 settings.subscribe((s) => {
