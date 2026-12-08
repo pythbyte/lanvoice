@@ -21,6 +21,10 @@
 
 ---
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Built_with-AI-8b5cf6?style=flat-square" alt="Разработано с помощью искусственного интеллекта">
+</p>
+
 ## Возможности
 
 ### 🎙 Голос и видео
