@@ -13,17 +13,14 @@
   <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="assets/badge-version.png" width="102" alt="Версия 0.3.0"></a>
   <img src="assets/badge-windows.png" width="122" alt="Windows 10 | 11">
   <img src="assets/badge-webrtc.png" width="64" alt="WebRTC">
+  <img src="assets/badge-ai.png" width="100" alt="Разработано с помощью искусственного интеллекта">
 </p>
 
 <p align="center">
-  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><b>⬇ Скачать для Windows</b></a>
+  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="assets/button-download.png" width="225" alt="Скачать для Windows"></a>
 </p>
 
 ---
-
-<p align="center">
-  <img src="assets/badge-ai.png" width="100" alt="Разработано с помощью искусственного интеллекта">
-</p>
 
 ## Возможности
 
