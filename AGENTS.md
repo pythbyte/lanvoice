@@ -1,107 +1,107 @@
-# LanVoice — памятка для ИИ-агентов
+# LanVoice — notes for AI agents
 
-Голос, камера, демонстрация экрана и файлы по LAN/P2P. Tauri 2 + Rust (сервер/протокол/клиент-обвязка) + WebRTC в WebView2, фронтенд Svelte 5 + TypeScript. Интерфейс и большинство комментариев — на русском, имена в коде — английские.
+Voice, camera, screen sharing, and files over LAN/P2P. Tauri 2 + Rust (server/protocol/client glue) + WebRTC in WebView2, frontend Svelte 5 + TypeScript. The UI and most comments are in Russian; identifiers in the code are in English.
 
-## Команды
+## Commands
 
 ```powershell
-npm run check          # svelte-check (типы фронтенда) — гонять после каждой правки UI/TS
+npm run check          # svelte-check (frontend types) — run after every UI/TS change
 npm run build          # vite build
-cargo test -p protocol -p server   # Rust-тесты протокола и сервера
-npm run tauri dev      # полный запуск приложения
-npm run bindings       # перегенерация TS-bindings (см. «Протокол» ниже)
+cargo test -p protocol -p server   # Rust tests for the protocol and server
+npm run tauri dev      # full app launch
+npm run bindings       # regenerate TS bindings (see "Protocol" below)
 ```
 
-Фронтенд-юнит-тестов нет. Rust-тесты: `crates/protocol` (roundtrip/декод старых форматов) и `crates/server`.
+There are no frontend unit tests. Rust tests: `crates/protocol` (roundtrip/legacy format decoding) and `crates/server`.
 
-## Карта файлов: где что искать
+## File map: where to look
 
-| Задача | Куда смотреть |
+| Task | Where to look |
 |---|---|
-| Сообщения сети, вход/выход, реконнект, история, громкости, трансляции | `src/core/controller.ts` — центральный хаб: `handle()` (switch по типам `Message`), `onWelcome`, `beginReconnect`, `toggleCamera/toggleScreen`, `sendChat/sendDirect/sendTyping`, `pollCallStats` (адаптация качества) |
-| Состояние UI (сторы) | `src/core/state.ts` — `session/peers/local/chat/transfers/typingPeers/...` |
-| Кастомные сторы | `src/core/store.ts` — только `writable` (нет `derived`!); в `.ts` — `.get()/.subscribe()`, в компонентах — авто-подписка `$store` |
-| Производные данные сцены (плитки, предложения, видимость сцены) | `src/core/stage.ts` — список пересчитывается подписками на исходные сторы в `recomputeStage()` |
-| WebRTC: пиры, треки, трансляции, статистика | `src/core/rtc.ts` (`RtcManager`, `PeerLink`, роли `mic/cam/screen`, `setViewer/setCamViewer`, transceiver-порядок audio,video,video,audio) |
-| Аудио: микс, гейт микрофона, громкости, вычитание loopback | `src/core/audio.ts` (два AudioWorklet внутри строк: `LvGate`, `LvLoopbackClean`) |
-| Захват устройств (mic/cam/screen) | `src/core/media.ts` (`acquireMic/acquireCamera/acquireScreen`) |
-| Настройки (персист в localStorage) | `src/core/settings.ts` — ⚠️ поле добавляется в **трёх** местах: интерфейс `Settings`, `defaults`, явный разбор в `load()`; иначе значение молча теряется |
-| Сцена: раскладки, окна, коллизии | `src/ui/Stage.svelte` (режимы), `src/ui/StageWindow.svelte` (drag/resize free-окон), `src/ui/VideoTile.svelte` (плитка), `src/ui/OfferCard.svelte` |
-| Чат, лента, печатает, поиск | `src/ui/Chat.svelte`; индикатор печати — стор `typingPeers` в `state.ts`, логика в `controller.ts` (`sendTyping/onTyping`) |
-| Панель управления, кнопка трансляции + поповер настроек эфира | `src/ui/ControlBar.svelte` (настроек трансляции в «Настройках» больше нет — вкладка «Трансляция» удалена) |
-| Модальные окна | `src/ui/Settings.svelte`, `InviteDialog.svelte`, `ThemeWelcome.svelte`, `FirstRunSetup.svelte` |
-| Контекстное меню плитки (стоп-просмотр/громкость) | `src/ui/TileContextMenu.svelte` — общий компонент для всех режимов |
-| Темы, масштаб UI | `src/theme/themes.ts`, `src/theme/theme.css`; масштаб = CSS zoom в `src/main.ts` |
-| История чата по серверам | `src/core/history.ts` (localStorage, ключ по адресу сервера) |
-| Файлы P2P/HTTPS | `src/core/p2pfiles.ts`, `src-tauri/src/files.rs`; IPC-обёртка — `src/core/ipc.ts` |
-| Обнаружение серверов в LAN | `src/core/discovery.ts` + `crates/server` |
-| P2P-коды комнат | `src/core/signaling.ts`, `crates/signaling` |
-| Горячие клавиши | `src/core/hotkeys.ts`, мышь — `src-tauri/src/mouse.rs` |
-| Трей, окно, сеть Rust-клиента | `src-tauri/src/tray.rs`, `main.rs`, `net.rs`, `state.rs` |
-| Протокол (контракт TS↔Rust) | `crates/protocol/src/lib.rs` — enum `Message`; серверный handler — `crates/server/src/lib.rs` (`handle`/`hub`) |
-| Звуки событий, уведомления | `src/core/sounds.ts`, `src/core/notify.ts` |
+| Network messages, join/leave, reconnect, history, volumes, broadcasts | `src/core/controller.ts` — central hub: `handle()` (switch over `Message` types), `onWelcome`, `beginReconnect`, `toggleCamera/toggleScreen`, `sendChat/sendDirect/sendTyping`, `pollCallStats` (quality adaptation) |
+| UI state (stores) | `src/core/state.ts` — `session/peers/local/chat/transfers/typingPeers/...` |
+| Custom stores | `src/core/store.ts` — only `writable` (no `derived`!); in `.ts` — `.get()/.subscribe()`, in components — auto-subscription `$store` |
+| Derived stage data (tiles, offers, stage visibility) | `src/core/stage.ts` — the list is recomputed via subscriptions to the source stores in `recomputeStage()` |
+| WebRTC: peers, tracks, broadcasts, statistics | `src/core/rtc.ts` (`RtcManager`, `PeerLink`, roles `mic/cam/screen`, `setViewer/setCamViewer`, transceiver order audio,video,video,audio) |
+| Audio: mix, mic gate, volumes, loopback subtraction | `src/core/audio.ts` (two AudioWorklets inside strings: `LvGate`, `LvLoopbackClean`) |
+| Device capture (mic/cam/screen) | `src/core/media.ts` (`acquireMic/acquireCamera/acquireScreen`) |
+| Settings (persisted to localStorage) | `src/core/settings.ts` — ⚠️ a field is added in **three** places: the `Settings` interface, `defaults`, and explicit parsing in `load()`; otherwise the value is silently lost |
+| Stage: layouts, windows, collisions | `src/ui/Stage.svelte` (modes), `src/ui/StageWindow.svelte` (free-window drag/resize), `src/ui/VideoTile.svelte` (tile), `src/ui/OfferCard.svelte` |
+| Chat, feed, typing, search | `src/ui/Chat.svelte`; typing indicator — the `typingPeers` store in `state.ts`, logic in `controller.ts` (`sendTyping/onTyping`) |
+| Control bar, broadcast button + broadcast settings popover | `src/ui/ControlBar.svelte` (broadcast settings are no longer in "Settings" — the "Broadcast" tab was removed) |
+| Modal windows | `src/ui/Settings.svelte`, `InviteDialog.svelte`, `ThemeWelcome.svelte`, `FirstRunSetup.svelte` |
+| Tile context menu (stop viewing/volume) | `src/ui/TileContextMenu.svelte` — shared component for all modes |
+| Themes, UI scale | `src/theme/themes.ts`, `src/theme/theme.css`; scale = CSS zoom in `src/main.ts` |
+| Chat history per server | `src/core/history.ts` (localStorage, key by server address) |
+| P2P/HTTPS files | `src/core/p2pfiles.ts`, `src-tauri/src/files.rs`; IPC wrapper — `src/core/ipc.ts` |
+| LAN server discovery | `src/core/discovery.ts` + `crates/server` |
+| P2P room codes | `src/core/signaling.ts`, `crates/signaling` |
+| Hotkeys | `src/core/hotkeys.ts`, mouse — `src-tauri/src/mouse.rs` |
+| Tray, window, Rust client networking | `src-tauri/src/tray.rs`, `main.rs`, `net.rs`, `state.rs` |
+| Protocol (TS↔Rust contract) | `crates/protocol/src/lib.rs` — enum `Message`; server handler — `crates/server/src/lib.rs` (`handle`/`hub`) |
+| Event sounds, notifications | `src/core/sounds.ts`, `src/core/notify.ts` |
 
-## Поток данных
+## Data flow
 
 ```
 Rust server (crates/server) ──ws──> src-tauri net ──> ipc.ts dispatch
-  └─> controller.handle(env)  (очередь + поколение сессии)
-        ├─> сторы state.ts ──> Svelte-компоненты ($store)
+  └─> controller.handle(env)  (queue + session generation)
+        ├─> state.ts stores ──> Svelte components ($store)
         ├─> rtc.ts (WebRTC) ──> onTrack ──> engine.attach (audio) / peers.patch (video streams)
-        └─> history.ts (персист чата), ipc (Rust-команды: файлы, трей, хостинг)
+        └─> history.ts (chat persistence), ipc (Rust commands: files, tray, hosting)
 ```
 
-Поколения сессии (`sessionGeneration/activeGeneration` в контроллере) отбрасывают поздние события мёртвой сессии — при reconnect-логике это критично, не упрощать.
+Session generations (`sessionGeneration/activeGeneration` in the controller) discard late events from a dead session — this is critical for reconnect logic, do not simplify it.
 
-## Протокол: как добавлять сообщения
+## Protocol: how to add messages
 
-1. Вариант в `Message` (`crates/protocol/src/lib.rs`), поля-«необязательные» — с `#[serde(default)]`.
-2. Обработчик в сервере (`crates/server/src/lib.rs`): сервер всегда сам заполняет `from`, клиентское значение игнорируется. Паттерн для точечной доставки — `Watch`/`Signal`, для канала — `SendChat`.
-3. Перегенерация TS-типов **обязательно с env-переменной**, иначе ts-rs пишет не туда:
+1. A variant in `Message` (`crates/protocol/src/lib.rs`); "optional" fields — with `#[serde(default)]`.
+2. A handler in the server (`crates/server/src/lib.rs`): the server always fills in `from` itself, the client-supplied value is ignored. Pattern for point-to-point delivery — `Watch`/`Signal`, for a channel — `SendChat`.
+3. Regenerate TS types **with the env variable, required**, otherwise ts-rs writes to the wrong place:
 
 ```powershell
 $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 ```
 
-4. Клиент: `case` в `handle()` контроллера + `post({type: ...})` для отправки.
-5. Совместимость: старые клиенты/серверы неизвестный вариант просто игнорируют (кадр не декодится); эфемерные события (как `typing`) можно не персистить.
+4. Client: a `case` in the controller's `handle()` + `post({type: ...})` for sending.
+5. Compatibility: old clients/servers simply ignore an unknown variant (the frame fails to decode); ephemeral events (like `typing`) need not be persisted.
 
-## Сцена (Stage) — инварианты и грабли
+## Stage — invariants and gotchas
 
-- **Источник правды — `src/core/stage.ts`**, а не компоненты: `stageTiles`, `streamOffers` (с полем `since` — когда эфир начался), `stageVisible`. Чат и сцена читают одно и то же.
-- **Сцена не открывается сама:** `stageVisible = есть живые тайлы ИЛИ локальный пользователь нажал «смотреть» (`watching/camWatching`)`. Предложения (offer) сами по себе сцену не открывают — это сознательное поведение. offer-карточки живут внутри уже открытой сцены и в ленте чата.
-- **Отправитель шлёт видео только «зрителям»** (`watch`/`watchCam` → `RtcManager.setViewer/setCamViewer`). Живого превью чужой трансляции до подписки быть не может.
-- Ключ окна для персиста — **стабильный** `clientId:screen|cam` (`resolveClientId`-логика в контроллере; в stage — свой `stableKey` с фолбэком `peer-<sessionId>` для старых клиентов без clientId). Runtime-ключ `peerId:screen` между сессиями меняется — для хранения не годится.
-- Координаты окон free-режима — **доли холста** (0..1), позиция карточки предложения = позиция будущего окна (тот же stableKey).
-- Раскладка персистится в `localStorage` ключом `lanvoice.stageLayout.v2` (поля: `mode` — дефолт **free**, `windows`, `snap`, `focusKey`, `toolbarCollapsed`); миграция с v1 — в `loadLayout()`. Сброс приложения (`resetAppToFirstRun`) сносит все `lanvoice.*`.
-- Free-режим: drag/resize на Pointer Events + `setPointerCapture` на элементе жеста; движение — `transform`, resize — прямые inline-стили, в стор коммит на `pointerup`. ⚠️ **`<video>` теряет воспроизведение при репарентах в другой родитель** — внутри жеста DOM не двигать.
-- ⚠️ **Svelte style-директивы диффятся:** если вручную очистить inline-стиль, который Svelte считает неизменным (`style:width={win.w}` при том же `win.w`), он не восстановится — окно схлопнется. Поэтому на `pointerup` кандидатный прямоугольник пишется в стили **явно**, а не очищается.
-- Коллизии (только при включённой привязке `snap`): move — swept-резолв по осям от последней принятой позиции (окно упирается и скользит, не телепортируется за соседа); resize — инкрементный кламп каждой грани от последней принятой позиции с учётом aspect-lock. Уже перекрывающиеся окна (наследие) пропускаются в проверках — их можно растаскивать.
-- Размещение новых окон (`ensureWindowPlacements`): кандидаты от рёбер существующих окон, при нехватке места размер уменьшается ступенями (1/0.85/0.7/0.55/0.4), при полной занятости — минимальное перекрытие. Свёрнутое окно занимает только полосу заголовка (34 px, `WINDOW_HEADER_H`).
-- Полноэкранный режим — **только сетка/фокус** (focus-layout на корне сцены). В free-режиме входа в fullscreen нет вообще (у `StageWindow` нет пропа `onFullscreen`).
-- Тулбар сцены: в free-режиме — абсолютный оверлей в углу (иначе холст начинается под строкой тулбара и окна упираются в «невидимую стену»); сворачивается в одну кнопку, состояние в раскладке.
-- Свободные окна лежат в stacking context сцены (`z-index: 0` на `.stage`): их z (счётчик bring-to-front, pinned +10000) не должен пробиваться поверх модалок приложения (у Settings подложка `z-index: 10`).
-- Минимизация удалённого окна = отписка (`watch: false`, экономит mesh-трафик); закрытие = отписка + забыть размещение.
+- **Source of truth is `src/core/stage.ts`**, not components: `stageTiles`, `streamOffers` (with a `since` field — when the broadcast started), `stageVisible`. Chat and the stage read the same data.
+- **The stage does not open on its own:** `stageVisible = there are live tiles OR the local user pressed "watch" (`watching/camWatching`)`. Offers by themselves do not open the stage — this is deliberate. Offer cards live inside an already-open stage and in the chat feed.
+- **The sender sends video only to "viewers"** (`watch`/`watchCam` → `RtcManager.setViewer/setCamViewer`). There can be no live preview of someone else's broadcast before subscribing.
+- The window key for persistence is the **stable** `clientId:screen|cam` (`resolveClientId` logic in the controller; in stage — its own `stableKey` with a `peer-<sessionId>` fallback for old clients without a clientId). The runtime key `peerId:screen` changes between sessions — it is not suitable for storage.
+- Free-mode window coordinates are **fractions of the canvas** (0..1); the offer card's position = the future window's position (same stableKey).
+- Layout is persisted to `localStorage` under the key `lanvoice.stageLayout.v2` (fields: `mode` — default **free**, `windows`, `snap`, `focusKey`, `toolbarCollapsed`); migration from v1 is in `loadLayout()`. App reset (`resetAppToFirstRun`) wipes all `lanvoice.*`.
+- Free mode: drag/resize on Pointer Events + `setPointerCapture` on the gesture element; movement — `transform`, resize — direct inline styles, committed to the store on `pointerup`. ⚠️ **`<video>` loses playback when reparented to a different parent** — do not move DOM nodes inside a gesture.
+- ⚠️ **Svelte style directives are diffed:** if you manually clear an inline style that Svelte considers unchanged (`style:width={win.w}` with the same `win.w`), it will not be restored — the window collapses. Therefore on `pointerup` the candidate rectangle is written to styles **explicitly**, not cleared.
+- Collisions (only when snapping `snap` is enabled): move — swept axis-by-axis resolution from the last accepted position (the window stops against and slides along a neighbor, it does not teleport past it); resize — incremental clamping of each edge from the last accepted position, taking aspect-lock into account. Already-overlapping windows (legacy) are skipped in checks — they can be pulled apart.
+- Placement of new windows (`ensureWindowPlacements`): candidates from the edges of existing windows; when space is short, size shrinks in steps (1/0.85/0.7/0.55/0.4); when fully occupied — minimal overlap. A collapsed window occupies only its title bar (34 px, `WINDOW_HEADER_H`).
+- Fullscreen mode is **grid/focus only** (focus layout on the stage root). There is no fullscreen entry at all in free mode (`StageWindow` has no `onFullscreen` prop).
+- Stage toolbar: in free mode — an absolute overlay in the corner (otherwise the canvas starts below the toolbar row and windows run into an "invisible wall"); collapses to a single button, state lives in the layout.
+- Free windows lie in the stage's stacking context (`z-index: 0` on `.stage`): their z (bring-to-front counter, pinned +10000) must not break through above the app's modals (Settings backdrop is `z-index: 10`).
+- Minimizing a remote window = unsubscribing (`watch: false`, saves mesh traffic); closing = unsubscribe + forget the placement.
 
-## Аудио — грабли
+## Audio — gotchas
 
-- Ключи плейбэков движка: `peerId` (микрофон) и `` `${peerId}:screen` `` (звук трансляции) — **громкости у ключей независимые**. `effective(key)`/`applyKey(key)` обязаны смотреть именно ключ, а не владельца: `owner()` срезает суффикс `:screen` и используется только для группировки при мьютах. Мьют человека (`localMuted/forcedMuted`) применяется **только к микрофонному ключу**.
-- UI: ползунок громкости на плитке камеры **не показываем нигде** (у камеры нет своего звука; громкость голоса человека — в его персональном контекстном меню). Для screen-тайлов объём — `setScreenVolume` (ключ `:screen`).
-- Loopback-clean (`LvLoopbackClean` в `audio.ts`): вычитает собственный микс приложения из системного захвата трансляции. Телеметрия — `console.debug('[loopback-clean]', ...)` каждые ~2 с (lag/corr/gains/RMS); фолбэк на сырой трек логируется `console.warn` в контроллере. Акустическое эхо через микрофон шарящего (динамики без наушников) этот механизм не покрывает — отдельный путь, `echoCancellation` по умолчанию выключен.
-- Ворклет-классы живут строками в `audio.ts`; тестируются извлечением класса в Node с заглушками `AudioWorkletProcessor/sampleRate` (синтетические задержки/внешний звук — рабочий способ проверки оценщика без звонка).
+- Engine playback keys: `peerId` (microphone) and `` `${peerId}:screen` `` (broadcast audio) — **volumes per key are independent**. `effective(key)`/`applyKey(key)` must look at the key itself, not the owner: `owner()` strips the `:screen` suffix and is used only for grouping when muting. Muting a person (`localMuted/forcedMuted`) applies **only to the microphone key**.
+- UI: the volume slider on a camera tile is **not shown anywhere** (the camera has no audio of its own; a person's voice volume lives in their personal context menu). For screen tiles, volume is `setScreenVolume` (key `:screen`).
+- Loopback-clean (`LvLoopbackClean` in `audio.ts`): subtracts the app's own mix from the broadcast's system capture. Telemetry — `console.debug('[loopback-clean]', ...)` every ~2 s (lag/corr/gains/RMS); fallback to the raw track is logged via `console.warn` in the controller. Acoustic echo through the sharer's microphone (speakers without headphones) is not covered by this mechanism — a separate path; `echoCancellation` is off by default.
+- Worklet classes live as strings in `audio.ts`; they are tested by extracting the class in Node with `AudioWorkletProcessor/sampleRate` stubs (synthetic delays/external sound — a working way to verify the estimator without a call).
 
-## Чат
+## Chat
 
-- Лента = merge `chat` + `transfers` + **`streamOffers` как элементы-`offer`** (позиция по `since`), сортировка по `ts`. Offer-элемент — не сообщение: он не персистится, исчезает по завершении эфира/подписке.
-- Печатает: отправка — `sendTyping` (троттлинг 2 с/контекст), приём — `typingPeers` со ключами `peerId` (канал) и `dm:peerId` (ЛС), TTL 4 с таймерами в контроллере; приход сообщения от автора и его выход чистят индикатор.
-- Свои сообщения узнаются по стабильному `clientId`, а не только по session id (история переживает переподключения).
+- Feed = merge of `chat` + `transfers` + **`streamOffers` as `offer` items** (positioned by `since`), sorted by `ts`. An offer item is not a message: it is not persisted and disappears when the broadcast ends / on subscription.
+- Typing: sending — `sendTyping` (throttled 2 s/context), receiving — `typingPeers` with keys `peerId` (channel) and `dm:peerId` (DM), TTL 4 s with timers in the controller; a message arriving from the author and their leaving clear the indicator.
+- Own messages are recognized by the stable `clientId`, not only by session id (history survives reconnects).
 
-## Разное, о чём легко забыть
+## Miscellaneous, easy to forget
 
-- `getDisplayMedia`-пикер WebView2 **неустраним** из JS (системный UI Chromium, source-id передать нельзя). Настройки эфира живут в поповере над кнопкой трансляции (`ControlBar.svelte`), оттуда — системный пикер.
-- Глобальный `contextmenu` в вебе подавлен в `main.ts` (кроме полей ввода) — свои меню вешать через `oncontextmenu` с `preventDefault`.
-- ⚠️ Оба окна (основное и overlay) делят один CSS-бандл, а `:global()` в Svelte не скоупится: правило прозрачности в `Overlay.svelte` обязано быть гейчено классом `overlay-window` на `<html>` (ставит `main.ts` только для окна overlay). Без гейта `html,body,#app{background:transparent!important}` убивало все per-theme фоны `body` в главном окне (сцена/экран подключения показывали сплошной цвет канваса).
-- Стек z-index (корневой контекст): Settings backdrop 10, ThemeWelcome 40, ContextMenu/дебаг 50, InviteDialog 110, ImageMessage/P2pDebug 120, TileContextMenu 100000 (внутри сцены — ограничен её stacking context).
-- Шелл — PowerShell: пути в кавычках, `cargo` может ждать file lock, если запущен `tauri dev`.
-- В корне лежит неотслеживаемый `lanvoice-p2p-files.patch` — чужой/служебный файл, не трогать без просьбы. `dist/` руками не редактировать.
-- Юнит-тестов на фронте нет: верификация = `npm run check` + `npm run build` (+ `cargo test` для Rust). Живой звонок двумя клиентами тестами не покрывается — логика треков/громкости проверяется чтением кода и симуляцией ворклетов.
+- The WebView2 `getDisplayMedia` picker **cannot be eliminated** from JS (Chromium system UI; a source-id cannot be passed). Broadcast settings live in the popover above the broadcast button (`ControlBar.svelte`); from there — the system picker.
+- The global `contextmenu` in the web is suppressed in `main.ts` (except in input fields) — attach custom menus via `oncontextmenu` with `preventDefault`.
+- ⚠️ Both windows (main and overlay) share one CSS bundle, and `:global()` in Svelte is not scoped: the transparency rule in `Overlay.svelte` must be gated by the `overlay-window` class on `<html>` (set by `main.ts` only for the overlay window). Without the gate, `html,body,#app{background:transparent!important}` killed all per-theme `body` backgrounds in the main window (stage/connect screen showed a solid canvas color).
+- z-index stack (root context): Settings backdrop 10, ThemeWelcome 40, ContextMenu/debug 50, InviteDialog 110, ImageMessage/P2pDebug 120, TileContextMenu 100000 (inside the stage — limited by its stacking context).
+- Shell is PowerShell: quote paths; `cargo` may wait on a file lock if `tauri dev` is running.
+- An untracked `lanvoice-p2p-files.patch` sits in the root — someone else's/service file, do not touch it without being asked. Never hand-edit `dist/`.
+- There are no frontend unit tests: verification = `npm run check` + `npm run build` (+ `cargo test` for Rust). A live two-client call is not covered by tests — track/volume logic is verified by reading code and simulating worklets.
