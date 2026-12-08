@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="https://img.shields.io/badge/version-0.3.0-2ea44f?style=flat-square" alt="Версия 0.3.0"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-blue?style=flat-square" alt="Windows">
-  <img src="https://img.shields.io/badge/WebRTC-4C8DFF?style=flat-square" alt="WebRTC">
+  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="assets/badge-version.png" width="102" alt="Версия 0.3.0"></a>
+  <img src="assets/badge-windows.png" width="122" alt="Windows 10 | 11">
+  <img src="assets/badge-webrtc.png" width="64" alt="WebRTC">
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 ---
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Built_with-AI-8b5cf6?style=flat-square" alt="Разработано с помощью искусственного интеллекта">
+  <img src="assets/badge-ai.png" width="100" alt="Разработано с помощью искусственного интеллекта">
 </p>
 
 ## Возможности
