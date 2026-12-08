@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     leave,
+    quitApp,
     toggleCamera,
     toggleDeafen,
     toggleMute,
@@ -20,6 +21,7 @@
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
+  import LeaveDialog from './LeaveDialog.svelte';
   import { ms } from './motion';
 
   let { onsettings }: { onsettings: () => void } = $props();
@@ -33,6 +35,9 @@
   // first and only then starts the capture. While already broadcasting,
   // the same button stops immediately.
   let showStreamMenu = $state(false);
+  // The leave button opens a choice (disconnect vs quit the app) instead
+  // of disconnecting immediately.
+  let showLeaveDialog = $state(false);
 
   const quality = $derived(resolveScreenQuality($settings));
 
@@ -215,9 +220,20 @@
       <Icon name="pin" size={20} />
     </button>
     <button class="icon-btn" title="Настройки" onclick={onsettings}><Icon name="settings" size={20} /></button>
-    <button class="icon-btn danger" title="Выйти" onclick={leave}><Icon name="leave" size={20} /></button>
+    <button class="icon-btn danger" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
   </div>
 </div>
+
+{#if showLeaveDialog}
+  <LeaveDialog
+    onclose={() => (showLeaveDialog = false)}
+    ondisconnect={() => {
+      showLeaveDialog = false;
+      void leave();
+    }}
+    onquit={() => void quitApp()}
+  />
+{/if}
 
 <style>
   .bar {

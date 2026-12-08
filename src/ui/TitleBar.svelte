@@ -4,9 +4,14 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
+  import CloseDialog from './CloseDialog.svelte';
+  import { quitApp } from '../core/controller';
 
   const appWindow = isTauri() ? getCurrentWindow() : null;
   let maximized = $state(false);
+  // The X button asks first: hide to the tray (the old close behaviour)
+  // or quit the app entirely.
+  let showCloseDialog = $state(false);
 
   async function syncMaximized(): Promise<void> {
     if (!appWindow) return;
@@ -36,7 +41,10 @@
     void appWindow?.toggleMaximize();
   }
 
-  function close(): void {
+  function closeToTray(): void {
+    showCloseDialog = false;
+    // close() is intercepted in main.rs: the window hides to the tray
+    // (with its notification) instead of quitting — the old X behaviour.
     void appWindow?.close();
   }
 </script>
@@ -59,11 +67,19 @@
     >
       <Icon name={maximized ? 'restore' : 'maximize'} size={12} />
     </button>
-    <button type="button" class="close" title="Закрыть" aria-label="Закрыть" onclick={close}>
+    <button type="button" class="close" title="Закрыть" aria-label="Закрыть" onclick={() => (showCloseDialog = true)}>
       <Icon name="close" size={12} />
     </button>
   </div>
 </header>
+
+{#if showCloseDialog}
+  <CloseDialog
+    onclose={() => (showCloseDialog = false)}
+    ontray={closeToTray}
+    onquit={() => void quitApp()}
+  />
+{/if}
 
 <style>
   .titlebar {

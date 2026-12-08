@@ -8,6 +8,7 @@
     ensureWindowPlacements,
     formatTileMeta,
     minimizeTile,
+    normalizeAspectLockedWindows,
     setFocusKey,
     setStageMode,
     setStageSnap,
@@ -93,6 +94,15 @@
     if (w < 50 || h < 50) return;
     if (!inputs.some((i) => !(i.stableKey in layout.windows))) return;
     untrack(() => ensureWindowPlacements(inputs, w, h));
+  });
+
+  // Keep aspect-locked free windows at 16:9 when the canvas aspect changes
+  // (OS window resize, cinema mode): their rects are canvas fractions, so
+  // without this the stored heights silently stretch/compress. The store
+  // read happens inside untrack so our own layout writes don't retrigger.
+  $effect(() => {
+    if (mode !== 'free' || canvasW <= 50 || canvasH <= 50) return;
+    untrack(() => normalizeAspectLockedWindows(canvasW, canvasH));
   });
 
   function preferredTile(): StageTile | null {
