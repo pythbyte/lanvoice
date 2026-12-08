@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="https://img.shields.io/github/v/release/pythbyte/lanvoice?style=flat-square" alt="Последняя версия"></a>
+  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="https://img.shields.io/badge/version-0.3.0-2ea44f?style=flat-square" alt="Версия 0.3.0"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-blue?style=flat-square" alt="Windows">
   <img src="https://img.shields.io/badge/WebRTC-4C8DFF?style=flat-square" alt="WebRTC">
 </p>
