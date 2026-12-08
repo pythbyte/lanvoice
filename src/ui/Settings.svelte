@@ -2,7 +2,7 @@
   import { cubicIn } from 'svelte/easing';
   import { fade, scale } from 'svelte/transition';
   import { ms } from './motion';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     refreshDevices,
     setMonitor,
@@ -20,19 +20,24 @@
 
   type Tab = 'profile' | 'audio' | 'keys' | 'look' | 'net';
 
-  let { onclose, ondebugfirstrun }: { onclose: () => void; ondebugfirstrun?: () => void } =
-    $props();
+  let {
+    onclose,
+    ondebugfirstrun,
+    profileOnly = false
+  }: { onclose: () => void; ondebugfirstrun?: () => void; profileOnly?: boolean } = $props();
 
   const tabs: { id: Tab; label: string }[] = [
-    { id: 'profile', label: 'Профиль' },
     { id: 'audio', label: 'Звук' },
     { id: 'keys', label: 'Клавиши' },
     { id: 'look', label: 'Оформление' },
+    { id: 'profile', label: 'Профиль' },
     { id: 'net', label: 'Сеть' }
   ];
 
   let modalEl = $state<HTMLDivElement>();
-  let tab = $state<Tab>('profile');
+  // Opened from the own participant card: profile fields only, no tabs.
+  // (Initial value only — the modal remounts on every open.)
+  let tab = $state<Tab>(untrack(() => (profileOnly ? 'profile' : 'audio')));
   // HotkeySettings reports capture state so Escape cancels the capture
   // instead of closing this modal (see onKey below).
   let keysCapturing = $state(false);
@@ -108,15 +113,19 @@
     onkeydown={trapTab}
   >
     <div class="head">
-      <h2>Настройки</h2>
-      <button class="btn small" onclick={onclose}>Закрыть</button>
+      <h2>{profileOnly ? 'Профиль' : 'Настройки'}</h2>
+      <button class="icon-btn small" title="Закрыть" aria-label="Закрыть" onclick={onclose}>
+        <Icon name="close" size={16} />
+      </button>
     </div>
 
-    <div class="tabs">
-      {#each tabs as t (t.id)}
-        <button class:active={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>
-      {/each}
-    </div>
+    {#if !profileOnly}
+      <div class="tabs">
+        {#each tabs as t (t.id)}
+          <button class:active={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>
+        {/each}
+      </div>
+    {/if}
 
     <div class="content">
       {#if tab === 'profile'}
@@ -360,24 +369,15 @@
         </div>
       {:else}
         <label>
-          <span class="dim">Масштаб интерфейса</span>
-          <select
-            class="input"
-            value={String($settings.uiScale)}
-            onchange={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) })}
-          >
-            <option value="0.75">75%</option>
-            <option value="0.8">80%</option>
-            <option value="0.85">85%</option>
-            <option value="0.9">90%</option>
-            <option value="0.95">95%</option>
-            <option value="1">100%</option>
-            <option value="1.05">105%</option>
-            <option value="1.1">110%</option>
-            <option value="1.15">115%</option>
-            <option value="1.2">120%</option>
-            <option value="1.25">125%</option>
-          </select>
+          <span class="dim">Масштаб интерфейса: {Math.round($settings.uiScale * 100)}%</span>
+          <input
+            type="range"
+            min="75"
+            max="125"
+            step="5"
+            value={Math.round($settings.uiScale * 100)}
+            oninput={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) / 100 })}
+          />
         </label>
         <div class="dim small-text">
           Масштаб применяется пропорционально ко всему интерфейсу. Минимальный размер окна растёт вместе с масштабом, чтобы элементы не сжимались и не перекрывались.

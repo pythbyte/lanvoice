@@ -24,7 +24,7 @@
   import LeaveDialog from './LeaveDialog.svelte';
   import { ms } from './motion';
 
-  let { onsettings }: { onsettings: () => void } = $props();
+  let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
   const micOff = $derived(
     $local.muted || $local.deafened || $session.serverMuted || !$local.micAvailable
@@ -219,7 +219,7 @@
     >
       <Icon name="pin" size={20} />
     </button>
-    <button class="icon-btn" title="Настройки" onclick={onsettings}><Icon name="settings" size={20} /></button>
+    <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
     <button class="icon-btn danger" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
   </div>
 </div>

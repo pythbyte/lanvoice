@@ -27,6 +27,9 @@
 
   let discovered = $state<DiscoveredServer[]>([]);
   let onlineRooms = $state<PublicRoom[]>([]);
+  let serverQuery = $state('');
+  let serverSearchOpen = $state(false);
+  let searchInput = $state<HTMLInputElement>();
   let scanning = $state(false);
   let scanDone = $state(false);
   let selectedAddr = $state('');
@@ -57,6 +60,27 @@
   // The password field is shown only when a password is actually
   // required to join — or, on the host tab, to set one for the new room.
   const showPasswordField = $derived(mode === 'host' || needsPassword);
+  // With many rooms found, a name search appears above the list; it
+  // filters both the LAN and the online entries (address/code also match,
+  // so a room can be found by what is shown under its name too).
+  const showServerSearch = $derived(discovered.length + onlineRooms.length > 10);
+  const filteredDiscovered = $derived.by(() => {
+    const q = serverQuery.trim().toLowerCase();
+    return q
+      ? discovered.filter(
+          (s) => s.name.toLowerCase().includes(q) || s.addr.toLowerCase().includes(q)
+        )
+      : discovered;
+  });
+  const filteredOnlineRooms = $derived.by(() => {
+    const q = serverQuery.trim().toLowerCase();
+    return q
+      ? onlineRooms.filter(
+          (r) => r.name.toLowerCase().includes(q) || r.code.toLowerCase().includes(q)
+        )
+      : onlineRooms;
+  });
+
   // Manual IP entry is offered only when the scan found nothing at all.
   const showManual = $derived(
     mode === 'join' && scanDone && discovered.length === 0 && onlineRooms.length === 0
@@ -79,6 +103,14 @@
   $effect(() => {
     if (showPasswordField && passwordPrompt) pwInput?.focus();
   });
+  $effect(() => {
+    if (serverSearchOpen) searchInput?.focus();
+  });
+
+  function toggleServerSearch() {
+    serverSearchOpen = !serverSearchOpen;
+    if (!serverSearchOpen) serverQuery = '';
+  }
 
   async function runScan() {
     const token = ++scanToken;
@@ -90,6 +122,8 @@
     selectedOnlineCode = '';
     passwordPrompt = false;
     password = '';
+    serverQuery = '';
+    serverSearchOpen = false;
     // Public online rooms are fetched in parallel with the LAN scan;
     // listPublicRooms never throws (older/unreachable signaling server
     // simply yields no rooms).
@@ -127,6 +161,14 @@
     mode = next;
     passwordPrompt = false;
     password = '';
+    // Errors belong to the tab that produced them: drop the by-code
+    // status/error and the LAN session error instead of carrying them
+    // across tabs (the error blocks below are also scoped by mode).
+    codeError = '';
+    codeStatus = '';
+    serverQuery = '';
+    serverSearchOpen = false;
+    session.update((s) => (s.error ? { ...s, error: null } : s));
   }
 
   function clearPasswordPrompt() {
@@ -232,15 +274,40 @@
     {#if mode === 'join'}
       <div class="section-head">
         <span class="dim">Серверы</span>
-        <button
-          class="icon-btn small"
-          class:spinning={scanning}
-          title="Повторить сканирование"
-          disabled={scanning}
-          onclick={() => void runScan()}
-        >
-          <Icon name="refresh" size={15} />
-        </button>
+        <div class="head-actions">
+          {#if showServerSearch}
+            <input
+              class="input search-input"
+              class:open={serverSearchOpen}
+              bind:this={searchInput}
+              bind:value={serverQuery}
+              tabindex={serverSearchOpen ? 0 : -1}
+              aria-hidden={!serverSearchOpen}
+              placeholder="Поиск по имени сервера…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              class="icon-btn small"
+              class:active={serverSearchOpen}
+              title="Поиск по имени сервера"
+              aria-label="Поиск по имени сервера"
+              aria-expanded={serverSearchOpen}
+              onclick={toggleServerSearch}
+            >
+              <Icon name="search" size={15} />
+            </button>
+          {/if}
+          <button
+            class="icon-btn small"
+            class:spinning={scanning}
+            title="Повторить сканирование"
+            disabled={scanning}
+            onclick={() => void runScan()}
+          >
+            <Icon name="refresh" size={15} />
+          </button>
+        </div>
       </div>
 
       {#if scanning && discovered.length === 0 && onlineRooms.length === 0}
@@ -249,7 +316,7 @@
 
       {#if discovered.length > 0 || onlineRooms.length > 0}
         <div class="server-list">
-          {#each discovered as server, i (server.addr)}
+          {#each filteredDiscovered as server, i (server.addr)}
             <button
               in:fly={{ y: 10, duration: ms(260), delay: ms(Math.min(i, 8) * 45), easing: cubicOut }}
               class="server-row"
@@ -267,12 +334,12 @@
               {#if server.password_protected}<Icon name="lock" size={15} />{/if}
             </button>
           {/each}
-          {#each onlineRooms as room, i (`online:${room.code}`)}
+          {#each filteredOnlineRooms as room, i (`online:${room.code}`)}
             <button
               in:fly={{
                 y: 10,
                 duration: ms(260),
-                delay: ms(Math.min(discovered.length + i, 8) * 45),
+                delay: ms(Math.min(filteredDiscovered.length + i, 8) * 45),
                 easing: cubicOut
               }}
               class="server-row"
@@ -294,6 +361,9 @@
             </button>
           {/each}
         </div>
+        {#if serverQuery.trim() && filteredDiscovered.length + filteredOnlineRooms.length === 0}
+          <div class="dim small-text">Ничего не найдено по запросу «{serverQuery.trim()}».</div>
+        {/if}
       {:else if scanDone}
         <div class="dim small-text">Серверы не найдены.</div>
       {/if}
@@ -340,7 +410,7 @@
           class="input"
           bind:value={serverName}
           maxlength="48"
-          placeholder="Например, Игровая (видно в поиске серверов)"
+          placeholder="Например, «Игровая»"
         />
       </label>
       <label>
@@ -351,10 +421,10 @@
     </div>
     {/key}
 
-    {#if codeStatus}
+    {#if mode === 'remote' && codeStatus}
       <div class="dim small-text" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeStatus}</div>
     {/if}
-    {#if codeError}
+    {#if mode === 'remote' && codeError}
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeError}</div>
       <div class="dim small-text">
         Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
@@ -389,7 +459,7 @@
       </label>
     {/if}
 
-    {#if $session.error}
+    {#if mode !== 'remote' && $session.error}
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$session.error}</div>
     {/if}
 
@@ -497,6 +567,38 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  /* Inline search field expanding leftwards from the search button
+     instead of a full-width row under the header. Closed = collapsed
+     to zero width (the negative margin cancels the flex gap). */
+  .search-input {
+    flex: none;
+    height: 28px;
+    width: 0;
+    padding: 4px 0;
+    border-width: 0;
+    opacity: 0;
+    font-size: 13px;
+    margin-right: -8px;
+    pointer-events: none;
+    transition:
+      width 0.25s var(--ease-out),
+      padding 0.25s var(--ease-out),
+      margin-right 0.25s var(--ease-out),
+      opacity 0.18s ease;
+  }
+  .search-input.open {
+    width: min(180px, 38vw);
+    padding: 4px 10px;
+    border-width: 1px;
+    opacity: 1;
+    margin-right: 0;
+    pointer-events: auto;
   }
   /* Only the rescan icon button in the section head: a bare `.small`
      here would also crush every `.btn.small` in this component. */

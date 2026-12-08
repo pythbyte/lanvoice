@@ -12,7 +12,7 @@
   import ThemeWelcome from './ThemeWelcome.svelte';
   import { ms } from './motion';
 
-  let { onsettings }: { onsettings: () => void } = $props();
+  let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
 
@@ -39,7 +39,7 @@
 
   <div class="room" class:no-stage={!showStage} class:cinema>
     {#if !cinema}
-      <aside class="side" in:fly={{ x: -28, duration: ms(320), easing: cubicOut }}><ChannelTree /></aside>
+      <aside class="side" in:fly={{ x: -28, duration: ms(320), easing: cubicOut }}><ChannelTree onprofile={() => onsettings(true)} /></aside>
     {/if}
 
     {#if showStage}

@@ -43,24 +43,16 @@
   </div>
 
   <label class="scale-row">
-    <span class="dim">Масштаб интерфейса</span>
-    <select
-      class="input scale-select"
-      value={String($settings.uiScale)}
-      onchange={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) })}
-    >
-      <option value="0.75">75%</option>
-      <option value="0.8">80%</option>
-      <option value="0.85">85%</option>
-      <option value="0.9">90%</option>
-      <option value="0.95">95%</option>
-      <option value="1">100%</option>
-      <option value="1.05">105%</option>
-      <option value="1.1">110%</option>
-      <option value="1.15">115%</option>
-      <option value="1.2">120%</option>
-      <option value="1.25">125%</option>
-    </select>
+    <span class="dim">Масштаб интерфейса: {Math.round($settings.uiScale * 100)}%</span>
+    <input
+      class="scale-range"
+      type="range"
+      min="75"
+      max="125"
+      step="5"
+      value={Math.round($settings.uiScale * 100)}
+      oninput={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) / 100 })}
+    />
   </label>
 
   <div class="actions">
@@ -76,13 +68,16 @@
     transform: translateX(-50%);
     bottom: 76px;
     z-index: 40;
-    width: min(560px, calc(100% - 24px));
+    width: min(640px, calc(100% - 24px));
     max-height: calc(100% - 100px);
+    /* Safety net for very short windows only: the compact sizing below
+       (4-column grid, tighter cards) fits a full-size window without
+       scrolling. */
     overflow-y: auto;
-    padding: 16px 18px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     box-shadow: 0 14px 44px rgba(0, 0, 0, 0.45);
   }
   .head {
@@ -102,14 +97,16 @@
   }
   .themes {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-    gap: 10px;
+    /* 4 columns at sheet width (15 themes = 4 rows): the old 3-column
+       layout needed 5 rows and pushed the sheet into scrolling. */
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    gap: 8px;
   }
   .theme {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 8px;
+    gap: 6px;
+    padding: 6px;
     text-align: left;
     border: 2px solid var(--border);
     background: var(--bg-input);
@@ -126,7 +123,7 @@
   .preview {
     display: grid;
     grid-template-columns: 2fr 2fr 1fr;
-    height: 34px;
+    height: 26px;
     border-radius: 6px;
     overflow: hidden;
   }
@@ -135,8 +132,9 @@
     align-items: center;
     gap: 10px;
   }
-  .scale-select {
-    width: 130px;
+  .scale-range {
+    flex: 1;
+    accent-color: var(--accent);
   }
   .actions {
     display: flex;

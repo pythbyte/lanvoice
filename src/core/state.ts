@@ -30,6 +30,11 @@ export interface Session {
   reconnectDelayMs: number;
 }
 
+/** Server names longer than this no longer fit the sidebar server block:
+ * ChannelTree hides its name heading and TitleBar shows the full name
+ * after "LanVoice" instead. */
+export const LONG_SERVER_NAME_CHARS = 20;
+
 export interface PeerView {
   /** Per-connection session id assigned by the server. */
   id: string;

@@ -3,7 +3,7 @@
   import { fade, scale } from 'svelte/transition';
   import { onMount } from 'svelte';
   import { ms } from './motion';
-  import { session } from '../core/state';
+  import { session, LONG_SERVER_NAME_CHARS } from '../core/state';
   import Icon from './Icon.svelte';
 
   let {
@@ -16,9 +16,15 @@
 
   // Built as one string: literal spaces around the {#if} in markup would
   // be trimmed by Svelte at the block boundaries.
-  const heading = $derived(
-    $session.serverName ? `Покинуть сервер «${$session.serverName}» ?` : 'Покинуть сервер?'
-  );
+  const heading = $derived.by(() => {
+    const name = $session.serverName;
+    if (!name) return 'Покинуть сервер?';
+    // Long names are ellipsized (like everywhere else) so the heading
+    // stays on one line inside the modal instead of stretching it.
+    const shown =
+      name.length > LONG_SERVER_NAME_CHARS ? `${name.slice(0, LONG_SERVER_NAME_CHARS)}…` : name;
+    return `Покинуть сервер «${shown}» ?`;
+  });
 
   onMount(() => disconnectBtn?.focus());
 </script>
@@ -96,6 +102,10 @@
   h2 {
     margin: 0;
     font-size: 17px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .small-text {
     font-size: 12px;

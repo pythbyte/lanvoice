@@ -15,6 +15,14 @@
   import { leaveScreen, ms } from './motion';
 
   let showSettings = $state(false);
+  // Opened from the own participant card: Settings shows the profile
+  // fields only (no tab bar, no other sections).
+  let settingsProfileOnly = $state(false);
+
+  function openSettings(profileOnly = false): void {
+    settingsProfileOnly = profileOnly;
+    showSettings = true;
+  }
 
   const screen = $derived(
     $session.status === 'online' || $session.status === 'reconnecting'
@@ -105,6 +113,13 @@
     const minW = Math.round((full ? 860 : 420) * scale);
     const minH = Math.round((full ? 560 : 480) * scale);
     try {
+      // A maximized window gets its size from the work area, so it cannot
+      // squeeze below the new minimum — but raising the min size here
+      // makes Windows restore the window out of the maximized state
+      // mid-drag of the scale slider (it jumps back to its pre-maximize
+      // rect). Skip while maximized; on unmaximize the OS clamps the
+      // restored rect to whatever minimum is current then.
+      if (await appWindow.isMaximized()) return;
       await appWindow.setMinSize(new LogicalSize(minW, minH));
       const factor = await appWindow.scaleFactor();
       const logical = (await appWindow.innerSize()).toLogical(factor);
@@ -147,7 +162,7 @@
     {#key screen}
       <div class="screen-host" out:leaveScreen>
         {#if screen === 'room'}
-          <Room onsettings={() => (showSettings = true)} />
+          <Room onsettings={openSettings} />
         {:else if screen === 'setup'}
           <FirstRunSetup />
         {:else}
@@ -162,6 +177,7 @@
 
 {#if showSettings}
   <Settings
+    profileOnly={settingsProfileOnly}
     onclose={() => (showSettings = false)}
     ondebugfirstrun={openDebugFirstRun}
   />

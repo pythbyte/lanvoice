@@ -9,11 +9,15 @@
   import { settings } from '../core/settings';
   import { tick } from 'svelte';
   import { hostInvite } from '../core/signaling';
-  import { channels, local, menu, peerStats, peers, session } from '../core/state';
+  import { channels, local, LONG_SERVER_NAME_CHARS, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import InviteDialog from './InviteDialog.svelte';
   import { flip } from 'svelte/animate';
+
+  // Left-click on the own participant card opens the profile settings
+  // (Settings always opens on its Профиль tab).
+  let { onprofile }: { onprofile?: () => void } = $props();
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
   import { leave, ms } from './motion';
@@ -197,9 +201,11 @@
 <div class="tree">
   {#if serverBlockValue}
     <div class="server-block">
-      <div class="server-name" title={$session.serverName || undefined}>
-        {$session.serverName || 'LanVoice'}
-      </div>
+      {#if $session.serverName.length <= LONG_SERVER_NAME_CHARS}
+        <div class="server-name" title={$session.serverName || undefined}>
+          {$session.serverName || 'LanVoice'}
+        </div>
+      {/if}
       <button
         class="addr"
         onclick={() => copyValue(serverBlockValue)}
@@ -235,8 +241,10 @@
           class="m-card"
           title={m.isMe
             ? m.about
+              ? `${m.about} · Настройки профиля`
+              : 'Настройки профиля'
             : `Упомянуть в чате${m.about ? ` · ${m.about}` : ''}`}
-          onclick={() => !m.isMe && mentionUser(m.name)}
+          onclick={() => (m.isMe ? onprofile?.() : mentionUser(m.name))}
           oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
         >
           <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
