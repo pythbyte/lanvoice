@@ -39,6 +39,13 @@ const TOKEN_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_SHARES: usize = 256;
 /// Hard cap on one download, enforced while streaming (not just from headers).
 const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Byte cap for a downloaded file's name (peer-supplied). Always cut on a
+/// char boundary — a raw byte truncate panics mid-character and strands the
+/// finished download as a `.part` file.
+const MAX_FILENAME_BYTES: usize = 200;
+/// Longest suffix (dot included) still treated as an extension to keep
+/// when truncating an over-long name.
+const MAX_EXTENSION_BYTES: usize = 16;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Abort if the peer sends nothing for this long mid-download.
@@ -553,6 +560,41 @@ pub fn revoke_file(state: State<'_, AppState>, id: String) {
     state.files.lock().unwrap().remove(&id);
 }
 
+/// Longest prefix of `s` fitting in `max_bytes` without splitting a char.
+fn truncate_to_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Truncate `s` to `max_bytes`, keeping a short trailing extension (`.docx`)
+/// intact and cutting the stem on a char boundary. Never panics, unlike
+/// `String::truncate` with a blind byte count.
+fn truncate_preserving_ext(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let ext = match s.rfind('.') {
+        Some(i) if i > 0 && s.len() - i <= MAX_EXTENSION_BYTES => &s[i..],
+        _ => "",
+    };
+    let stem = &s[..s.len() - ext.len()];
+    let stem = truncate_to_bytes(stem, max_bytes.saturating_sub(ext.len()))
+        .trim_end_matches(|c| c == '.' || c == ' ');
+    if stem.is_empty() {
+        return truncate_to_bytes(s, max_bytes).to_owned();
+    }
+    let mut out = String::with_capacity(stem.len() + ext.len());
+    out.push_str(stem);
+    out.push_str(ext);
+    out
+}
+
 /// Make a peer-supplied file name safe to create on this filesystem:
 /// strip path components, replace characters that are invalid or special
 /// on Windows (`:` would otherwise-address an NTFS alternate data stream),
@@ -580,8 +622,8 @@ fn clean_filename(name: &str) -> String {
     if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
         return "file".into();
     }
-    if cleaned.len() > 200 {
-        cleaned.truncate(200);
+    if cleaned.len() > MAX_FILENAME_BYTES {
+        cleaned = truncate_preserving_ext(&cleaned, MAX_FILENAME_BYTES);
     }
     let stem = cleaned.split('.').next().unwrap_or("");
     let upper = stem.to_ascii_uppercase();
@@ -591,6 +633,8 @@ fn clean_filename(name: &str) -> String {
             && upper[3..].chars().all(|c| ('1'..='9').contains(&c)));
     if reserved {
         cleaned = format!("_{cleaned}");
+        // The "_" prefix must not push the name back over the cap.
+        cleaned = truncate_preserving_ext(&cleaned, MAX_FILENAME_BYTES);
     }
     cleaned
 }
@@ -607,10 +651,20 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .map(|e| e.to_string_lossy().into_owned());
     let mut n = 1;
     while path.exists() {
-        let candidate = match &ext {
-            Some(e) => format!("{stem} ({n}).{e}"),
-            None => format!("{stem} ({n})"),
+        let suffix = match &ext {
+            Some(e) => format!(" ({n}).{e}"),
+            None => format!(" ({n})"),
         };
+        // Reserve room for the suffix before cutting the stem: truncating
+        // the finished candidate could drop the suffix itself and loop
+        // forever regenerating the same taken name.
+        let budget = MAX_FILENAME_BYTES.saturating_sub(suffix.len());
+        let stem_cut = truncate_to_bytes(&stem, budget);
+        let stem_cut = match stem_cut.trim_end_matches(|c| c == '.' || c == ' ') {
+            "" => stem_cut,
+            t => t,
+        };
+        let candidate = format!("{stem_cut}{suffix}");
         path = dir.join(candidate);
         n += 1;
     }
@@ -1478,5 +1532,72 @@ mod tests {
         assert_eq!(clean_filename("con"), "_con");
         assert_eq!(clean_filename("COM1.log"), "_COM1.log");
         assert_eq!(clean_filename("console.txt"), "console.txt");
+    }
+
+    #[test]
+    fn filename_truncation_never_splits_a_char_and_keeps_extension() {
+        // Regression: a blind byte-count truncate panicked when byte 200
+        // fell inside a multi-byte character ("a" + 100x Cyrillic = 201
+        // bytes; the 100th char spans bytes 199..201) — after the whole
+        // download had landed, leaving the file stuck as `.part`.
+        let cleaned = clean_filename(&format!("a{}.docx", "ф".repeat(120)));
+        assert!(cleaned.len() <= 200, "too long: {} bytes", cleaned.len());
+        assert!(cleaned.ends_with(".docx"), "extension lost: {cleaned}");
+        assert!(cleaned.starts_with('a'));
+
+        // No extension to preserve.
+        let cleaned = clean_filename(&format!("a{}", "ф".repeat(120)));
+        assert!(cleaned.len() <= 200);
+        assert!(cleaned.starts_with('a'));
+
+        // 4-byte (emoji) and 3-byte (CJK) characters at the cut point.
+        for ch in ['\u{1f600}', '\u{6f22}'] {
+            let cleaned = clean_filename(&format!("a{}.txt", ch.to_string().repeat(80)));
+            assert!(cleaned.len() <= 200);
+            assert!(cleaned.ends_with(".txt"), "extension lost: {cleaned}");
+        }
+
+        // Exactly 200 bytes stays untouched; 201 ASCII bytes truncate.
+        let exact = "a".repeat(196) + ".txt";
+        assert_eq!(clean_filename(&exact), exact);
+        let over = clean_filename(&("a".repeat(197) + ".txt"));
+        assert_eq!(over.len(), 200);
+        assert!(over.ends_with(".txt"));
+
+        // A very long suffix after the last dot is not an extension worth
+        // preserving; the result must still fit the cap.
+        let cleaned = clean_filename(&format!("{}.{}", "a".repeat(50), "b".repeat(300)));
+        assert!(cleaned.len() <= 200);
+    }
+
+    #[test]
+    fn unique_path_keeps_long_candidates_within_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "lanvoice-unique-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = format!("a{}.docx", "ф".repeat(120));
+
+        let first = unique_path(&dir, &long);
+        std::fs::write(&first, b"x").unwrap();
+
+        // The " (1)" suffix must survive truncation (not be cut off,
+        // which would regenerate the taken name forever).
+        let second = unique_path(&dir, &long);
+        let second_name = second.file_name().unwrap().to_string_lossy();
+        assert!(
+            second_name.len() <= 200,
+            "candidate too long: {} bytes",
+            second_name.len()
+        );
+        assert!(
+            second_name.ends_with(".docx"),
+            "extension lost: {second_name}"
+        );
+        assert!(second_name.contains(" (1)"), "suffix lost: {second_name}");
+        assert_ne!(first, second);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
