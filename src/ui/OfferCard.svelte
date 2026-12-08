@@ -138,4 +138,7 @@
     margin-top: 0;
     flex: none;
   }
+  .kind-badge {
+    animation: lv-live-ring 2.2s ease-out infinite;
+  }
 </style>

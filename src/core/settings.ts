@@ -131,7 +131,7 @@ const defaults: Settings = {
   serverName: '',
   soundsEnabled: true,
   soundVolume: 0.6,
-  uiScale: 1,
+  uiScale: 0.95,
   onboardingDone: false,
   themePromptSeen: false,
   developerMode: false,

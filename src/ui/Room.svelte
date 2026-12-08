@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { cubicOut } from 'svelte/easing';
+  import { fade, fly, slide } from 'svelte/transition';
   import { leave } from '../core/controller';
   import { settings } from '../core/settings';
   import { cinemaMode, stageVisible } from '../core/stage';
@@ -8,8 +10,9 @@
   import ControlBar from './ControlBar.svelte';
   import Stage from './Stage.svelte';
   import ThemeWelcome from './ThemeWelcome.svelte';
+  import { ms } from './motion';
 
-  let { onsettings }: { onsettings: () => void } = $props();
+  let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
 
@@ -26,9 +29,9 @@
 
 <div class="wrap">
   {#if $session.status === 'reconnecting'}
-    <div class="reconnect" role="status">
-      <span>
-        Соединение потеряно — переподключение, попытка {$session.reconnectAttempt}{#if delaySec > 0}, повтор через {delaySec} с{:else}…{/if}
+    <div class="reconnect" role="status" transition:slide={{ duration: ms(240), easing: cubicOut }}>
+      <span class="rc-text">
+        <i class="rc-dot" aria-hidden="true"></i>Соединение потеряно — переподключение, попытка {$session.reconnectAttempt}{#if delaySec > 0}, повтор через {delaySec} с{:else}…{/if}
       </span>
       <button class="btn small" onclick={leave}>Отключиться</button>
     </div>
@@ -36,17 +39,17 @@
 
   <div class="room" class:no-stage={!showStage} class:cinema>
     {#if !cinema}
-      <aside class="side"><ChannelTree /></aside>
+      <aside class="side" in:fly={{ x: -28, duration: ms(320), easing: cubicOut }}><ChannelTree onprofile={() => onsettings(true)} /></aside>
     {/if}
 
     {#if showStage}
-      <main class="main">
+      <main class="main" in:fade={{ duration: ms(280) }}>
         <Stage />
       </main>
     {/if}
 
     {#if !cinema}
-      <aside class="panel-col"><Chat /></aside>
+      <aside class="panel-col" in:fly={{ x: 28, duration: ms(320), easing: cubicOut }}><Chat /></aside>
     {/if}
   </div>
 
@@ -115,5 +118,24 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+  .rc-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .rc-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--danger);
+    animation: lv-dot-pulse 1.1s ease-in-out infinite;
+  }
+  .side,
+  .panel-col {
+    transition:
+      background-color 0.3s ease,
+      border-color 0.3s ease;
   }
 </style>

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { fade } from 'svelte/transition';
+  import { ms } from './motion';
   import { untrack } from 'svelte';
   import {
     cinemaMode,
@@ -6,6 +8,7 @@
     ensureWindowPlacements,
     formatTileMeta,
     minimizeTile,
+    normalizeAspectLockedWindows,
     setFocusKey,
     setStageMode,
     setStageSnap,
@@ -91,6 +94,15 @@
     if (w < 50 || h < 50) return;
     if (!inputs.some((i) => !(i.stableKey in layout.windows))) return;
     untrack(() => ensureWindowPlacements(inputs, w, h));
+  });
+
+  // Keep aspect-locked free windows at 16:9 when the canvas aspect changes
+  // (OS window resize, cinema mode): their rects are canvas fractions, so
+  // without this the stored heights silently stretch/compress. The store
+  // read happens inside untrack so our own layout writes don't retrigger.
+  $effect(() => {
+    if (mode !== 'free' || canvasW <= 50 || canvasH <= 50) return;
+    untrack(() => normalizeAspectLockedWindows(canvasW, canvasH));
   });
 
   function preferredTile(): StageTile | null {
@@ -230,6 +242,7 @@
     {#if layout.toolbarCollapsed}
       <button
         class="tool-btn stage-collapse-btn"
+        in:fade={{ duration: ms(200) }}
         title="Показать функции сцены"
         aria-expanded={false}
         onclick={() => setToolbarCollapsed(false)}
@@ -237,7 +250,7 @@
         <Icon name="settings" size={15} />
       </button>
     {:else}
-    <div class="stage-toolbar">
+    <div class="stage-toolbar" in:fade={{ duration: ms(200) }}>
       <div class="seg" role="group" aria-label="Режим раскладки сцены">
         {#each modeButtons as b (b.mode)}
           <button
@@ -298,7 +311,12 @@
   {:else if mode === 'focus' && mainTile}
     {@render focusLayout()}
   {:else if mode === 'free'}
-    <div class="canvas" bind:clientWidth={canvasW} bind:clientHeight={canvasH}>
+    <div
+      class="canvas"
+      bind:clientWidth={canvasW}
+      bind:clientHeight={canvasH}
+      in:fade={{ duration: ms(240) }}
+    >
       {#each tiles as t (t.key)}
         {@const win = layout.windows[t.stableKey]}
         {#if win}
@@ -360,7 +378,7 @@
       {/each}
     </div>
   {:else}
-    <div class="grid">
+    <div class="grid" in:fade={{ duration: ms(240) }}>
       {#each tiles as t (t.key)}
         <VideoTile
           stream={t.stream}
@@ -537,5 +555,20 @@
   .watch-btn {
     flex: none;
     margin-right: 2px;
+  }
+  .seg-btn,
+  .tool-btn {
+    transition:
+      background-color 0.18s ease,
+      color 0.18s ease,
+      transform 0.16s var(--ease-out),
+      box-shadow 0.18s ease;
+  }
+  .tool-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+  .tool-btn:active:not(:disabled),
+  .seg-btn:active {
+    transform: scale(0.93);
   }
 </style>

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { cubicIn } from 'svelte/easing';
+  import { scale } from 'svelte/transition';
+  import { ms } from './motion';
   import { tick } from 'svelte';
   import { pickFilesFor, serverMute, setLocalMute, setVolume } from '../core/controller';
   import { watchPeerStream } from '../core/stage';
@@ -78,6 +81,7 @@
 {#if $menu && peer}
   <div
     class="menu panel"
+    out:scale={{ start: 0.95, duration: ms(110), easing: cubicIn }}
     role="menu"
     tabindex="-1"
     bind:this={el}
@@ -236,5 +240,35 @@
   input[type='range'] {
     width: 100%;
     accent-color: var(--accent);
+  }
+  .menu > * {
+    animation: lv-menu-item-in 0.22s var(--ease-out) backwards;
+  }
+  .menu > :nth-child(2) {
+    animation-delay: 0.02s;
+  }
+  .menu > :nth-child(3) {
+    animation-delay: 0.04s;
+  }
+  .menu > :nth-child(4) {
+    animation-delay: 0.06s;
+  }
+  .menu > :nth-child(5) {
+    animation-delay: 0.08s;
+  }
+  .menu > :nth-child(6) {
+    animation-delay: 0.1s;
+  }
+  .menu > :nth-child(n + 7) {
+    animation-delay: 0.12s;
+  }
+  .item {
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease,
+      transform 0.12s var(--ease-out);
+  }
+  .item:hover {
+    transform: translateX(2px);
   }
 </style>

@@ -7,10 +7,20 @@
     updateSettings
   } from '../core/controller';
   import { settings } from '../core/settings';
-  import { channels, local, menu, peerStats, peers, session } from '../core/state';
+  import { tick } from 'svelte';
+  import { hostInvite } from '../core/signaling';
+  import { channels, local, LONG_SERVER_NAME_CHARS, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import InviteDialog from './InviteDialog.svelte';
+  import { flip } from 'svelte/animate';
+
+  // Left-click on the own participant card opens the profile settings
+  // (Settings always opens on its Профиль tab).
+  let { onprofile }: { onprofile?: () => void } = $props();
+  import { cubicOut } from 'svelte/easing';
+  import { fade, fly } from 'svelte/transition';
+  import { leave, ms } from './motion';
 
   // Left sidebar layout:
   //  - top: compact server address bar, then big participant cards for the
@@ -26,6 +36,7 @@
   let editingSelf = $state(false);
   let selfDraft = $state('');
   let renameInput = $state<HTMLInputElement>();
+  let pencilEl = $state<HTMLElement>();
   let copied = $state(false);
   let showP2p = $state(false);
   let confirmId = $state<string | null>(null);
@@ -107,9 +118,21 @@
     editingSelf = true;
   }
 
+  /** Close the rename row and give the pencil its focus back. The pencil
+   * is only visible on card hover/focus and unmounts while editing, so
+   * without this a cancel (mouse now over the collapsed row area, focus
+   * lost with the input) made it vanish until the next hover. */
+  async function cancelRename() {
+    editingSelf = false;
+    await tick();
+    pencilEl?.focus({ preventScroll: true });
+  }
+
   async function commitRename() {
     const clean = selfDraft.trim().slice(0, 32);
     editingSelf = false;
+    await tick();
+    pencilEl?.focus({ preventScroll: true });
     if (clean && clean !== $session.meName) {
       // updateSettings pushes the new profile to the server immediately.
       await updateSettings({ name: clean });
@@ -147,14 +170,22 @@
     el.scrollLeft = next;
   }
 
-  /** What the server block shows under the server name: the shareable
-   * address for the host, the room code for a P2P guest, or the address
-   * they joined by for a direct connection. */
+  /** What the server block shows under the server name: the active room
+   * code when one is open (the host's published code from `hostInvite`, or
+   * the code a P2P guest joined by), otherwise the shareable address for
+   * the host, or the address a direct guest joined by. Closing the code
+   * (or losing the signaling connection) clears `hostInvite.code` and the
+   * block falls back to the address on its own. */
   const serverBlockValue = $derived(
-    $session.hosting
-      ? $session.shareAddr
-      : $session.inviteCode || ($session.addr && $session.addr !== 'p2p' ? $session.addr : '')
+    $hostInvite?.code ||
+      $session.inviteCode ||
+      ($session.hosting
+        ? $session.shareAddr
+        : $session.addr && $session.addr !== 'p2p'
+          ? $session.addr
+          : '')
   );
+  const serverBlockIsCode = $derived(!!($hostInvite?.code || $session.inviteCode));
 
   async function copyValue(value: string) {
     try {
@@ -170,15 +201,15 @@
 <div class="tree">
   {#if serverBlockValue}
     <div class="server-block">
-      <div class="server-name" title={$session.serverName || undefined}>
-        {$session.serverName || 'LanVoice'}
-      </div>
+      {#if $session.serverName.length <= LONG_SERVER_NAME_CHARS}
+        <div class="server-name" title={$session.serverName || undefined}>
+          {$session.serverName || 'LanVoice'}
+        </div>
+      {/if}
       <button
         class="addr"
         onclick={() => copyValue(serverBlockValue)}
-        title={!$session.hosting && $session.inviteCode
-          ? 'Скопировать код приглашения'
-          : 'Скопировать адрес'}
+        title={serverBlockIsCode ? 'Скопировать код приглашения' : 'Скопировать адрес'}
       >
         <span class="value">{copied ? 'Скопировано' : serverBlockValue}<Icon name="copy" size={14} /></span>
       </button>
@@ -200,13 +231,20 @@
   <div class="list">
     {#each current?.members ?? [] as m (m.id)}
       {@const ping = m.isMe ? null : ($peerStats[m.id]?.rttMs ?? null)}
-      <div class="member-card" class:speaking={m.speaking}>
+      <div
+        class="member-card"
+        class:speaking={m.speaking}
+        animate:flip={{ duration: ms(280), easing: cubicOut }}
+        out:leave={{ duration: 180 }}
+      >
         <button
           class="m-card"
           title={m.isMe
             ? m.about
+              ? `${m.about} · Настройки профиля`
+              : 'Настройки профиля'
             : `Упомянуть в чате${m.about ? ` · ${m.about}` : ''}`}
-          onclick={() => !m.isMe && mentionUser(m.name)}
+          onclick={() => (m.isMe ? onprofile?.() : mentionUser(m.name))}
           oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
         >
           <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
@@ -216,6 +254,7 @@
               {#if m.isMe && !editingSelf}
                 <span
                   class="edit"
+                  bind:this={pencilEl}
                   role="button"
                   tabindex="0"
                   title="Переименовать себя"
@@ -264,11 +303,11 @@
               maxlength="32"
               onkeydown={(e) => {
                 if (e.key === 'Enter') void commitRename();
-                if (e.key === 'Escape') editingSelf = false;
+                if (e.key === 'Escape') void cancelRename();
               }}
             />
             <button class="btn small primary" onclick={() => void commitRename()}>OK</button>
-            <button class="mini" title="Отмена" onclick={() => (editingSelf = false)}>
+            <button class="mini" title="Отмена" onclick={() => void cancelRename()}>
               <Icon name="close" size={13} />
             </button>
           </div>
@@ -277,7 +316,7 @@
     {/each}
 
     {#if (current?.members.length ?? 0) === 1}
-      <div class="empty-hint dim small-text">
+      <div class="empty-hint dim small-text" transition:fade={{ duration: ms(220) }}>
         Здесь пока никого нет. Поделитесь адресом комнаты (кнопка сверху) с друзьями.
       </div>
     {/if}
@@ -285,7 +324,7 @@
 
   <div class="footer">
     {#if confirmId && confirmChannel}
-      <div class="confirm-strip">
+      <div class="confirm-strip" in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}>
         <span class="confirm-text">
           Удалить «{confirmChannel.name}»?
           <span class="dim">Участники перейдут в «Лобби».</span>
@@ -298,7 +337,7 @@
         </span>
       </div>
     {:else if creating}
-      <div class="create-row">
+      <div class="create-row" in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}>
         <input
           class="input"
           placeholder="Название канала"
@@ -316,7 +355,12 @@
         </button>
       </div>
     {:else}
-      <div class="chips" bind:this={chipsEl} onwheel={onChipsWheel}>
+      <div
+        class="chips"
+        bind:this={chipsEl}
+        onwheel={onChipsWheel}
+        in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}
+      >
         {#each groups as ch (ch.id)}
           <span class="chip-wrap">
             <button
@@ -598,7 +642,7 @@
     border-color: var(--accent);
   }
   .member-card:hover .edit,
-  .member-card .edit:focus-visible {
+  .member-card .edit:focus {
     opacity: 1;
   }
   .rename {
@@ -610,6 +654,12 @@
   .rename .input {
     flex: 1;
     min-width: 0;
+    /* Compact like the neighbouring .btn.small/.mini controls instead of
+       the global .input padding (9px) which towered over them. */
+    height: 28px;
+    padding: 4px 10px;
+    font-size: 13px;
+    line-height: 18px;
   }
   .empty-hint {
     padding: 10px 12px;
@@ -728,7 +778,12 @@
   .create-row .input {
     flex: 1;
     min-width: 0;
-    height: 100%;
+    /* 28px like .btn.small next to it; the row itself stays 40px (see
+       .create-row) so the footer divider still doesn't shift. */
+    height: 28px;
+    padding: 4px 10px;
+    font-size: 13px;
+    line-height: 18px;
   }
   .confirm-strip {
     display: flex;
@@ -747,5 +802,34 @@
     background: var(--danger);
     border-color: var(--danger);
     color: #fff;
+  }
+  .list {
+    position: relative;
+  }
+  .badges > :global(*) {
+    animation: lv-badge-pop 0.32s var(--ease-spring) backwards;
+  }
+  .speaking-dot {
+    animation: lv-dot-pulse 1.3s ease-in-out infinite;
+  }
+  .chip {
+    transition:
+      background-color 0.2s ease,
+      border-color 0.2s ease,
+      color 0.2s ease,
+      transform 0.16s var(--ease-out),
+      box-shadow 0.2s ease;
+  }
+  .chip:hover:not(.current) {
+    transform: translateY(-1px);
+  }
+  .chip:active {
+    transform: scale(0.95);
+  }
+  .chip.current {
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .ping .dot {
+    transition: background-color 0.3s ease;
   }
 </style>

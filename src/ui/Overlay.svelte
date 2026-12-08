@@ -64,19 +64,33 @@
   <div class="list">
     {#each participants as p (p.key)}
       <div class="row">
-        <Avatar name={p.name} src={p.avatar ?? null} size={40} speaking={p.speaking} />
+        <Avatar name={p.name} src={p.avatar ?? null} size={26} speaking={p.speaking} />
         <span class="name">{p.name}</span>
         <span class="badges">
-          {#if p.screen}<span title="Трансляция экрана"><Icon name="monitor" size={16} /></span>{/if}
-          {#if p.camera}<span title="Камера"><Icon name="camera" size={16} /></span>{/if}
+          {#if p.screen}<span title="Трансляция экрана"><Icon name="monitor" size={13} /></span>{/if}
+          {#if p.camera}<span title="Камера"><Icon name="camera" size={13} /></span>{/if}
           {#if p.localMuted}
-            <span class="bad" title="Заглушён вами"><Icon name="volume-off" size={16} /></span>
+            <span class="bad" title="Заглушён вами"><Icon name="volume-off" size={13} /></span>
           {:else if p.deafened}
-            <span class="bad" title="Без звука"><Icon name="headphones-off" size={16} /></span>
+            <span class="bad" title="Без звука"><Icon name="headphones-off" size={13} /></span>
           {:else if p.serverMuted}
-            <span class="bad" title="Замучен администратором"><Icon name="mic-off" size={16} /></span>
+            <span class="bad" title="Замучен администратором"><Icon name="mic-off" size={13} /></span>
           {:else if p.muted}
-            <span class="bad" title="Микрофон выключен"><Icon name="mic-off" size={16} /></span>
+            <span class="bad" title="Микрофон выключен"><Icon name="mic-off" size={13} /></span>
+          {/if}
+        </span>
+        <!-- The ping column is always rendered (empty when there is no
+             stats sample yet, and for self): reserving its width keeps
+             the name from jumping wider/narrower as stats come and go. -->
+        <span
+          class="ping"
+          class:ok={p.pingMs !== null && p.pingMs <= 80}
+          class:warn={p.pingMs !== null && p.pingMs > 80 && p.pingMs <= 150}
+          class:bad={p.pingMs !== null && p.pingMs > 150}
+          title={p.pingMs !== null ? 'Пинг' : undefined}
+        >
+          {#if p.pingMs !== null}
+            {p.pingMs}<small>мс</small>
           {/if}
         </span>
       </div>
@@ -103,28 +117,29 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 8px;
-    border-radius: 14px;
-    border: 1px solid var(--border);
+    gap: 2px;
+    padding: 6px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
     background: color-mix(in srgb, var(--bg-elev) var(--overlay-bg-alpha, 81%), transparent);
-    backdrop-filter: blur(10px);
+    backdrop-filter: blur(12px);
     color: var(--text);
     font-family: var(--font);
     overflow: hidden;
     user-select: none;
   }
   .handle {
-    height: 26px;
+    height: 22px;
     flex: none;
     display: flex;
     align-items: center;
     gap: 6px;
+    margin-bottom: 2px;
     padding: 0 6px;
-    border-radius: 8px;
+    border-radius: 7px;
     background: var(--bg-input);
     color: var(--text-dim);
-    font-size: 12px;
+    font-size: 11px;
     cursor: grab;
   }
   .handle:active {
@@ -133,28 +148,34 @@
   .list {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 2px;
+    /* Breathing room for the speaking ring's pulse halo (8px spread
+       around the avatar, only 5px of slack inside a 36px row):
+       without it overflow:hidden clips the halo on the first/last row.
+       The block padding is counted in PAD in core/overlay.ts. */
+    padding: 4px;
     overflow: hidden;
   }
   /* Row height/gap must match ROW_H/ROW_GAP in core/overlay.ts — the Rust
      window is sized from those constants. */
   .row {
-    height: 52px;
+    height: 36px;
     flex: none;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 8px;
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--bg) 55%, transparent);
+    gap: 8px;
+    padding: 0 8px 0 6px;
+    border-radius: 9px;
+    background: transparent;
     /* No speaking background on the row: the whole window lighting up
        read as the overlay itself flashing. The speaking indicator is the
        ring Avatar.svelte draws around the avatar only. */
+    animation: lv-rise-in 0.26s var(--ease-out) backwards;
   }
   .row.empty {
     justify-content: center;
     color: var(--text-dim);
-    font-size: 13px;
+    font-size: 12px;
   }
   .name {
     flex: 1;
@@ -162,14 +183,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
   }
   .badges {
     flex: none;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     color: var(--text-dim);
   }
   .badges .bad {
@@ -178,5 +199,29 @@
   }
   .badges > span {
     display: inline-flex;
+  }
+  .ping {
+    flex: none;
+    min-width: 34px;
+    text-align: right;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    transition: color 0.3s ease;
+  }
+  .ping small {
+    margin-left: 2px;
+    font-size: 9px;
+    font-weight: 500;
+    opacity: 0.7;
+  }
+  .ping.ok {
+    color: var(--ok);
+  }
+  .ping.warn {
+    color: #e0a400;
+  }
+  .ping.bad {
+    color: var(--danger);
   }
 </style>

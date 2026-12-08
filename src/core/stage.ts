@@ -707,6 +707,42 @@ export function ensureWindowPlacements(
   });
 }
 
+/** Re-derive aspect-locked windows' heights for a new canvas size. Rects
+ * are canvas fractions, so when the canvas aspect changes (OS window
+ * resize, cinema mode widening the stage) the stored h fraction suddenly
+ * no longer yields the locked 16:9 body — the window looks stretched
+ * until the next resize drag recomputes it. Width and x stay untouched
+ * (horizontal proportions survive); h follows from w (body = total minus
+ * header, clamped into the canvas) and y is clamped back inside. Minimized
+ * windows are normalized too, so restoring them keeps the aspect. Call
+ * from effects on canvas size changes, never during render. */
+export function normalizeAspectLockedWindows(stageW: number, stageH: number): void {
+  if (stageW <= 0 || stageH <= 0) return;
+  const patches: { key: string; h: number; y: number }[] = [];
+  for (const [key, win] of Object.entries(stageLayout.get().windows)) {
+    if (!win.aspectLocked) continue;
+    const wPx = win.w * stageW;
+    const hPx = Math.min(
+      stageH,
+      Math.max(WINDOW_HEADER_H + 20, (wPx * 9) / 16 + WINDOW_HEADER_H)
+    );
+    const h = hPx / stageH;
+    const y = Math.min(Math.max(0, win.y), Math.max(0, 1 - h));
+    if (Math.abs(h - win.h) > 1e-4 || Math.abs(y - win.y) > 1e-4) {
+      patches.push({ key, h, y });
+    }
+  }
+  if (patches.length === 0) return;
+  stageLayout.update((l) => {
+    const windows = { ...l.windows };
+    for (const p of patches) {
+      const cur = windows[p.key];
+      if (cur) windows[p.key] = { ...cur, h: p.h, y: p.y };
+    }
+    return { ...l, windows };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Cinema mode (hide side panels) — session-only, not persisted
 // ---------------------------------------------------------------------------

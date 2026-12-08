@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     leave,
+    quitApp,
     toggleCamera,
     toggleDeafen,
     toggleMute,
@@ -17,9 +18,13 @@
     type Settings
   } from '../core/settings';
   import { local, localStats, session } from '../core/state';
+  import { cubicOut } from 'svelte/easing';
+  import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
+  import LeaveDialog from './LeaveDialog.svelte';
+  import { ms } from './motion';
 
-  let { onsettings }: { onsettings: () => void } = $props();
+  let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
   const micOff = $derived(
     $local.muted || $local.deafened || $session.serverMuted || !$local.micAvailable
@@ -30,6 +35,9 @@
   // first and only then starts the capture. While already broadcasting,
   // the same button stops immediately.
   let showStreamMenu = $state(false);
+  // The leave button opens a choice (disconnect vs quit the app) instead
+  // of disconnecting immediately.
+  let showLeaveDialog = $state(false);
 
   const quality = $derived(resolveScreenQuality($settings));
 
@@ -82,30 +90,33 @@
       title={$session.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон'}
       onclick={toggleMute}
     >
-      <Icon name={micOff ? 'mic-off' : 'mic'} size={20} />
+      {#key micOff}<span class="swap"><Icon name={micOff ? 'mic-off' : 'mic'} size={20} /></span>{/key}
     </button>
     <button class="icon-btn" class:danger={$local.deafened} aria-pressed={$local.deafened} title="Звук" onclick={toggleDeafen}>
-      <Icon name={$local.deafened ? 'headphones-off' : 'headphones'} size={20} />
+      {#key $local.deafened}<span class="swap"><Icon name={$local.deafened ? 'headphones-off' : 'headphones'} size={20} /></span>{/key}
     </button>
-    <button class="icon-btn" class:active={$local.cam !== null} aria-pressed={$local.cam !== null} title="Камера" onclick={toggleCamera}>
-      <Icon name={$local.cam ? 'camera' : 'camera-off'} size={20} />
+    <button class="icon-btn" class:active={$local.cam !== null} class:live={$local.cam !== null} aria-pressed={$local.cam !== null} title="Камера" onclick={toggleCamera}>
+      {#key !!$local.cam}<span class="swap"><Icon name={$local.cam ? 'camera' : 'camera-off'} size={20} /></span>{/key}
     </button>
 
     <div class="screen-wrap">
       <button
         class="icon-btn"
         class:active={$local.screen !== null}
+        class:live={$local.screen !== null}
         class:armed={showStreamMenu}
         aria-pressed={$local.screen !== null}
         title="Демонстрация экрана"
         onclick={onScreenButton}
       >
-        <Icon name={$local.screen ? 'monitor' : 'monitor-off'} size={20} />
+        {#key !!$local.screen}<span class="swap"><Icon name={$local.screen ? 'monitor' : 'monitor-off'} size={20} /></span>{/key}
       </button>
 
       {#if showStreamMenu}
         <div
           class="stream-popover panel"
+          in:fly={{ y: 14, duration: ms(240), easing: cubicOut }}
+          out:fade={{ duration: ms(130) }}
           role="dialog"
           aria-label="Настройки трансляции экрана"
           tabindex="-1"
@@ -208,13 +219,25 @@
     >
       <Icon name="pin" size={20} />
     </button>
-    <button class="icon-btn" title="Настройки" onclick={onsettings}><Icon name="settings" size={20} /></button>
-    <button class="icon-btn danger" title="Выйти" onclick={leave}><Icon name="leave" size={20} /></button>
+    <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
+    <button class="icon-btn danger" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
   </div>
 </div>
 
+{#if showLeaveDialog}
+  <LeaveDialog
+    onclose={() => (showLeaveDialog = false)}
+    ondisconnect={() => {
+      showLeaveDialog = false;
+      void leave();
+    }}
+    onquit={() => void quitApp()}
+  />
+{/if}
+
 <style>
   .bar {
+    animation: lv-bar-in 0.5s var(--ease-out) 0.08s backwards;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -231,11 +254,22 @@
     padding: 4px 10px;
     border-radius: 999px;
     border: 1px solid var(--border);
+    transition:
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      color 0.18s ease,
+      box-shadow 0.25s ease;
   }
   .ptt.on {
     background: var(--ok);
     border-color: var(--ok);
     color: #fff;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 26%, transparent);
+  }
+  .swap {
+    display: inline-grid;
+    place-items: center;
+    animation: lv-icon-swap 0.3s var(--ease-spring) backwards;
   }
   .screen-wrap {
     position: relative;

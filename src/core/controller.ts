@@ -1,3 +1,5 @@
+import { exit } from '@tauri-apps/api/app';
+import { isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
@@ -408,17 +410,29 @@ async function registerBindings(): Promise<void> {
     });
   }
   if (s.overlayKey) {
-    // Debounced: a held key can repeat the global-hotkey press, and a
-    // toggle flipping several times a second just flickers the overlay.
+    // A held key auto-repeats the global-hotkey press, and a toggle
+    // flipping several times a second just flickers the overlay — so
+    // repeat presses are ignored while the key is physically down. A
+    // deliberate re-press after release toggles immediately (the old
+    // fixed 400ms window ate those and read as "the hotkey lags").
+    let held = false;
     let lastToggleAt = 0;
     list.push({
       combo: s.overlayKey,
       down: () => {
         if (capturing.get()) return;
         const now = Date.now();
-        if (now - lastToggleAt < 400) return;
+        // Auto-repeat while held; the 1s cap recovers if a release event
+        // was ever missed (held would otherwise stick forever).
+        if (held && now - lastToggleAt < 1000) return;
+        held = true;
+        // Swallow a same-press double-fire from the plugin, nothing more.
+        if (now - lastToggleAt < 100) return;
         lastToggleAt = now;
         toggleOverlay();
+      },
+      up: () => {
+        held = false;
       }
     });
   }
@@ -1687,6 +1701,17 @@ export async function leave(): Promise<void> {
   await teardown(null, activeGeneration);
 }
 
+/** Exit LanVoice completely (same as the tray's «Выход»). Unlike closing
+ * the window — which main.rs intercepts to hide into the tray — this
+ * terminates the process, tray icon included. */
+export async function quitApp(): Promise<void> {
+  if (isTauri()) {
+    await exit(0).catch(() => undefined);
+    return;
+  }
+  window.close();
+}
+
 export function joinChannel(id: string): void {
   if (id !== session.get().channel) void post({ type: 'join_channel', payload: { channel: id } });
 }
@@ -1796,6 +1821,10 @@ export async function toggleScreen(): Promise<void> {
   return serializeMedia(toggleScreenLocked);
 }
 
+/** How long the native screen-picker may stay unanswered before we treat
+ * it as wedged (see toggleScreenLocked). */
+const SCREEN_PICKER_TIMEOUT_MS = 60_000;
+
 async function toggleScreenLocked(): Promise<void> {
   if (local.get().screen) {
     await stopScreenLocked();
@@ -1803,13 +1832,47 @@ async function toggleScreenLocked(): Promise<void> {
   }
   const quality = effectiveScreenQuality();
   const wantAudio = settings.get().screenAudio;
+  // The picker is native Chromium/WebView2 UI outside our JS. Occasionally
+  // it wedges — an invisible modal grab, or a getDisplayMedia promise that
+  // never settles after cancel — and without a timeout that pending
+  // promise would wedge serializeMedia's queue forever: every later
+  // camera/screen/mic-restart operation would hang behind it.
+  const acquiring = acquireScreen(quality, wantAudio);
+  let pickerTimer: number | undefined;
   try {
-    screenStream = await acquireScreen(quality, wantAudio);
+    screenStream = await Promise.race([
+      acquiring,
+      new Promise<never>((_, reject) => {
+        pickerTimer = window.setTimeout(
+          () => reject(new DOMException('timeout', 'TimeoutError')),
+          SCREEN_PICKER_TIMEOUT_MS
+        );
+      })
+    ]);
   } catch (e) {
-    if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
+    if (e instanceof DOMException && e.name === 'TimeoutError') {
+      // A late resolution must not leak a live capture nobody owns.
+      acquiring.then(
+        (s) => stopStream(s),
+        () => undefined
+      );
+      notice(
+        'Окно выбора экрана не ответило. Если оно где-то открыто — закройте его (Alt+Tab) и попробуйте ещё раз.'
+      );
+    } else if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
       notice(`Не удалось начать демонстрацию экрана: ${errorText(e)}`);
     }
+    // The native picker can leave the renderer with a stuck mouse button
+    // (the pointerup of the launching click happened while the picker was
+    // modal): I-beam cursor, further clicks eaten as a text-selection
+    // drag. Clear the selection and cycle focus as a best-effort reset —
+    // a still-open invisible picker itself can only be closed via Alt+Tab.
+    window.getSelection()?.removeAllRanges();
+    window.blur();
+    window.focus();
     return;
+  } finally {
+    window.clearTimeout(pickerTimer);
   }
   const video = screenStream.getVideoTracks()[0];
   const audio = screenStream.getAudioTracks()[0] ?? null;

@@ -788,4 +788,22 @@
     white-space: nowrap;
     text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
   }
+  .form > * {
+    animation: lv-rise-in 0.34s var(--ease-out) backwards;
+  }
+  .form > :nth-child(2) {
+    animation-delay: 0.04s;
+  }
+  .form > :nth-child(3) {
+    animation-delay: 0.08s;
+  }
+  .form > :nth-child(4) {
+    animation-delay: 0.12s;
+  }
+  .form > :nth-child(5) {
+    animation-delay: 0.16s;
+  }
+  .form > :nth-child(n + 6) {
+    animation-delay: 0.2s;
+  }
 </style>

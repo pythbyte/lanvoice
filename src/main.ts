@@ -21,27 +21,52 @@ const isOverlay = appWindow?.label === 'overlay';
 // main window it would kill the per-theme body backgrounds (see that file).
 if (isOverlay) document.documentElement.classList.add('overlay-window');
 let appliedTheme: ThemeId | null = null;
+let themeSwitchTimer: number | undefined;
 
 settings.subscribe((s) => {
-  document.documentElement.dataset.theme = s.theme;
+  const root = document.documentElement;
   if (isOverlay) {
     // Transparent window: no UI zoom (the window is sized in logical px)
     // and no tray/tint side effects (those belong to the main window).
+    root.dataset.theme = s.theme;
     return;
   }
   // Whole-interface scaling via CSS zoom: every px size (fonts, paddings,
   // icon attributes) scales proportionally, nothing reflows squeezed.
-  document.documentElement.style.zoom = String(s.uiScale);
+  root.style.zoom = String(s.uiScale);
   if (s.theme === appliedTheme) return;
+  // Плавная смена темы: класс с переходом нужно включить и зафиксировать
+  // перерасчётом стилей ДО смены data-theme, иначе браузер склеит оба
+  // изменения в один кадр и переход переменных не запустится (или
+  // стартует рывком). Первая тема после старта приложения не анимируется.
+  const animate =
+    appliedTheme !== null &&
+    !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (animate) {
+    root.classList.add('theme-switching');
+    void root.offsetHeight;
+  }
+  root.dataset.theme = s.theme;
   appliedTheme = s.theme;
-  document.documentElement.style.setProperty('--chat-pattern', chatPatternUrl(s.theme));
-  document.documentElement.style.setProperty('--chat-pattern-opacity', chatPatternOpacity(s.theme));
+  root.style.setProperty('--chat-pattern', chatPatternUrl(s.theme));
+  root.style.setProperty('--chat-pattern-opacity', chatPatternOpacity(s.theme));
   const scheme = themeScheme(s.theme);
   // Keep the WebView2 color scheme in sync with the app theme so that
   // native UI (like the screen-share picker) matches light/dark mode.
   void appWindow?.setTheme(scheme).catch(() => undefined);
   // Tint the tray icon with the theme accent.
   void ipc.setTrayIconColor(themeAccent(s.theme)).catch(() => undefined);
+  if (animate) {
+    window.clearTimeout(themeSwitchTimer);
+    // Длительность перехода — --theme-switch-dur в theme.css (0.5s);
+    // класс снимаем с запасом, чтобы переход точно завершился. При
+    // повторной смене темы таймер перезапускается, а transition на
+    // переменных плавно перенацеливается с текущего значения.
+    themeSwitchTimer = window.setTimeout(
+      () => root.classList.remove('theme-switching'),
+      580
+    );
+  }
 });
 
 // Suppress the WebView's built-in menu (video controls, reload, etc.),

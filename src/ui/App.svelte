@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fade } from 'svelte/transition';
   import { isTauri } from '@tauri-apps/api/core';
   import { LogicalSize } from '@tauri-apps/api/dpi';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -11,8 +12,25 @@
   import Room from './Room.svelte';
   import Settings from './Settings.svelte';
   import TitleBar from './TitleBar.svelte';
+  import { leaveScreen, ms } from './motion';
 
   let showSettings = $state(false);
+  // Opened from the own participant card: Settings shows the profile
+  // fields only (no tab bar, no other sections).
+  let settingsProfileOnly = $state(false);
+
+  function openSettings(profileOnly = false): void {
+    settingsProfileOnly = profileOnly;
+    showSettings = true;
+  }
+
+  const screen = $derived(
+    $session.status === 'online' || $session.status === 'reconnecting'
+      ? 'room'
+      : !$settings.onboardingDone
+        ? 'setup'
+        : 'connect'
+  );
 
   // Debug re-entry into the first-run wizard (Settings -> Profile ->
   // "Отладка"). Deliberately NOT settings.onboardingDone = false: that flag
@@ -95,6 +113,13 @@
     const minW = Math.round((full ? 860 : 420) * scale);
     const minH = Math.round((full ? 560 : 480) * scale);
     try {
+      // A maximized window gets its size from the work area, so it cannot
+      // squeeze below the new minimum — but raising the min size here
+      // makes Windows restore the window out of the maximized state
+      // mid-drag of the scale slider (it jumps back to its pre-maximize
+      // rect). Skip while maximized; on unmaximize the OS clamps the
+      // restored rect to whatever minimum is current then.
+      if (await appWindow.isMaximized()) return;
       await appWindow.setMinSize(new LogicalSize(minW, minH));
       const factor = await appWindow.scaleFactor();
       const logical = (await appWindow.innerSize()).toLogical(factor);
@@ -134,13 +159,17 @@
 <div class="app">
   <TitleBar />
   <div class="content">
-    {#if $session.status === 'online' || $session.status === 'reconnecting'}
-      <Room onsettings={() => (showSettings = true)} />
-    {:else if !$settings.onboardingDone}
-      <FirstRunSetup />
-    {:else}
-      <ConnectScreen />
-    {/if}
+    {#key screen}
+      <div class="screen-host" out:leaveScreen>
+        {#if screen === 'room'}
+          <Room onsettings={openSettings} />
+        {:else if screen === 'setup'}
+          <FirstRunSetup />
+        {:else}
+          <ConnectScreen />
+        {/if}
+      </div>
+    {/key}
   </div>
 </div>
 
@@ -148,13 +177,14 @@
 
 {#if showSettings}
   <Settings
+    profileOnly={settingsProfileOnly}
     onclose={() => (showSettings = false)}
     ondebugfirstrun={openDebugFirstRun}
   />
 {/if}
 
 {#if debugFirstRun && $settings.developerMode}
-  <div class="debug-first-run">
+  <div class="debug-first-run" transition:fade={{ duration: ms(180) }}>
     <FirstRunSetup onexit={closeDebugFirstRun} onfinish={closeDebugFirstRun} />
   </div>
 {/if}
@@ -166,8 +196,13 @@
     flex-direction: column;
   }
   .content {
+    position: relative;
     flex: 1;
     min-height: 0;
+  }
+  .screen-host {
+    height: 100%;
+    animation: lv-screen-in 0.34s var(--ease-out) backwards;
   }
   .debug-first-run {
     position: fixed;

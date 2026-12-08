@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { cubicIn } from 'svelte/easing';
+  import { fade, scale } from 'svelte/transition';
+  import { ms } from './motion';
+  import { onMount, untrack } from 'svelte';
   import {
     refreshDevices,
     setMonitor,
@@ -17,19 +20,24 @@
 
   type Tab = 'profile' | 'audio' | 'keys' | 'look' | 'net';
 
-  let { onclose, ondebugfirstrun }: { onclose: () => void; ondebugfirstrun?: () => void } =
-    $props();
+  let {
+    onclose,
+    ondebugfirstrun,
+    profileOnly = false
+  }: { onclose: () => void; ondebugfirstrun?: () => void; profileOnly?: boolean } = $props();
 
   const tabs: { id: Tab; label: string }[] = [
-    { id: 'profile', label: 'Профиль' },
     { id: 'audio', label: 'Звук' },
     { id: 'keys', label: 'Клавиши' },
     { id: 'look', label: 'Оформление' },
+    { id: 'profile', label: 'Профиль' },
     { id: 'net', label: 'Сеть' }
   ];
 
   let modalEl = $state<HTMLDivElement>();
-  let tab = $state<Tab>('profile');
+  // Opened from the own participant card: profile fields only, no tabs.
+  // (Initial value only — the modal remounts on every open.)
+  let tab = $state<Tab>(untrack(() => (profileOnly ? 'profile' : 'audio')));
   // HotkeySettings reports capture state so Escape cancels the capture
   // instead of closing this modal (see onKey below).
   let keysCapturing = $state(false);
@@ -88,9 +96,15 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="backdrop" role="presentation" onclick={onclose}>
+<div
+  class="backdrop"
+  role="presentation"
+  onclick={onclose}
+  out:fade|global={{ duration: ms(160) }}
+>
   <div
     class="modal panel"
+    out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     role="dialog"
     aria-modal="true"
     tabindex="-1"
@@ -99,15 +113,19 @@
     onkeydown={trapTab}
   >
     <div class="head">
-      <h2>Настройки</h2>
-      <button class="btn small" onclick={onclose}>Закрыть</button>
+      <h2>{profileOnly ? 'Профиль' : 'Настройки'}</h2>
+      <button class="icon-btn small" title="Закрыть" aria-label="Закрыть" onclick={onclose}>
+        <Icon name="close" size={16} />
+      </button>
     </div>
 
-    <div class="tabs">
-      {#each tabs as t (t.id)}
-        <button class:active={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>
-      {/each}
-    </div>
+    {#if !profileOnly}
+      <div class="tabs">
+        {#each tabs as t (t.id)}
+          <button class:active={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>
+        {/each}
+      </div>
+    {/if}
 
     <div class="content">
       {#if tab === 'profile'}
@@ -351,34 +369,21 @@
         </div>
       {:else}
         <label>
-          <span class="dim">Масштаб интерфейса</span>
-          <select
-            class="input"
-            value={String($settings.uiScale)}
-            onchange={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) })}
-          >
-            <option value="0.75">75%</option>
-            <option value="0.8">80%</option>
-            <option value="0.85">85%</option>
-            <option value="0.9">90%</option>
-            <option value="0.95">95%</option>
-            <option value="1">100%</option>
-            <option value="1.05">105%</option>
-            <option value="1.1">110%</option>
-            <option value="1.15">115%</option>
-            <option value="1.2">120%</option>
-            <option value="1.25">125%</option>
-          </select>
+          <span class="dim">Масштаб интерфейса: {Math.round($settings.uiScale * 100)}%</span>
+          <input
+            type="range"
+            min="75"
+            max="125"
+            step="5"
+            value={Math.round($settings.uiScale * 100)}
+            oninput={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) / 100 })}
+          />
         </label>
         <div class="dim small-text">
           Масштаб применяется пропорционально ко всему интерфейсу. Минимальный размер окна растёт вместе с масштабом, чтобы элементы не сжимались и не перекрывались.
         </div>
         <div class="box">
           <b>Оверлей участников</b>
-          <label class="check">
-            <input type="checkbox" checked={$settings.overlayEnabled} onchange={(e) => updateSettings({ overlayEnabled: e.currentTarget.checked })} />
-            Показывать поверх других окон
-          </label>
           <div class="dim small-text">
             Небольшое окно с аватарками и статусами участников текущего канала
             поверх игр и приложений. Видео в оверлее нет — только аватарки,
@@ -393,14 +398,16 @@
               <option value="bottom-right">Снизу справа</option>
             </select>
           </label>
-          <label class="check">
-            <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
-            Пропускать клики мыши (click-through)
-          </label>
-          <div class="dim small-text">
-            Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
-            можно перетаскивать за верхнюю полоску.
-          </div>
+          {#if $settings.developerMode}
+            <label class="check">
+              <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
+              Пропускать клики мыши (click-through)
+            </label>
+            <div class="dim small-text">
+              Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
+              можно перетаскивать за верхнюю полоску.
+            </div>
+          {/if}
           <label>
             <!-- Stored as opacity (0.4..1); the slider speaks transparency
                  (0..60%), so right = more transparent, as labeled. -->
@@ -494,7 +501,11 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding-right: 4px;
+    /* Breathing room for the focus glow (box-shadow spread 3px, outline
+       2px + 2px offset): this scroll container clips descendants at its
+       padding box, and with no left padding the glow was cut off on the
+       left edge of full-width fields. */
+    padding: 6px 6px 14px;
   }
   label {
     display: flex;

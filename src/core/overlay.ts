@@ -3,7 +3,7 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import type { ThemeId } from '../theme/themes';
 import { ipc } from './ipc';
 import { settings } from './settings';
-import { local, peers, session } from './state';
+import { local, peerStats, peers, session } from './state';
 
 /**
  * Main-window side of the participants overlay.
@@ -44,6 +44,7 @@ export interface OverlayParticipant {
   screen: boolean;
   admin: boolean;
   isSelf: boolean;
+  pingMs: number | null;
 }
 
 export interface OverlaySnapshot {
@@ -53,12 +54,19 @@ export interface OverlaySnapshot {
   clickThrough: boolean;
 }
 
-export const OVERLAY_WIDTH = 288;
+/** Must match the overlay window width in tauri.conf.json. */
+export const OVERLAY_WIDTH = 256;
 /** Drag-handle strip height, only present in interactive mode. */
-const HEADER_H = 30;
-const PAD = 16;
-const ROW_H = 52;
-const ROW_GAP = 4;
+const HEADER_H = 26;
+/* Total vertical padding inside the window: panel border (2) + panel
+   padding (12) + .list block padding in Overlay.svelte (8). The list
+   padding gives the speaking ring's pulse halo room: the halo spreads
+   8px around the 26px avatar, but a 36px row only leaves 5px above and
+   below it, so without the padding .list's overflow:hidden clipped the
+   ring on the first/last row (visible already with a single user). */
+const PAD = 22;
+const ROW_H = 36;
+const ROW_GAP = 2;
 const MAX_H = 560;
 
 /** Logical window height for `count` rows (header only when interactive). */
@@ -86,11 +94,14 @@ function buildParticipants(): OverlayParticipant[] {
       camera: loc.cam !== null,
       screen: loc.screen !== null,
       admin: ses.admin,
-      isSelf: true
+      isSelf: true,
+      pingMs: null
     }
   ];
+  const stats = peerStats.get();
   for (const p of Object.values(peers.get())) {
     if (p.channel !== ses.channel) continue;
+    const rtt = stats[p.id]?.rttMs ?? null;
     list.push({
       key: p.clientId || p.id,
       name: p.name,
@@ -103,7 +114,8 @@ function buildParticipants(): OverlayParticipant[] {
       camera: p.state.camera,
       screen: p.state.screen,
       admin: p.admin,
-      isSelf: false
+      isSelf: false,
+      pingMs: rtt === null ? null : Math.round(rtt)
     });
   }
   return list;
@@ -165,7 +177,10 @@ function syncOverlay(force = false, fullAvatars = false): void {
     // that missed the original would still leave it without avatars.
     clearResendTimers();
     if (visible) {
-      resendTimers = [350, 1200].map((ms) =>
+      // First resend is early on purpose: if the snapshot above raced the
+      // webview listener, participants would otherwise only fill in at
+      // 350ms and the hotkey would feel laggy.
+      resendTimers = [80, 1200].map((ms) =>
         window.setTimeout(() => {
           lastJson = '';
           syncOverlay(false, true);
@@ -207,7 +222,7 @@ function syncOverlay(force = false, fullAvatars = false): void {
 /** Wire the stores to the overlay. Call once, from the main window only. */
 export function startOverlaySync(): void {
   if (!isTauri()) return;
-  for (const store of [peers, session, local, settings]) {
+  for (const store of [peers, peerStats, session, local, settings]) {
     store.subscribe(() => syncOverlay());
   }
   // The overlay announces itself on mount/reload: full resync (avatars
