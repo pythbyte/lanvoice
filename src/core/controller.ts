@@ -144,6 +144,15 @@ interface PeerAdaptState {
 }
 const peerAdapt = new Map<string, PeerAdaptState>();
 const ADAPT_GRACE_MS = 6_000;
+/** Last-known ping per peer, for DISPLAY only (see mergeHeldPing): polls
+ * run every 2 s and a single poll can come back without any RTT sample
+ * (Chromium omits currentRoundTripTime on some polls/routes, or one
+ * peer's getStats hiccups) — without a holdout the channel badge blinked
+ * out on stable links. A peer that actually leaves/drops is removed
+ * immediately (dropLink / stopRoomMedia); the TTL only bounds how long a
+ * genuinely sample-less link keeps showing its last measured ping. */
+const lastPingMs = new Map<string, { ms: number; at: number }>();
+const PING_HOLD_MS = 60_000;
 // Reconnect state: parameters of the last manual connect, kept so an
 // established session can be re-opened verbatim after a network drop. The
 // token cancels the retry loop (manual leave, Denied, or a fresh connect);
@@ -494,6 +503,7 @@ function dropLink(id: string): void {
   setBroadcastViewer('screen', id, false);
   setBroadcastViewer('cam', id, false);
   peerAdapt.delete(id);
+  lastPingMs.delete(id);
   rtc?.close(id);
   peerStats.update((all) => {
     if (!(id in all)) return all;
@@ -669,6 +679,42 @@ function evaluatePeerAdaptation(stats: Record<string, PeerStats>): void {
   }
 }
 
+/** Fill in missing ping values from the last-known samples (bounded by
+ * PING_HOLD_MS) so a poll that happens to carry no RTT for a peer does not
+ * erase their ping badge. Peers whose whole stats entry is missing this
+ * poll (a failed getStats) keep their previous entry while the hold lasts.
+ * Quality adaptation must NOT use this merged view — it is evaluated on
+ * the fresh stats before merging (pollCallStats). */
+function mergeHeldPing(
+  fresh: Record<string, PeerStats>
+): Record<string, PeerStats> {
+  const now = Date.now();
+  const prev = peerStats.get();
+  const out: Record<string, PeerStats> = {};
+  for (const [id, s] of Object.entries(fresh)) {
+    if (s.rttMs !== null) {
+      lastPingMs.set(id, { ms: s.rttMs, at: now });
+      out[id] = s;
+      continue;
+    }
+    const held = lastPingMs.get(id);
+    if (held && now - held.at <= PING_HOLD_MS) {
+      out[id] = { ...s, rttMs: held.ms };
+    } else {
+      if (held) lastPingMs.delete(id);
+      out[id] = s;
+    }
+  }
+  // Whole entry missing this poll: keep the previous one under the same hold.
+  for (const [id, s] of Object.entries(prev)) {
+    if (id in out) continue;
+    const held = lastPingMs.get(id);
+    if (held && now - held.at <= PING_HOLD_MS && s.rttMs !== null) out[id] = s;
+    else if (held) lastPingMs.delete(id);
+  }
+  return out;
+}
+
 async function pollCallStats(): Promise<void> {
   if (statsPolling || !rtc) return;
   statsPolling = true;
@@ -676,10 +722,13 @@ async function pollCallStats(): Promise<void> {
     const stats = await rtc.pollStats();
     // The manager may have been torn down while awaiting.
     if (!rtc) return;
-    // Evaluate first so the aggregated adapt level reflects this poll.
+    // Evaluate first (on fresh values only, so a held ping never drives
+    // adaptation) so the aggregated adapt level reflects this poll; the
+    // store then gets the display view with last-known pings held over.
     evaluatePeerAdaptation(stats);
-    peerStats.set(stats);
-    localStats.set(aggregateLocalStats(stats));
+    const displayStats = mergeHeldPing(stats);
+    peerStats.set(displayStats);
+    localStats.set(aggregateLocalStats(displayStats));
   } catch (e) {
     console.error('stats poll failed', e);
   } finally {
@@ -1247,6 +1296,7 @@ async function stopRoomMedia(): Promise<void> {
   stopTicker();
   stopStatsTicker();
   peerAdapt.clear();
+  lastPingMs.clear();
   peerStats.set({});
   localStats.set({ ...initialLocalStats });
   await clearBindings();
