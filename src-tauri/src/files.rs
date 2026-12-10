@@ -475,11 +475,15 @@ pub async fn p2p_read_share(
 }
 
 #[tauri::command]
-pub async fn p2p_begin_part(app: AppHandle, id: String) -> Result<u64, String> {
+pub async fn p2p_begin_part(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<u64, String> {
     if !is_token(&id) {
         return Err("Некорректный идентификатор загрузки".into());
     }
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
@@ -498,7 +502,11 @@ pub async fn p2p_begin_part(app: AppHandle, id: String) -> Result<u64, String> {
 }
 
 #[tauri::command]
-pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+pub async fn p2p_write_part(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
     let header = |name: &str| -> Result<String, String> {
         request
             .headers()
@@ -520,7 +528,7 @@ pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) ->
     if offset.saturating_add(data.len() as u64) > MAX_DOWNLOAD_BYTES {
         return Err("Файл слишком большой".into());
     }
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -537,6 +545,7 @@ pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) ->
 #[tauri::command]
 pub async fn p2p_finish_part(
     app: AppHandle,
+    state: State<'_, AppState>,
     id: String,
     name: String,
     hash: String,
@@ -546,7 +555,7 @@ pub async fn p2p_finish_part(
         return Err("Некорректный идентификатор загрузки".into());
     }
     let hash = normalize_hash(&hash)?;
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     let temp = part_path(&dir, &id);
     let received = tokio::fs::metadata(&temp)
         .await
@@ -742,12 +751,57 @@ fn validate_download_url(url: &str, fingerprint: &str) -> Result<ParsedDownload,
     })
 }
 
-fn download_dir(app: &AppHandle) -> Result<PathBuf, String> {
+/// The built-in download folder: system Downloads/LanVoice. Used whenever
+/// the user has not picked a custom folder in Settings -> Профиль.
+fn builtin_download_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .download_dir()
         .map_err(|e| e.to_string())?
         .join("LanVoice"))
+}
+
+/// The effective download folder: the user-chosen one when set (synced from
+/// the frontend setting), otherwise the default. Every download path
+/// resolves through here at the moment it starts, so a folder change
+/// applies to new downloads (an already-running HTTPS download keeps the
+/// folder it captured at its start).
+fn download_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
+    if let Some(dir) = state.download_dir.lock().unwrap().clone() {
+        return Ok(dir);
+    }
+    builtin_download_dir(app)
+}
+
+/// Frontend: show the built-in folder in Settings while no custom one is set.
+#[tauri::command]
+pub fn default_download_dir(app: AppHandle) -> Result<String, String> {
+    Ok(builtin_download_dir(&app)?
+        .to_string_lossy()
+        .into_owned())
+}
+
+/// Frontend: sync the persisted `downloadDir` setting (''/None = default).
+/// Only absolute paths are accepted — the picker always produces one, and a
+/// relative path would silently depend on the process working directory.
+#[tauri::command]
+pub fn set_download_dir(state: State<'_, AppState>, dir: Option<String>) -> Result<(), String> {
+    let dir = dir.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+    let mut slot = state.download_dir.lock().unwrap();
+    match dir {
+        None => {
+            *slot = None;
+            Ok(())
+        }
+        Some(d) => {
+            let path = PathBuf::from(d);
+            if !path.is_absolute() {
+                return Err("Папка загрузок должна быть абсолютным путём".into());
+            }
+            *slot = Some(path);
+            Ok(())
+        }
+    }
 }
 
 /// Deterministic `.part` path per download id, so a later attempt can
@@ -1071,7 +1125,7 @@ async fn download_inner(
             }
         }
     }
-    let dir = download_dir(app)?;
+    let dir = download_dir(app, state)?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
@@ -1154,7 +1208,7 @@ pub async fn cancel_download(
         ctl.cancel.store(true, Ordering::Relaxed);
         return Ok(());
     }
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     let _ = tokio::fs::remove_file(part_path(&dir, &id)).await;
     Ok(())
 }

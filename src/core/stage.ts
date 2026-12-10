@@ -1,6 +1,6 @@
 import { toggleCamera, toggleScreen, watch, watchCam } from './controller';
 import { resolveScreenQuality, settings } from './settings';
-import { local, localStats, peers, peerStats, session } from './state';
+import { broadcastViewers, local, localStats, peers, peerStats, session } from './state';
 import { writable } from './store';
 
 /**
@@ -57,6 +57,16 @@ export interface StageTile {
   clientId: string;
   stats?: TileStats | null;
   preset?: string;
+  /** For our own tiles: who is watching this broadcast right now (resolved
+   * from broadcastViewers + peers). Empty/absent on remote tiles. */
+  viewers?: TileViewer[];
+}
+
+export interface TileViewer {
+  id: string;
+  name: string;
+  avatar: string | null;
+  speaking: boolean;
 }
 
 export interface StreamOffer {
@@ -94,6 +104,18 @@ function stableKey(clientId: string, peerId: string, kind: StreamKind): string {
   return `${clientId || `peer-${peerId}`}:${kind}`;
 }
 
+/** Resolve tracked viewer ids to display info; ids whose peer is gone are
+ * dropped (the controller also removes them on leave/link-drop). */
+function resolveViewers(tracked: Record<string, boolean>): TileViewer[] {
+  const all = peers.get();
+  const out: TileViewer[] = [];
+  for (const id of Object.keys(tracked)) {
+    const p = all[id];
+    if (p) out.push({ id, name: p.name, avatar: p.avatar, speaking: p.speaking });
+  }
+  return out;
+}
+
 function recomputeStage(): void {
   const ses = session.get();
   const set = settings.get();
@@ -109,6 +131,7 @@ function recomputeStage(): void {
     return q.height > 0 ? `${q.height}p` : '';
   })();
 
+  const trackedViewers = broadcastViewers.get();
   const tiles: StageTile[] = [];
   if (loc.screen) {
     const s = ls.screen;
@@ -123,6 +146,7 @@ function recomputeStage(): void {
       peerId: '',
       clientId: set.clientId,
       preset: localPreset,
+      viewers: resolveViewers(trackedViewers.screen),
       stats: {
         rttMs: ls.rttMs,
         lossPct: ls.lossPct,
@@ -145,6 +169,7 @@ function recomputeStage(): void {
       mirror: true,
       peerId: '',
       clientId: set.clientId,
+      viewers: resolveViewers(trackedViewers.cam),
       stats: {
         rttMs: ls.rttMs,
         lossPct: ls.lossPct,
@@ -271,7 +296,7 @@ function recomputeStage(): void {
   stageVisible.set(tiles.length > 0 || wantsWatch);
 }
 
-for (const store of [peers, session, local, localStats, peerStats, settings]) {
+for (const store of [peers, session, local, localStats, peerStats, settings, broadcastViewers]) {
   store.subscribe(recomputeStage);
 }
 

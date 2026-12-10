@@ -73,6 +73,11 @@ pub struct AppState {
     /// via `take_pending_invite`; later arrivals come as `invite-link`
     /// events and are also stored here until consumed.
     pub pending_invite: Mutex<Option<String>>,
+    /// User-chosen folder for incoming files (Settings -> Профиль). None =
+    /// the default Downloads/LanVoice. Set from the frontend via
+    /// `set_download_dir` (synced from the persisted setting on init);
+    /// read by every download path in files.rs through `download_dir`.
+    pub download_dir: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {

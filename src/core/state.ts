@@ -235,3 +235,14 @@ export const mentionInsert = writable<{ name: string; nonce: number } | null>(nu
  * (switches to the by-code tab and joins). Nonce distinguishes repeats. */
 export const pendingInvite = writable<{ code: string; nonce: number } | null>(null);
 export const menu = writable<{ id: string; x: number; y: number } | null>(null);
+/** Who is currently watching OUR broadcast, per kind: peer ids that sent
+ * `watch` for our screen/camera (record peerId -> true). Maintained by
+ * the controller from incoming watch messages and cleared when a viewer
+ * leaves/unsubscribes, when our share (re)starts, and on session teardown.
+ * stage.ts resolves these ids to names/avatars for the tiny viewer
+ * thumbnails on the local tile; ids of peers that are gone are filtered
+ * out there, so a stale id can never render. */
+export const broadcastViewers = writable<{
+  screen: Record<string, boolean>;
+  cam: Record<string, boolean>;
+}>({ screen: {}, cam: {} });

@@ -145,6 +145,11 @@ export const ipc = {
     hash: string
   ) => invoke<DownloadOutcome>('download_file', { id, url, urls, name, fingerprint, hash }),
   pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
+  /** Built-in folder (Downloads/LanVoice), shown in Settings when the user
+   * has not picked a custom download folder. */
+  defaultDownloadDir: () => invoke<string>('default_download_dir'),
+  /** Sync the persisted download folder to Rust; null = built-in default. */
+  setDownloadDir: (dir: string | null) => invoke<void>('set_download_dir', { dir }),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
   savePastedImage: (data: number[], ext: string) =>

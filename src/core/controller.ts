@@ -53,6 +53,7 @@ import {
 } from './settings';
 import {
   authorAvatars,
+  broadcastViewers,
   capturing,
   channels,
   chat,
@@ -468,7 +469,30 @@ function notifyCameraStarted(name: string): void {
   void showDesktopNotification(`${name} включил камеру`, 'Веб-камера включена');
 }
 
+/** Track one of our viewers (incoming `watch` for our own broadcast) so the
+ * local tile can show who is watching. Clearing on (re)start is done by the
+ * toggle paths; dropLink below removes a viewer whose link is gone. */
+function setBroadcastViewer(kind: 'screen' | 'cam', peerId: string, on: boolean): void {
+  if (!peerId) return;
+  broadcastViewers.update((v) => {
+    if (on === !!v[kind][peerId]) return v;
+    const nextKind = { ...v[kind] };
+    if (on) nextKind[peerId] = true;
+    else delete nextKind[peerId];
+    return { ...v, [kind]: nextKind };
+  });
+}
+
+function clearBroadcastViewers(kind?: 'screen' | 'cam'): void {
+  broadcastViewers.update((v) => {
+    if (!kind) return { screen: {}, cam: {} };
+    return Object.keys(v[kind]).length ? { ...v, [kind]: {} } : v;
+  });
+}
+
 function dropLink(id: string): void {
+  setBroadcastViewer('screen', id, false);
+  setBroadcastViewer('cam', id, false);
   peerAdapt.delete(id);
   rtc?.close(id);
   peerStats.update((all) => {
@@ -1193,8 +1217,10 @@ async function handle(env: Envelope): Promise<void> {
     }
     case 'watch':
       if (env.payload.media === 'cam') {
+        setBroadcastViewer('cam', env.payload.from, env.payload.watch);
         rtc?.setCamViewer(env.payload.from, env.payload.watch);
       } else {
+        setBroadcastViewer('screen', env.payload.from, env.payload.watch);
         rtc?.setViewer(env.payload.from, env.payload.watch);
       }
       return;
@@ -1217,6 +1243,7 @@ async function handle(env: Envelope): Promise<void> {
  * describe the session (peers, chat, local flags) are reset by the caller,
  * which differs between a terminal teardown and a reconnect drop. */
 async function stopRoomMedia(): Promise<void> {
+  clearBroadcastViewers();
   stopTicker();
   stopStatsTicker();
   peerAdapt.clear();
@@ -1457,6 +1484,7 @@ function routeInviteCode(raw: string): void {
 export async function init(): Promise<void> {
   if (started) return;
   started = true;
+  void syncDownloadDir();
   await ipc.onMessage((env, generation) => {
     queue = queue
       .then(() => {
@@ -1762,6 +1790,7 @@ async function toggleCameraLocked(): Promise<void> {
     stopStream(camStream);
     camStream = null;
     local.update((l) => ({ ...l, cam: null }));
+    clearBroadcastViewers('cam');
     rtc?.setCamera(null);
     playSound('cameraStop');
   } else {
@@ -1779,6 +1808,8 @@ async function toggleCameraLocked(): Promise<void> {
     // Same permission-gated enumeration as the mic: refresh so device
     // labels/ids appear in pickers right after the grant.
     await refreshDevices();
+    // Fresh broadcast: forget anyone who watched a previous camera session.
+    clearBroadcastViewers('cam');
     rtc?.setCamera(track);
     playSound('cameraStart');
   }
@@ -1807,6 +1838,7 @@ async function stopScreenLocked(): Promise<void> {
   screenOwnAudioRestricted = false;
   engine?.stopProcessedScreenAudio();
   local.update((l) => ({ ...l, screen: null }));
+  clearBroadcastViewers('screen');
   rtc?.setScreen(null, null);
   setLocalSoundsSuppressed(false);
   playSound('streamStop');
@@ -1898,6 +1930,8 @@ async function toggleScreenLocked(): Promise<void> {
     void stopScreen();
   };
   local.update((l) => ({ ...l, screen: screenStream }));
+  // Fresh broadcast: forget anyone who watched a previous share.
+  clearBroadcastViewers('screen');
   rtc?.setScreenQuality(quality.bitrate, quality.fps, quality.height);
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, sendAudio);
@@ -2398,6 +2432,35 @@ export function setMonitor(on: boolean): void {
   monitor.set(on);
 }
 
+/** Sync the persisted download folder to Rust ('' = built-in default).
+ * Best-effort: in a plain browser there is no Rust side to sync to. */
+async function syncDownloadDir(): Promise<void> {
+  const dir = settings.get().downloadDir;
+  try {
+    await ipc.setDownloadDir(dir || null);
+  } catch {
+    // No Tauri backend (browser dev) — downloads are unavailable there anyway.
+  }
+}
+
+/** Built-in download folder (Downloads/LanVoice) for display in Settings
+ * while no custom folder is chosen; '' when unavailable (browser dev). */
+export async function getDefaultDownloadDir(): Promise<string> {
+  try {
+    return await ipc.defaultDownloadDir();
+  } catch {
+    return '';
+  }
+}
+
+/** Settings -> Профиль: pick a custom download folder via the native dialog. */
+export async function pickDownloadDir(): Promise<void> {
+  const picked = await open({ directory: true, multiple: false });
+  if (typeof picked === 'string' && picked) {
+    await updateSettings({ downloadDir: picked });
+  }
+}
+
 function pushProfile(): void {
   const s = settings.get();
   void post({
@@ -2477,5 +2540,8 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
   if (prev.cameraId !== next.cameraId && local.get().cam) {
     await toggleCamera();
     await toggleCamera();
+  }
+  if (prev.downloadDir !== next.downloadDir) {
+    await syncDownloadDir();
   }
 }

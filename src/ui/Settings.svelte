@@ -4,6 +4,8 @@
   import { ms } from './motion';
   import { onMount, untrack } from 'svelte';
   import {
+    getDefaultDownloadDir,
+    pickDownloadDir,
     refreshDevices,
     setMonitor,
     startMicTest,
@@ -43,12 +45,15 @@
   let keysCapturing = $state(false);
   // Two-step confirmation for the destructive settings reset (debug box).
   let confirmReset = $state(false);
+  // Built-in download folder, shown in Профиль while no custom one is set.
+  let defaultDir = $state('');
 
   const FOCUSABLE =
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
   onMount(() => {
     void refreshDevices();
+    void getDefaultDownloadDir().then((d) => (defaultDir = d));
     const prevFocus = document.activeElement;
     modalEl?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
     return () => {
@@ -146,6 +151,30 @@
           <span class="dim">О себе</span>
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
+
+        <label>
+          <span class="dim">Папка загрузок</span>
+          <span class="dl-row">
+            <input
+              class="input"
+              readonly
+              value={$settings.downloadDir || defaultDir}
+              placeholder="Downloads/LanVoice"
+              title={$settings.downloadDir || defaultDir}
+            />
+            <button class="btn small" onclick={() => void pickDownloadDir()}>Выбрать…</button>
+            {#if $settings.downloadDir}
+              <button class="btn small" onclick={() => void updateSettings({ downloadDir: '' })}>
+                По умолчанию
+              </button>
+            {/if}
+          </span>
+        </label>
+        <div class="dim small-text">
+          Сюда сохраняются входящие файлы. Если папка не выбрана, используется
+          встроенная папка Downloads/LanVoice. Изменение применяется к новым
+          загрузкам.
+        </div>
 
         <label class="check">
           <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
@@ -523,6 +552,15 @@
   }
   .small-text {
     font-size: 12px;
+  }
+  .dl-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dl-row .input {
+    flex: 1;
+    min-width: 0;
   }
   .profile {
     display: flex;

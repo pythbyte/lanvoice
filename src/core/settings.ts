@@ -75,6 +75,10 @@ export interface Settings {
   overlayClickThrough: boolean;
   /** Overlay background/card opacity, 0.4..1. */
   overlayOpacity: number;
+  /** Folder incoming files are saved into; '' = default
+   * (system Downloads/LanVoice — see the Rust `download_dir` in files.rs).
+   * Synced to the Rust side (set_download_dir) on init and on change. */
+  downloadDir: string;
 }
 
 export const DEFAULT_SIGNALING_URL = 'wss://lanvoice.run.place/signal';
@@ -142,6 +146,7 @@ const defaults: Settings = {
   overlayPosition: 'top-left',
   overlayClickThrough: true,
   overlayOpacity: 0.92,
+  downloadDir: '',
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -228,7 +233,8 @@ function load(): Settings {
         ? (raw.overlayPosition as OverlayPosition)
         : defaults.overlayPosition,
       overlayClickThrough: bool('overlayClickThrough'),
-      overlayOpacity: num('overlayOpacity', 0.4, 1)
+      overlayOpacity: num('overlayOpacity', 0.4, 1),
+      downloadDir: str('downloadDir').trim().slice(0, 1024)
     };
     return merged;
   } catch {

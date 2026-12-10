@@ -89,6 +89,8 @@ fn main() {
             files::download_file,
             files::pause_download,
             files::cancel_download,
+            files::default_download_dir,
+            files::set_download_dir,
             files::reveal_file,
             files::save_pasted_image,
             files::cache_chat_image,
