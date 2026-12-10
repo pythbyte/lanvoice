@@ -37,6 +37,16 @@ pub const MSG_RATE: f64 = 100.0;
 pub const MSG_BURST: f64 = 200.0;
 /// A peer that keeps exceeding the rate limit this many times is dropped.
 pub const MAX_RATE_DROPS: u32 = 400;
+/// Frames larger than this also draw from the per-peer byte bucket
+/// below; ordinary signaling/chat frames never reach it.
+const BIG_FRAME_MIN: usize = 64 * 1024;
+/// Byte bucket for oversized frames: burst size and refill per second.
+/// Sized so one whole-room sticker publish (bounded server-side by
+/// `MAX_ROOM_STICKER_CHARS`, 48 Mi chars) fits in a single burst, while
+/// sustained max-size sticker spam is capped at a few frames per second
+/// instead of the message bucket's 100/s.
+const BIG_FRAME_BURST_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
+const BIG_FRAME_RATE_BYTES: f64 = 16.0 * 1024.0 * 1024.0;
 /// Failed password proofs allowed per source IP within `AUTH_WINDOW`.
 /// Online guests are bridged through the host's loopback, so loopback gets
 /// a higher allowance.
@@ -46,8 +56,8 @@ pub const AUTH_WINDOW: Duration = Duration::from_secs(60);
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest accepted WebSocket message/frame (signaling JSON, chat, file
 /// offers, sticker images). Sized for inline sticker GIFs (a few MiB);
-/// the per-peer token bucket still bounds how often a peer can spend it,
-/// which is the actual flood guard.
+/// the per-peer token buckets (per-message, plus per-byte for oversized
+/// frames) still bound how often a peer can spend it — the flood guard.
 pub const MAX_WS_MESSAGE: usize = 8 * 1024 * 1024;
 /// How often the server pings each peer.
 pub const PING_INTERVAL: Duration = Duration::from_secs(15);
@@ -126,6 +136,39 @@ impl Bucket {
         self.last = now;
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Byte-denominated companion to `Bucket` for oversized frames: the
+/// message bucket counts frames, so at the 8 MiB cap a peer could spend
+/// 100 frames/s regardless of size. Frames above `BIG_FRAME_MIN` pay
+/// their raw length here (checked pre-decode, so garbage frames pay
+/// too); everything at or below the threshold is unaffected.
+struct ByteBucket {
+    bytes: f64,
+    last: Instant,
+}
+
+impl ByteBucket {
+    fn new() -> Self {
+        ByteBucket {
+            bytes: BIG_FRAME_BURST_BYTES,
+            last: Instant::now(),
+        }
+    }
+
+    fn take(&mut self, len: usize) -> bool {
+        let now = Instant::now();
+        let gained = now.duration_since(self.last).as_secs_f64() * BIG_FRAME_RATE_BYTES;
+        self.bytes = (self.bytes + gained).min(BIG_FRAME_BURST_BYTES);
+        self.last = now;
+        let cost = len as f64;
+        if self.bytes >= cost {
+            self.bytes -= cost;
             true
         } else {
             false
@@ -1327,6 +1370,7 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
 
     let mut last_seen = Instant::now();
     let mut bucket = Bucket::new();
+    let mut byte_bucket = ByteBucket::new();
     let mut rate_drops = 0u32;
     loop {
         let elapsed = last_seen.elapsed();
@@ -1338,7 +1382,12 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
             incoming = tokio::time::timeout(remaining, stream.next()) => match incoming {
                 Ok(Some(Ok(Ws::Text(text)))) => {
                     last_seen = Instant::now();
-                    if !bucket.take() {
+                    // Oversized frames pay their raw length from the byte
+                    // bucket too (short-circuit: a message-bucket reject
+                    // costs no bytes). Both rejections share the drop cap.
+                    let over_rate = !bucket.take()
+                        || (text.len() > BIG_FRAME_MIN && !byte_bucket.take(text.len()));
+                    if over_rate {
                         rate_drops += 1;
                         if rate_drops > MAX_RATE_DROPS {
                             break;
@@ -1779,6 +1828,21 @@ mod tests {
             .count();
         assert!(allowed >= MSG_BURST as usize);
         assert!(allowed < MSG_BURST as usize + 50);
+    }
+
+    #[test]
+    fn byte_bucket_bounds_oversized_frames() {
+        // A fresh bucket admits a full burst of worst-case (8 MiB) frames
+        // and then throttles: 64 MiB burst / 8 MiB frames = 8, and the
+        // refill during the loop cannot buy another whole frame.
+        let mut bucket = ByteBucket::new();
+        let mut allowed = 0;
+        while bucket.take(MAX_WS_MESSAGE) {
+            allowed += 1;
+        }
+        assert_eq!(allowed, 8);
+        // A single frame larger than the burst itself is never admitted.
+        assert!(!bucket.take(BIG_FRAME_BURST_BYTES as usize + 1));
     }
 
     #[test]
