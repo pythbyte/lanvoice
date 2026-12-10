@@ -1,7 +1,7 @@
 use axum::{
     extract::{
         ws::{Message as Ws, WebSocket, WebSocketUpgrade},
-        State,
+        ConnectInfo, State,
     },
     response::IntoResponse,
     routing::get,
@@ -12,24 +12,38 @@ use protocol::{
     ChannelInfo, Envelope, MediaState, Message, MusicItem, MusicState, PeerInfo, ReplyInfo, LOBBY,
     VERSION,
 };
+use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     future::Future,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     net::{TcpListener, UdpSocket},
-    sync::{mpsc, watch},
+    sync::{mpsc, watch, Notify},
 };
 
 /// Maximum number of peers in one room.
 pub const MAX_PEERS: usize = 64;
-/// Per-peer outbound queue bound. Messages beyond this are dropped instead of
-/// buffering without limit for a slow or stuck peer.
-pub const OUTBOUND_QUEUE: usize = 64;
+/// Per-peer outbound queue bound. A peer whose queue overflows on a state
+/// message is disconnected (it reconnects and resyncs) instead of silently
+/// missing events or buffering without limit.
+pub const OUTBOUND_QUEUE: usize = 256;
+/// Token bucket per peer: sustained messages per second and burst size.
+pub const MSG_RATE: f64 = 100.0;
+pub const MSG_BURST: f64 = 200.0;
+/// A peer that keeps exceeding the rate limit this many times is dropped.
+pub const MAX_RATE_DROPS: u32 = 400;
+/// Failed password proofs allowed per source IP within `AUTH_WINDOW`.
+/// Online guests are bridged through the host's loopback, so loopback gets
+/// a higher allowance.
+pub const AUTH_MAX_FAILURES: u32 = 5;
+pub const AUTH_MAX_FAILURES_LOOPBACK: u32 = 30;
+pub const AUTH_WINDOW: Duration = Duration::from_secs(60);
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest accepted WebSocket message/frame (signaling JSON, chat, file offers).
 pub const MAX_WS_MESSAGE: usize = 64 * 1024;
 /// How often the server pings each peer.
@@ -72,6 +86,70 @@ struct Peer {
     info: PeerInfo,
     tx: Tx,
     seq: u64,
+    kick: Arc<Notify>,
+}
+
+struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new() -> Self {
+        Bucket {
+            tokens: MSG_BURST,
+            last: Instant::now(),
+        }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let gained = now.duration_since(self.last).as_secs_f64() * MSG_RATE;
+        self.tokens = (self.tokens + gained).min(MSG_BURST);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct HelloData {
+    version: u8,
+    name: String,
+    proof: Option<String>,
+    avatar: Option<String>,
+    about: String,
+    color: String,
+    client_id: String,
+}
+
+fn parse_hello(envelope: Option<Envelope>) -> Option<HelloData> {
+    match envelope {
+        Some(Envelope {
+            v,
+            msg:
+                Message::Hello {
+                    name,
+                    proof,
+                    avatar,
+                    about,
+                    color,
+                    client_id,
+                },
+        }) => Some(HelloData {
+            version: v,
+            name: clean(&name, 32),
+            proof,
+            avatar: clean_avatar(avatar),
+            about: clean(&about, 120),
+            color: clean_color(&color),
+            client_id: clean_client_id(client_id),
+        }),
+        _ => None,
+    }
 }
 
 /// Per-channel music playback, server-authoritative. Clients play the
@@ -168,6 +246,7 @@ struct Shared {
     /// scanners can collapse one server answering on several interface
     /// addresses into a single entry.
     id: String,
+    failures: Arc<Mutex<HashMap<IpAddr, (u32, Instant)>>>,
 }
 
 impl Hub {
@@ -196,9 +275,13 @@ impl Hub {
 
     fn send_to(&self, id: &str, msg: &Message) {
         if let Some(peer) = self.peers.get(id) {
-            // Bounded queue: a slow peer drops messages instead of
-            // accumulating them in memory without bound.
-            let _ = peer.tx.try_send(Envelope::encode(msg));
+            push(peer, Envelope::encode(msg), true);
+        }
+    }
+
+    fn send_to_lossy(&self, id: &str, msg: &Message) {
+        if let Some(peer) = self.peers.get(id) {
+            push(peer, Envelope::encode(msg), false);
         }
     }
 
@@ -206,7 +289,16 @@ impl Hub {
         let text = Envelope::encode(msg);
         for peer in self.peers.values() {
             if filter(peer) {
-                let _ = peer.tx.try_send(text.clone());
+                push(peer, text.clone(), true);
+            }
+        }
+    }
+
+    fn broadcast_lossy<F: Fn(&Peer) -> bool>(&self, msg: &Message, filter: F) {
+        let text = Envelope::encode(msg);
+        for peer in self.peers.values() {
+            if filter(peer) {
+                push(peer, text.clone(), false);
             }
         }
     }
@@ -458,18 +550,79 @@ fn spawn_music_timer(
     });
 }
 
-/// Constant-time password comparison via SHA-256 digests (also hides length).
-fn password_matches(expected: &str, provided: Option<&str>) -> bool {
+fn push(peer: &Peer, text: String, critical: bool) {
+    if let Err(mpsc::error::TrySendError::Full(_)) = peer.tx.try_send(text) {
+        if critical {
+            peer.kick.notify_one();
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Hex HMAC-SHA256 of `nonce` keyed with `password`: what a client sends
+/// instead of the password itself.
+pub fn password_proof(password: &str, nonce: &str) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(password.as_bytes())
+        .expect("HMAC accepts keys of any length");
+    mac.update(nonce.as_bytes());
+    hex(&mac.finalize().into_bytes())
+}
+
+/// Constant-time proof check via SHA-256 digests (also hides length).
+fn proof_matches(password: &str, nonce: &str, provided: Option<&str>) -> bool {
     let Some(provided) = provided else {
         return false;
     };
-    let a = Sha256::digest(expected.as_bytes());
+    let a = Sha256::digest(password_proof(password, nonce).as_bytes());
     let b = Sha256::digest(provided.as_bytes());
     let mut diff = 0u8;
     for i in 0..a.len() {
         diff |= a[i] ^ b[i];
     }
     diff == 0
+}
+
+fn auth_limit(ip: IpAddr) -> u32 {
+    if ip.is_loopback() {
+        AUTH_MAX_FAILURES_LOOPBACK
+    } else {
+        AUTH_MAX_FAILURES
+    }
+}
+
+fn auth_blocked(shared: &Shared, ip: IpAddr) -> bool {
+    let mut failures = shared.failures.lock().unwrap();
+    match failures.get(&ip) {
+        Some((count, since)) if since.elapsed() < AUTH_WINDOW => *count >= auth_limit(ip),
+        Some(_) => {
+            failures.remove(&ip);
+            false
+        }
+        None => false,
+    }
+}
+
+fn auth_failed(shared: &Shared, ip: IpAddr) {
+    let mut failures = shared.failures.lock().unwrap();
+    if failures.len() > 4096 {
+        failures.retain(|_, (_, since)| since.elapsed() < AUTH_WINDOW);
+    }
+    let entry = failures.entry(ip).or_insert((0, Instant::now()));
+    if entry.1.elapsed() >= AUTH_WINDOW {
+        *entry = (0, Instant::now());
+    }
+    entry.0 += 1;
+}
+
+fn auth_ok(shared: &Shared, ip: IpAddr) {
+    shared.failures.lock().unwrap().remove(&ip);
 }
 
 fn now_ms() -> u64 {
@@ -545,62 +698,7 @@ fn clean_avatar(avatar: Option<String>) -> Option<String> {
 
 /// Hex-encoded SHA-256 of `bytes` (used for certificate fingerprints).
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    fn value(b: u8) -> Option<u32> {
-        match b {
-            b'A'..=b'Z' => Some((b - b'A') as u32),
-            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
-            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    let mut i = 0;
-    while i < bytes.len() {
-        let take = bytes.len() - i;
-        if take < 4 {
-            return None;
-        }
-        let chunk = &bytes[i..i + 4];
-        let pad = chunk.iter().filter(|&&b| b == b'=').count();
-        if pad > 2 || (pad > 0 && i + 4 != bytes.len()) {
-            return None;
-        }
-        let mut vals = [0u32; 4];
-        for (j, &b) in chunk.iter().enumerate() {
-            vals[j] = if b == b'=' { 0 } else { value(b)? };
-        }
-        let n = (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3];
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-        i += 4;
-    }
-    Some(out)
-}
-
-/// SHA-256 fingerprint (lowercase hex) of the first certificate in a PEM block.
-pub fn fingerprint_of_pem(pem: &str) -> Option<String> {
-    let start = pem.find("-----BEGIN CERTIFICATE-----")?;
-    let rest = &pem[start + "-----BEGIN CERTIFICATE-----".len()..];
-    let end = rest.find("-----END CERTIFICATE-----")?;
-    let der = base64_decode(&rest[..end])?;
-    Some(sha256_hex(&der))
+    hex(&Sha256::digest(bytes))
 }
 
 /// PEM certificate/key pair used to terminate HTTPS for the client file server.
@@ -654,10 +752,10 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr).await
 }
 
-/// With several rustls crypto backends linked into one binary (ring,
-/// aws-lc-rs, ���) rustls cannot pick a process-default provider by itself;
+/// With several rustls crypto backends linked into one binary (ring and
+/// aws-lc-rs) rustls cannot pick a process-default provider by itself;
 /// axum-server then panics. Install the ring provider explicitly, once.
-fn ensure_crypto_provider() {
+pub fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         #[allow(deprecated)]
@@ -701,6 +799,7 @@ pub async fn serve(
         hub: Arc::new(Mutex::new(Hub::new(password, server_name))),
         stop: stop_rx,
         id: uuid::Uuid::new_v4().simple().to_string(),
+        failures: Arc::new(Mutex::new(HashMap::new())),
     };
     // Discovery is best-effort: if the UDP port is taken or blocked, the
     // signaling server must still come up (scanners fall back to /health).
@@ -718,7 +817,10 @@ pub async fn serve(
         .route("/ws", get(ws_handler))
         .route("/health", get(health_handler))
         .with_state(shared);
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(async move {
             shutdown.await;
             let _ = stop_tx.send(true);
@@ -735,12 +837,14 @@ async fn discovery_loop(
     tcp_port: u16,
     stop: &mut watch::Receiver<bool>,
 ) {
-    let id_json = serde_json::to_string(&shared.id).unwrap_or_else(|_| "\"\"".to_string());
     let mut buf = [0u8; 512];
     loop {
         tokio::select! {
             incoming = socket.recv_from(&mut buf) => {
-                let Ok((n, sender)) = incoming else { continue };
+                let Ok((n, sender)) = incoming else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 if &buf[..n] != DISCOVERY_QUERY {
                     continue;
                 }
@@ -748,11 +852,16 @@ async fn discovery_loop(
                     let hub = shared.hub.lock().unwrap();
                     (hub.name.clone(), hub.password.is_some(), hub.peers.len())
                 };
-                let name_json =
-                    serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
-                let body = format!(
-                    "{{\"app\":\"lanvoice\",\"version\":{VERSION},\"id\":{id_json},\"tcp_port\":{tcp_port},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers}}}"
-                );
+                let body = serde_json::json!({
+                    "app": "lanvoice",
+                    "version": VERSION,
+                    "id": shared.id,
+                    "tcp_port": tcp_port,
+                    "name": name,
+                    "password_protected": password_protected,
+                    "peers": peers,
+                })
+                .to_string();
                 let _ = socket.send_to(body.as_bytes(), sender).await;
             }
             _ = stop.changed() => break,
@@ -773,21 +882,32 @@ async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
             hub.name.clone(),
         )
     };
-    let name_json = serde_json::to_string(&name).unwrap_or_else(|_| "\"LanVoice\"".to_string());
-    let id_json = serde_json::to_string(&shared.id).unwrap_or_else(|_| "\"\"".to_string());
-    let body = format!(
-        "{{\"status\":\"ok\",\"app\":\"lanvoice\",\"version\":{VERSION},\"id\":{id_json},\"name\":{name_json},\"password_protected\":{password_protected},\"peers\":{peers},\"channels\":{channels}}}"
-    );
+    let body = serde_json::json!({
+        "status": "ok",
+        "app": "lanvoice",
+        "version": VERSION,
+        "id": shared.id,
+        "name": name,
+        "password_protected": password_protected,
+        "peers": peers,
+        "channels": channels,
+    })
+    .to_string();
     (
         [(axum::http::header::CONTENT_TYPE, "application/json")],
         body,
     )
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(shared): State<Shared>) -> impl IntoResponse {
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    State(shared): State<Shared>,
+) -> impl IntoResponse {
+    let ip = remote.ip().to_canonical();
     ws.max_message_size(MAX_WS_MESSAGE)
         .max_frame_size(MAX_WS_MESSAGE)
-        .on_upgrade(move |socket| session(socket, shared))
+        .on_upgrade(move |socket| session(socket, shared, ip))
 }
 
 async fn read_envelope(stream: &mut SplitStream<WebSocket>) -> Option<Envelope> {
@@ -799,36 +919,16 @@ async fn read_envelope(stream: &mut SplitStream<WebSocket>) -> Option<Envelope> 
     None
 }
 
-async fn session(socket: WebSocket, shared: Shared) {
+async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
     let (mut sink, mut stream) = socket.split();
     let mut stop = shared.stop.clone();
 
-    let hello = tokio::time::timeout(Duration::from_secs(10), read_envelope(&mut stream)).await;
-    let (version, name, password, avatar, about, color, client_id) = match hello {
-        Ok(Some(Envelope {
-            v,
-            msg:
-                Message::Hello {
-                    name,
-                    password,
-                    avatar,
-                    about,
-                    color,
-                    client_id,
-                },
-        })) => (
-            v,
-            clean(&name, 32),
-            password,
-            clean_avatar(avatar),
-            clean(&about, 120),
-            clean_color(&color),
-            clean_client_id(client_id),
-        ),
-        _ => return,
+    let first = tokio::time::timeout(HELLO_TIMEOUT, read_envelope(&mut stream)).await;
+    let Some(mut hello) = first.ok().and_then(parse_hello) else {
+        return;
     };
 
-    if version != VERSION {
+    if hello.version != VERSION {
         let denied = Message::Denied {
             reason: "Неверная версия протокола".into(),
         };
@@ -836,20 +936,52 @@ async fn session(socket: WebSocket, shared: Shared) {
         return;
     }
 
-    let allowed = {
-        let hub = shared.hub.lock().unwrap();
-        match &hub.password {
-            Some(expected) => password_matches(expected, password.as_deref()),
-            None => true,
+    let password = shared.hub.lock().unwrap().password.clone();
+    if let Some(password) = password {
+        if auth_blocked(&shared, ip) {
+            let denied = Message::Denied {
+                reason: "Слишком много попыток, подождите минуту".into(),
+            };
+            let _ = sink.send(Ws::Text(Envelope::encode(&denied))).await;
+            return;
         }
-    };
-    if !allowed {
-        let denied = Message::Denied {
-            reason: "Неверный пароль".into(),
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let challenge = Message::Challenge {
+            nonce: nonce.clone(),
         };
-        let _ = sink.send(Ws::Text(Envelope::encode(&denied))).await;
-        return;
+        if sink
+            .send(Ws::Text(Envelope::encode(&challenge)))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let second = tokio::time::timeout(HELLO_TIMEOUT, read_envelope(&mut stream)).await;
+        let Some(answer) = second.ok().and_then(parse_hello) else {
+            return;
+        };
+        if answer.version != VERSION
+            || !proof_matches(&password, &nonce, answer.proof.as_deref())
+        {
+            auth_failed(&shared, ip);
+            let denied = Message::Denied {
+                reason: "Неверный пароль".into(),
+            };
+            let _ = sink.send(Ws::Text(Envelope::encode(&denied))).await;
+            return;
+        }
+        auth_ok(&shared, ip);
+        hello = answer;
     }
+
+    let HelloData {
+        name,
+        avatar,
+        about,
+        color,
+        client_id,
+        ..
+    } = hello;
 
     let name = if name.is_empty() {
         "User".to_string()
@@ -858,6 +990,7 @@ async fn session(socket: WebSocket, shared: Shared) {
     };
     let id = uuid::Uuid::new_v4().simple().to_string();
     let (tx, mut rx) = mpsc::channel::<String>(OUTBOUND_QUEUE);
+    let kick = Arc::new(Notify::new());
 
     let welcome = {
         let mut hub = shared.hub.lock().unwrap();
@@ -886,6 +1019,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                     info,
                     tx: tx.clone(),
                     seq,
+                    kick: kick.clone(),
                 },
             );
             Some(Message::Welcome {
@@ -944,6 +1078,8 @@ async fn session(socket: WebSocket, shared: Shared) {
     });
 
     let mut last_seen = Instant::now();
+    let mut bucket = Bucket::new();
+    let mut rate_drops = 0u32;
     loop {
         let elapsed = last_seen.elapsed();
         if elapsed >= IDLE_TIMEOUT {
@@ -954,6 +1090,13 @@ async fn session(socket: WebSocket, shared: Shared) {
             incoming = tokio::time::timeout(remaining, stream.next()) => match incoming {
                 Ok(Some(Ok(Ws::Text(text)))) => {
                     last_seen = Instant::now();
+                    if !bucket.take() {
+                        rate_drops += 1;
+                        if rate_drops > MAX_RATE_DROPS {
+                            break;
+                        }
+                        continue;
+                    }
                     if let Ok(envelope) = Envelope::decode(&text) {
                         if envelope.v != VERSION {
                             break;
@@ -967,6 +1110,7 @@ async fn session(socket: WebSocket, shared: Shared) {
                     last_seen = Instant::now();
                 }
             },
+            _ = kick.notified() => break,
             _ = stop.changed() => break,
         }
     }
@@ -1126,12 +1270,15 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
             hub.send_to(id, &direct);
         }
         Message::SetState { state } => {
-            let info = hub.peers.get_mut(id).map(|p| {
-                p.info.state = state;
-                p.info.clone()
-            });
-            if let Some(peer) = info {
-                hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
+            if let Some(p) = hub.peers.get_mut(id) {
+                p.info.state = state.clone();
+                hub.broadcast(
+                    &Message::PeerState {
+                        id: id.into(),
+                        state,
+                    },
+                    |p| p.info.id != id,
+                );
             }
         }
         Message::Signal { to, data, .. } => {
@@ -1194,7 +1341,7 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 }
                 None => {
                     hub.broadcast(&Message::FileOffer { offer, to: None }, |p| {
-                        p.info.channel == me.channel && p.info.id != me.id
+                        p.info.channel == me.channel && p.info.id != id
                     });
                 }
             }
@@ -1224,11 +1371,11 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                     to: String::new(),
                     from: id.into(),
                 };
-                hub.broadcast(&typing, |p| {
-                    p.info.channel == me.channel && p.info.id != me.id
+                hub.broadcast_lossy(&typing, |p| {
+                    p.info.channel == me.channel && p.info.id != id
                 });
             } else if to != id && hub.peers.contains_key(&to) {
-                hub.send_to(
+                hub.send_to_lossy(
                     &to,
                     &Message::Typing {
                         to: to.clone(),
@@ -1272,17 +1419,22 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn discovery_answers_with_tcp_port() {
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let shared = Shared {
+    fn test_shared(stop: watch::Receiver<bool>) -> Shared {
+        Shared {
             hub: Arc::new(Mutex::new(Hub::new(
                 Some("secret".into()),
                 Some("Игровая".into()),
             ))),
-            stop: stop_rx,
+            stop,
             id: "test-instance".to_string(),
-        };
+            failures: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_answers_with_tcp_port() {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let shared = test_shared(stop_rx);
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = server.local_addr().unwrap();
         let mut stop = shared.stop.clone();
@@ -1305,34 +1457,65 @@ mod tests {
     }
 
     #[test]
-    fn password_matching() {
-        assert!(password_matches("secret", Some("secret")));
-        assert!(!password_matches("secret", Some("Secret")));
-        assert!(!password_matches("secret", Some("secret2")));
-        assert!(!password_matches("secret", None));
-        assert!(!password_matches("", Some("x")));
+    fn proof_matching() {
+        let proof = password_proof("secret", "nonce-1");
+        assert_eq!(proof.len(), 64);
+        assert!(proof_matches("secret", "nonce-1", Some(&proof)));
+        assert!(!proof_matches("secret", "nonce-2", Some(&proof)));
+        assert!(!proof_matches("Secret", "nonce-1", Some(&proof)));
+        assert!(!proof_matches("secret", "nonce-1", None));
+        assert!(!proof_matches("secret", "nonce-1", Some("")));
     }
 
     #[test]
-    fn fingerprint_of_known_pem() {
-        // base64("abc") = "YWJj"; sha256("abc") is a well-known constant.
-        let pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n";
+    fn proof_known_vector() {
         assert_eq!(
-            fingerprint_of_pem(pem).as_deref(),
-            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            password_proof("key", "The quick brown fox jumps over the lazy dog"),
+            "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
         );
-        assert_eq!(fingerprint_of_pem("no cert here"), None);
     }
 
     #[test]
-    fn self_signed_roundtrip() {
+    fn auth_throttle_blocks_after_limit_and_resets_on_success() {
+        let (_tx, rx) = watch::channel(false);
+        let shared = test_shared(rx);
+        let ip: IpAddr = "192.168.1.50".parse().unwrap();
+        for _ in 0..AUTH_MAX_FAILURES {
+            assert!(!auth_blocked(&shared, ip));
+            auth_failed(&shared, ip);
+        }
+        assert!(auth_blocked(&shared, ip));
+        auth_ok(&shared, ip);
+        assert!(!auth_blocked(&shared, ip));
+    }
+
+    #[test]
+    fn loopback_gets_a_higher_allowance() {
+        let (_tx, rx) = watch::channel(false);
+        let shared = test_shared(rx);
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        for _ in 0..AUTH_MAX_FAILURES {
+            auth_failed(&shared, ip);
+        }
+        assert!(!auth_blocked(&shared, ip));
+    }
+
+    #[test]
+    fn bucket_allows_burst_then_throttles() {
+        let mut bucket = Bucket::new();
+        let allowed = (0..(MSG_BURST as usize + 50))
+            .filter(|_| bucket.take())
+            .count();
+        assert!(allowed >= MSG_BURST as usize);
+        assert!(allowed < MSG_BURST as usize + 50);
+    }
+
+    #[test]
+    fn self_signed_has_fingerprint_and_key() {
         let generated = generate_self_signed(&["localhost".into(), "127.0.0.1".into()]).unwrap();
         assert_eq!(generated.fingerprint.len(), 64);
-        assert_eq!(
-            fingerprint_of_pem(&generated.tls.cert_pem).as_deref(),
-            Some(generated.fingerprint.as_str())
-        );
         assert!(generated.tls.key_pem.contains("PRIVATE KEY"));
+        assert!(generated.tls.cert_pem.contains("BEGIN CERTIFICATE"));
     }
 
     #[test]
@@ -1348,14 +1531,6 @@ mod tests {
         // Oversized avatars are dropped regardless of format.
         let big = format!("data:image/gif;base64,{}", "A".repeat(MAX_AVATAR));
         assert_eq!(clean_avatar(Some(big)), None);
-    }
-
-    #[test]
-    fn base64_roundtrip() {
-        assert_eq!(base64_decode("YWJj").unwrap(), b"abc");
-        assert_eq!(base64_decode("YQ==").unwrap(), b"a");
-        assert_eq!(base64_decode("YWI=").unwrap(), b"ab");
-        assert_eq!(base64_decode("YQ"), None);
     }
 
     #[test]
@@ -1396,6 +1571,7 @@ mod tests {
                     },
                     tx,
                     seq: i as u64,
+                    kick: Arc::new(Notify::new()),
                 },
             );
         }
@@ -1404,6 +1580,7 @@ mod tests {
                 hub: Arc::new(Mutex::new(hub)),
                 stop: stop_rx,
                 id: "music-test".into(),
+                failures: Arc::new(Mutex::new(HashMap::new())),
             },
             rxs,
         )

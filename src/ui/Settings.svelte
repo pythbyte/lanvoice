@@ -356,6 +356,19 @@
       {:else if tab === 'keys'}
         <HotkeySettings oncapturingchange={(c) => (keysCapturing = c)} />
       {:else if tab === 'net'}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={$settings.localNetworkOnly}
+            onchange={(e) => updateSettings({ localNetworkOnly: e.currentTarget.checked })}
+          />
+          Только локальная сеть
+        </label>
+        <div class="dim small-text">
+          Ничего не уходит за пределы вашей сети: без STUN-серверов Google, Tencent и Xiaomi, без
+          сервера сигналинга и без онлайн-комнат по коду. Работают комнаты в локальной сети и по
+          VPN. Применяется к новым соединениям.
+        </div>
         <div class="dim small-text">
           TURN-релей нужен для подключений вне локальной сети, где прямой путь
           невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео

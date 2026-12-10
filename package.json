@@ -9,7 +9,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "bindings": "cargo test -p protocol",
     "server": "cargo run -p server --release -- --port 7777",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "vitest run"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -24,16 +25,14 @@
     "svelte": "^5",
     "svelte-check": "^4",
     "typescript": "^5",
-    "vite": "^6"
+    "vite": "^6",
+    "vitest": "^3.2.7"
   },
   "description": "Голос, камера, демонстрация экрана и передача файлов по локальной сети. Rust + Tauri 2 + WebRTC (в WebView2), фронтенд на TypeScript + Svelte.",
-  "main": "svelte.config.js",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/pythbyte/lanvoice.git"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
   "bugs": {
     "url": "https://github.com/pythbyte/lanvoice/issues"

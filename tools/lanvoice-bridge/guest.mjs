@@ -64,7 +64,11 @@ sock.on('message', async (data) => {
           dc.onopen = () => {
             phase = 'hello';
             console.log('guest DC OPEN, sending Hello');
-            dc.send(JSON.stringify({ v: 1, type: 'hello', payload: { name: 'MockGuest', password: null, avatar: null, about: '', color: '', client_id: 'mockguest-1' } }));
+            // Protocol v2: the password field is gone — a password room
+            // answers Hello with a Challenge and expects a second Hello
+            // carrying an HMAC proof, which this mock does not implement
+            // (open rooms only, as before).
+            dc.send(JSON.stringify({ v: 2, type: 'hello', payload: { name: 'MockGuest', proof: null, avatar: null, about: '', color: '', client_id: 'mockguest-1' } }));
             // Mirror the real guest (signaling.ts): the signaling socket
             // is closed 500 ms after the DataChannel opens. The host
             // sees peer_left then, and must keep the bridged session.
@@ -81,7 +85,7 @@ sock.on('message', async (data) => {
               setTimeout(() => {
                 if (dc.readyState !== 'open') { console.error('FAIL guest DC not open for chat, state=', dc.readyState); process.exit(1); }
                 phase = 'chat';
-                dc.send(JSON.stringify({ v: 1, type: 'send_chat', payload: { text: 'hello via bridge', reply: null } }));
+                dc.send(JSON.stringify({ v: 2, type: 'send_chat', payload: { text: 'hello via bridge', reply: null } }));
               }, 2000);
             } else if (phase === 'chat' && text?.includes('hello via bridge')) {
               done = true;

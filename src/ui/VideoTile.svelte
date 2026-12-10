@@ -314,7 +314,7 @@
     border-radius: 5px;
     background: rgba(0, 0, 0, 0.6);
     color: #fff;
-    font-size: 10px;
+    font-size: 11px;
     pointer-events: none;
   }
   .meta.bar-meta {
@@ -348,7 +348,7 @@
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.65);
     color: #fff;
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 600;
     box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55);
   }

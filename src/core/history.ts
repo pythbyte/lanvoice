@@ -1,20 +1,89 @@
 import type { ChatItem } from './state';
+import { safeAvatar } from './safe';
 
-// Per-server persistent chat history in localStorage: text messages and
-// image messages only (plain file transfers are session-scoped and not
-// stored). Keyed by the server address the client connects to, so the
-// same room's history (and search over it) survives restarts.
+const DB_NAME = 'lanvoice-history';
+const STORE = 'kv';
+const INDEX_ID = 'index';
+const HISTORY_PREFIX = 'history:';
+const AUTHORS_PREFIX = 'authors:';
 
-const PREFIX = 'lanvoice.history.v1:';
-const INDEX_KEY = 'lanvoice.history.index.v1';
+const LEGACY_HISTORY_PREFIX = 'lanvoice.history.v1:';
+const LEGACY_INDEX_KEY = 'lanvoice.history.index.v1';
+const LEGACY_AUTHORS_PREFIX = 'lanvoice.authors.v1:';
+
 const MAX_ITEMS = 1000;
 const MAX_SERVERS = 20;
-const MAX_BYTES = 3_500_000;
+const MAX_AUTHORS = 500;
 
 interface IndexEntry {
   key: string;
   serverName: string;
   updatedAt: number;
+}
+
+export interface StoredAuthor {
+  name: string;
+  avatar: string | null;
+  updatedAt: number;
+}
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    dbPromise.catch(() => {
+      dbPromise = null;
+    });
+  }
+  return dbPromise;
+}
+
+async function idbGet<T>(key: string): Promise<T | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+    request.onsuccess = () => resolve(request.result as T | undefined);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbSet(key: string, value: unknown): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function idbDelete(key: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function legacyTake(storageKey: string): string | null {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw !== null) localStorage.removeItem(storageKey);
+    return raw;
+  } catch {
+    return null;
+  }
 }
 
 export function historyKeyFor(s: {
@@ -23,120 +92,141 @@ export function historyKeyFor(s: {
   hosting: boolean;
   serverName?: string;
 }): string {
-  // P2P sessions have no address; key them by the room name instead.
   if (s.addr === 'p2p') return `p2p:${s.serverName || 'LanVoice'}`;
   return s.hosting ? s.shareAddr || s.addr : s.addr;
 }
 
-function loadIndex(): IndexEntry[] {
+function validItems(parsed: unknown): ChatItem[] | null {
+  if (!Array.isArray(parsed)) return null;
+  return parsed.filter(
+    (i) =>
+      i &&
+      typeof i.id === 'string' &&
+      typeof i.ts === 'number' &&
+      (typeof i.text === 'string' || i.image?.path)
+  ) as ChatItem[];
+}
+
+async function loadIndex(): Promise<IndexEntry[]> {
   try {
-    const raw = JSON.parse(localStorage.getItem(INDEX_KEY) ?? '[]');
-    return Array.isArray(raw) ? raw.filter((e) => e && typeof e.key === 'string') : [];
+    const stored = await idbGet<IndexEntry[]>(INDEX_ID);
+    const legacy = legacyTake(LEGACY_INDEX_KEY);
+    const merged = new Map<string, IndexEntry>();
+    for (const e of Array.isArray(stored) ? stored : []) merged.set(e.key, e);
+    if (legacy) {
+      try {
+        const parsed = JSON.parse(legacy);
+        for (const e of Array.isArray(parsed) ? parsed : []) {
+          if (e && typeof e.key === 'string' && !merged.has(e.key)) merged.set(e.key, e);
+        }
+      } catch {
+        // ignore a corrupt legacy index
+      }
+    }
+    return [...merged.values()].filter((e) => e && typeof e.key === 'string');
   } catch {
     return [];
   }
 }
 
-function storeKey(key: string): string {
-  return PREFIX + encodeURIComponent(key);
-}
-
-export function loadHistory(key: string): ChatItem[] | null {
+export async function loadHistory(key: string): Promise<ChatItem[] | null> {
   try {
-    const raw = localStorage.getItem(storeKey(key));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    return parsed.filter(
-      (i) =>
-        i &&
-        typeof i.id === 'string' &&
-        typeof i.ts === 'number' &&
-        (typeof i.text === 'string' || i.image?.path)
-    ) as ChatItem[];
+    const stored = await idbGet<unknown>(HISTORY_PREFIX + key);
+    if (stored !== undefined) return validItems(stored);
+    const legacy = legacyTake(LEGACY_HISTORY_PREFIX + encodeURIComponent(key));
+    if (!legacy) return null;
+    const items = validItems(JSON.parse(legacy));
+    if (items) {
+      await idbSet(HISTORY_PREFIX + key, items.slice(-MAX_ITEMS));
+      const index = await loadIndex();
+      if (!index.some((e) => e.key === key)) {
+        index.push({ key, serverName: '', updatedAt: Date.now() });
+        await idbSet(INDEX_ID, index);
+      }
+    }
+    return items;
   } catch {
     return null;
   }
 }
 
-/** Last-seen profile per stable client id for one server. Persisted
- * separately from the messages so history from previous visits can show
- * author avatars even when the author is offline now — the per-connection
- * session id in old messages changes on every rejoin, the client id
- * does not. */
-export interface StoredAuthor {
-  name: string;
-  avatar: string | null;
-  updatedAt: number;
-}
-
-const AUTHORS_PREFIX = 'lanvoice.authors.v1:';
-const MAX_AUTHORS_BYTES = 1_500_000;
-
-function authorsStoreKey(key: string): string {
-  return AUTHORS_PREFIX + encodeURIComponent(key);
-}
-
-export function loadAuthors(key: string): Record<string, StoredAuthor> {
+export async function saveHistory(
+  key: string,
+  serverName: string,
+  items: ChatItem[]
+): Promise<void> {
   try {
-    const raw = localStorage.getItem(authorsStoreKey(key));
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, StoredAuthor> = {};
-    for (const [clientId, value] of Object.entries(parsed)) {
-      if (!clientId || clientId.length > 64) continue;
-      const v = value as Partial<StoredAuthor>;
-      if (typeof v?.name !== 'string') continue;
-      const avatar =
-        typeof v.avatar === 'string' && v.avatar.length <= 262_144 ? v.avatar : null;
-      out[clientId] = {
-        name: v.name,
-        avatar,
-        updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0
-      };
+    await idbSet(HISTORY_PREFIX + key, items.slice(-MAX_ITEMS));
+    const index = (await loadIndex()).filter((e) => e.key !== key);
+    index.push({ key, serverName, updatedAt: Date.now() });
+    index.sort((a, b) => b.updatedAt - a.updatedAt);
+    while (index.length > MAX_SERVERS) {
+      const evicted = index.pop()!;
+      await idbDelete(HISTORY_PREFIX + evicted.key);
+      await idbDelete(AUTHORS_PREFIX + evicted.key);
     }
-    return out;
+    await idbSet(INDEX_ID, index);
+  } catch {
+    // Storage unavailable: history is best-effort, never break chat.
+  }
+}
+
+function sanitizeAuthors(parsed: unknown): Record<string, StoredAuthor> {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out: Record<string, StoredAuthor> = {};
+  for (const [clientId, value] of Object.entries(parsed)) {
+    if (!clientId || clientId.length > 64) continue;
+    const v = value as Partial<StoredAuthor>;
+    if (typeof v?.name !== 'string') continue;
+    out[clientId] = {
+      name: v.name,
+      avatar: safeAvatar(v.avatar),
+      updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0
+    };
+  }
+  return out;
+}
+
+export async function loadAuthors(key: string): Promise<Record<string, StoredAuthor>> {
+  try {
+    const stored = await idbGet<unknown>(AUTHORS_PREFIX + key);
+    if (stored !== undefined) return sanitizeAuthors(stored);
+    const legacy = legacyTake(LEGACY_AUTHORS_PREFIX + encodeURIComponent(key));
+    if (!legacy) return {};
+    const authors = sanitizeAuthors(JSON.parse(legacy));
+    await idbSet(AUTHORS_PREFIX + key, authors);
+    return authors;
   } catch {
     return {};
   }
 }
 
-export function saveAuthors(key: string, authors: Record<string, StoredAuthor>): void {
+export async function saveAuthors(
+  key: string,
+  authors: Record<string, StoredAuthor>
+): Promise<void> {
   try {
-    const entries = Object.entries(authors).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    let json = JSON.stringify(Object.fromEntries(entries));
-    while (json.length > MAX_AUTHORS_BYTES && entries.length > 1) {
-      entries.pop();
-      json = JSON.stringify(Object.fromEntries(entries));
-    }
-    if (json.length <= MAX_AUTHORS_BYTES) {
-      localStorage.setItem(authorsStoreKey(key), json);
-    }
+    const entries = Object.entries(authors)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, MAX_AUTHORS);
+    await idbSet(AUTHORS_PREFIX + key, Object.fromEntries(entries));
   } catch {
-    // Storage full/blocked: the cache is best-effort.
+    // Storage unavailable: the cache is best-effort.
   }
 }
 
-export function saveHistory(key: string, serverName: string, items: ChatItem[]): void {
+export async function clearAllHistory(): Promise<void> {
   try {
-    let trimmed = items.slice(-MAX_ITEMS);
-    let json = JSON.stringify(trimmed);
-    while (json.length > MAX_BYTES && trimmed.length > 50) {
-      trimmed = trimmed.slice(25);
-      json = JSON.stringify(trimmed);
-    }
-    if (json.length > MAX_BYTES) return;
-    localStorage.setItem(storeKey(key), json);
-    const index = loadIndex().filter((e) => e.key !== key);
-    index.push({ key, serverName, updatedAt: Date.now() });
-    index.sort((a, b) => b.updatedAt - a.updatedAt);
-    while (index.length > MAX_SERVERS) {
-      const evicted = index.pop()!;
-      localStorage.removeItem(storeKey(evicted.key));
-    }
-    localStorage.setItem(INDEX_KEY, JSON.stringify(index));
+    const db = await openDb();
+    db.close();
   } catch {
-    // Storage full/blocked: history is best-effort, never break chat.
+    // nothing open
   }
+  dbPromise = null;
+  await new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase(DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => resolve();
+    request.onblocked = () => resolve();
+  });
 }

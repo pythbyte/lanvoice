@@ -12,6 +12,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
 protocol = { path = "../crates/protocol" }
 server = { path = "../crates/server" }
 serde.workspace = true

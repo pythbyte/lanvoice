@@ -1,3 +1,42 @@
 fn main() {
-    tauri_build::build()
+    let commands: &[&str] = &[
+        "local_ip",
+        "scan_lan",
+        "host_start",
+        "host_stop",
+        "connect",
+        "send",
+        "disconnect",
+        "share_file",
+        "share_file_p2p",
+        "p2p_share_size",
+        "p2p_read_share",
+        "p2p_begin_part",
+        "p2p_write_part",
+        "p2p_finish_part",
+        "revoke_file",
+        "download_file",
+        "pause_download",
+        "cancel_download",
+        "default_download_dir",
+        "set_download_dir",
+        "reveal_file",
+        "save_pasted_image",
+        "cache_chat_image",
+        "set_tray_state",
+        "set_tray_icon_color",
+        "take_pending_invite",
+        "overlay_apply",
+        "overlay_resize",
+        "set_mouse_hook",
+        "yt_search",
+        "yt_resolve",
+        "yt_audio_url",
+        "yt_warmup",
+    ];
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(commands)),
+    )
+    .expect("failed to run tauri-build");
 }

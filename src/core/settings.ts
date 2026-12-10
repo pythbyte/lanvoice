@@ -1,3 +1,5 @@
+import { clearAllHistory } from './history';
+import { safeAvatar } from './safe';
 import { isThemeId, type ThemeId } from '../theme/themes';
 import { writable } from './store';
 
@@ -64,6 +66,9 @@ export interface Settings {
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
+  /** Local-network-only mode: no STUN/TURN servers, no signaling server,
+   * no online room codes. Nothing leaves the LAN/VPN the user is on. */
+  localNetworkOnly: boolean;
   /** Participants overlay: a separate always-on-top transparent window
    * (avatars + status of the current channel) shown over other apps,
    * including borderless-fullscreen games. Avatar/status only — a live
@@ -150,6 +155,7 @@ const defaults: Settings = {
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
+  localNetworkOnly: false,
   overlayEnabled: false,
   overlayPosition: 'top-left',
   overlayClickThrough: true,
@@ -164,10 +170,7 @@ const defaults: Settings = {
 const KEY = 'lanvoice.settings';
 
 function makeClientId(): string {
-  const c = globalThis.crypto;
-  if (c && 'randomUUID' in c && typeof c.randomUUID === 'function') return c.randomUUID();
-  const part = () => Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
-  return `c-${Date.now().toString(36)}-${part()}${part()}`;
+  return crypto.randomUUID();
 }
 
 function validClientId(v: unknown): v is string {
@@ -192,8 +195,7 @@ function load(): Settings {
     const migrated = Object.keys(raw).length > 0;
     const merged: Settings = {
       name: str('name'),
-      avatar:
-        typeof raw.avatar === 'string' && raw.avatar.length <= 262_144 ? raw.avatar : null,
+      avatar: safeAvatar(raw.avatar),
       about: str('about'),
       lastAddr: str('lastAddr'),
       hostPort: Math.round(num('hostPort', 1, 65_535)),
@@ -236,6 +238,7 @@ function load(): Settings {
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
+      localNetworkOnly: bool('localNetworkOnly'),
       overlayEnabled: bool('overlayEnabled'),
       overlayPosition: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).includes(
         raw.overlayPosition as OverlayPosition
@@ -330,5 +333,5 @@ export function resetAppToFirstRun(): void {
   } catch {
     // Storage unavailable: nothing sensible to fall back to but reload.
   }
-  window.location.reload();
+  void clearAllHistory().finally(() => window.location.reload());
 }

@@ -10,7 +10,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, Path, State,
     },
-    http::{HeaderMap, HeaderValue},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Json},
     routing::get,
     Router,
@@ -25,7 +25,12 @@ pub const MAX_MSG_BYTES: usize = 16 * 1024;
 const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
 
-type Tx = mpsc::UnboundedSender<String>;
+const OUTBOUND_QUEUE: usize = 256;
+const MSG_BURST: f64 = 60.0;
+const MSG_RATE: f64 = 30.0;
+const MAX_RATE_DROPS: u32 = 200;
+
+type Tx = mpsc::Sender<String>;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -33,6 +38,12 @@ pub struct Config {
     pub max_guests: usize,
     pub room_ttl: Duration,
     pub rate_per_min: u32,
+    pub max_conns: usize,
+    pub max_conns_per_ip: usize,
+    pub max_rooms_per_ip: usize,
+    pub register_timeout: Duration,
+    pub idle_timeout: Duration,
+    pub trust_fly_header: bool,
 }
 
 impl Default for Config {
@@ -42,6 +53,12 @@ impl Default for Config {
             max_guests: 16,
             room_ttl: Duration::from_secs(120),
             rate_per_min: 30,
+            max_conns: 1000,
+            max_conns_per_ip: 20,
+            max_rooms_per_ip: 5,
+            register_timeout: Duration::from_secs(15),
+            idle_timeout: Duration::from_secs(75),
+            trust_fly_header: false,
         }
     }
 }
@@ -61,6 +78,18 @@ impl Config {
         if let Some(v) = env_parse::<u32>("RATE_PER_MIN") {
             c.rate_per_min = v;
         }
+        if let Some(v) = env_parse::<usize>("MAX_CONNS") {
+            c.max_conns = v;
+        }
+        if let Some(v) = env_parse::<usize>("MAX_CONNS_PER_IP") {
+            c.max_conns_per_ip = v;
+        }
+        if let Some(v) = env_parse::<usize>("MAX_ROOMS_PER_IP") {
+            c.max_rooms_per_ip = v;
+        }
+        c.trust_fly_header = std::env::var("TRUST_FLY_CLIENT_IP")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         c
     }
 }
@@ -70,6 +99,7 @@ fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
 }
 
 struct Room {
+    host_ip: String,
     host_id: String,
     host: Tx,
     guests: HashMap<String, Tx>,
@@ -87,13 +117,82 @@ struct Room {
     peers_reported: Option<usize>,
 }
 
+#[derive(Default)]
+struct Conns {
+    total: usize,
+    per_ip: HashMap<String, usize>,
+}
+
 pub struct AppState {
     rooms: Mutex<HashMap<String, Room>>,
     limiter: Mutex<HashMap<String, (u32, Instant)>>,
+    conns: Mutex<Conns>,
     cfg: Config,
 }
 
+struct ConnGuard {
+    st: Arc<AppState>,
+    ip: String,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        let mut conns = self.st.conns.lock().unwrap();
+        conns.total = conns.total.saturating_sub(1);
+        if let Some(n) = conns.per_ip.get_mut(&self.ip) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                conns.per_ip.remove(&self.ip);
+            }
+        }
+    }
+}
+
+struct Bucket {
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new() -> Self {
+        Bucket {
+            tokens: MSG_BURST,
+            last: Instant::now(),
+        }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let gained = now.duration_since(self.last).as_secs_f64() * MSG_RATE;
+        self.tokens = (self.tokens + gained).min(MSG_BURST);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl AppState {
+    fn admit(self: &Arc<Self>, ip: &str) -> Option<ConnGuard> {
+        let mut conns = self.conns.lock().unwrap();
+        if conns.total >= self.cfg.max_conns {
+            return None;
+        }
+        let per_ip = conns.per_ip.get(ip).copied().unwrap_or(0);
+        if per_ip >= self.cfg.max_conns_per_ip {
+            return None;
+        }
+        conns.total += 1;
+        *conns.per_ip.entry(ip.to_string()).or_insert(0) += 1;
+        Some(ConnGuard {
+            st: self.clone(),
+            ip: ip.to_string(),
+        })
+    }
+
     fn allow(&self, ip: &str) -> bool {
         let mut m = self.limiter.lock().unwrap();
         let now = Instant::now();
@@ -110,6 +209,7 @@ pub fn new_state(cfg: Config) -> Arc<AppState> {
     Arc::new(AppState {
         rooms: Mutex::new(HashMap::new()),
         limiter: Mutex::new(HashMap::new()),
+        conns: Mutex::new(Conns::default()),
         cfg,
     })
 }
@@ -132,7 +232,7 @@ pub fn spawn_cleaner(state: Arc<AppState>) {
                     if let Some(r) = rooms.remove(&code) {
                         let m = json!({"type":"error","message":"room closed"}).to_string();
                         for g in r.guests.values() {
-                            let _ = g.send(m.clone());
+                            push(g, m.clone());
                         }
                     }
                 }
@@ -219,6 +319,7 @@ async fn public_rooms(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         );
         ka.cmp(&kb)
     });
+    rooms.truncate(200);
     let mut response = Json(json!({"rooms": rooms})).into_response();
     // The Tauri WebView fetches this cross-origin (tauri:// -> https://).
     response
@@ -235,27 +336,40 @@ fn clean_name(name: &str) -> String {
 }
 
 async fn join_page(Path(code): Path<String>) -> impl IntoResponse {
-    // The deep link below hands the code to the desktop app (registered
-    // `lanvoice://` protocol handler), which joins immediately. The page
-    // auto-attempts it once on load — browsers without the handler just
-    // don't react — and always keeps the code visible for manual entry.
     let body = match normalize_code(&code) {
         Some(c) => format!(
-            "<p>Вас приглашают в комнату:</p><div class=\"code\">{c}</div><p><a class=\"btn\" href=\"lanvoice://join/{c}\">Открыть в LanVoice</a></p><p class=\"hint\">Если приложение не открылось, откройте LanVoice, перейдите на вкладку «Онлайн», введите этот код и нажмите «Подключиться».</p><script>setTimeout(function(){{window.location.href='lanvoice://join/{c}';}},400);</script>"
+            "<p>Вас приглашают в комнату:</p><div class=\"code\">{c}</div><p><a class=\"btn\" id=\"open\" href=\"lanvoice://join/{c}\">Открыть в LanVoice</a></p><p class=\"hint\" id=\"hint\">Если приложение не открылось, нажмите кнопку выше. Приложение не установлено или ссылка не сработала: откройте LanVoice, перейдите на вкладку «Онлайн», введите этот код и нажмите «Подключиться».</p><script>(function(){{var u='lanvoice://join/{c}';try{{window.location.href=u;}}catch(e){{}}var b=document.getElementById('open');if(b){{b.addEventListener('click',function(){{window.location.href=u;}});}}}})();</script>"
         ),
         None => "<p>Неверный код приглашения.</p>".to_string(),
     };
-    Html(format!(
-        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>LanVoice</title><style>body{{font-family:system-ui,sans-serif;background:#14161a;color:#e6e8eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}}main{{max-width:480px;padding:24px}}.code{{font-size:48px;font-weight:700;letter-spacing:6px;margin:16px 0;color:#7cc4ff}}.btn{{display:inline-block;background:#7cc4ff;color:#0b1220;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:600}}.hint{{opacity:.75;font-size:14px;line-height:1.5}}</style></head><body><main><h1>LanVoice</h1>{body}</main></body></html>"
-    ))
+    let page = format!(
+        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>LanVoice</title><style>body{{font-family:system-ui,sans-serif;background:#14161a;color:#e6e8eb;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}}main{{max-width:480px;padding:24px}}.code{{font-size:48px;font-weight:700;letter-spacing:6px;margin:16px 0;color:#7cc4ff}}.btn{{display:inline-block;background:#7cc4ff;color:#0b1220;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;font-size:18px}}.hint{{opacity:.75;font-size:14px;line-height:1.5}}</style></head><body><main><h1>LanVoice</h1>{body}</main></body></html>"
+    );
+    (
+        [
+            ("cache-control", "no-store"),
+            ("referrer-policy", "no-referrer"),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-security-policy",
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+            ),
+        ],
+        Html(page),
+    )
 }
 
-/// Real client IP for the per-IP rate limiter. Fly sets `fly-client-ip`;
-/// behind Caddy the last `X-Forwarded-For` entry is the address the proxy
-/// saw (taking the last guards against a client-supplied spoofed prefix).
-/// The app port is only reachable through the proxy in production compose,
-/// so the header is trusted there; direct local runs just use the socket.
-fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> String {
+/// Real client IP for the per-IP rate limiter. Proxy headers are honored
+/// only when the deployment opts in via `TRUST_FLY_CLIENT_IP=1` (the env
+/// name covers both supported proxies): Fly sets `fly-client-ip`, behind
+/// Caddy the last `X-Forwarded-For` entry is the address the proxy saw
+/// (taking the last guards against a client-supplied spoofed prefix).
+/// Without the opt-in a direct client could spoof these headers to dodge
+/// the per-IP limits, so only the socket address is trusted.
+fn client_ip(headers: &HeaderMap, addr: SocketAddr, trust_proxy: bool) -> String {
+    if !trust_proxy {
+        return addr.ip().to_string();
+    }
     let first_non_empty = |name: &str| {
         headers
             .get(name)
@@ -284,11 +398,14 @@ async fn ws_handler(
     State(st): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> impl IntoResponse {
-    let ip = client_ip(&headers, addr);
+) -> axum::response::Response {
+    let ip = client_ip(&headers, addr, st.cfg.trust_fly_header);
+    let Some(guard) = st.admit(&ip) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     ws.max_message_size(MAX_MSG_BYTES)
         .max_frame_size(MAX_MSG_BYTES)
-        .on_upgrade(move |sock| handle_socket(sock, st, ip))
+        .on_upgrade(move |sock| handle_socket(sock, st, ip, guard))
 }
 
 #[derive(Clone)]
@@ -333,13 +450,17 @@ enum In {
     Leave,
 }
 
-fn err(tx: &Tx, message: &str) {
-    let _ = tx.send(json!({"type":"error","message":message}).to_string());
+fn push(tx: &Tx, text: String) {
+    let _ = tx.try_send(text);
 }
 
-async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String) {
+fn err(tx: &Tx, message: &str) {
+    push(tx, json!({"type":"error","message":message}).to_string());
+}
+
+async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String, _guard: ConnGuard) {
     let (mut sink, mut stream) = sock.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(OUTBOUND_QUEUE);
     let writer = tokio::spawn(async move {
         let mut iv = tokio::time::interval(Duration::from_secs(25));
         loop {
@@ -361,7 +482,25 @@ async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String) {
         }
     });
     let mut role = Role::None;
-    while let Some(Ok(msg)) = stream.next().await {
+    let mut unregistered_since = Instant::now();
+    let mut bucket = Bucket::new();
+    let mut rate_drops = 0u32;
+    loop {
+        let limit = match role {
+            Role::None => st
+                .cfg
+                .register_timeout
+                .saturating_sub(unregistered_since.elapsed()),
+            _ => st.cfg.idle_timeout,
+        };
+        if limit.is_zero() {
+            break;
+        }
+        let next = match tokio::time::timeout(limit, stream.next()).await {
+            Ok(next) => next,
+            Err(_) => break,
+        };
+        let Some(Ok(msg)) = next else { break };
         touch(&st, &role);
         match msg {
             Message::Text(t) => {
@@ -369,7 +508,18 @@ async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String) {
                     err(&tx, "message too large");
                     continue;
                 }
+                if !bucket.take() {
+                    rate_drops += 1;
+                    if rate_drops > MAX_RATE_DROPS {
+                        break;
+                    }
+                    continue;
+                }
+                let was_registered = !matches!(role, Role::None);
                 handle_msg(&st, &tx, &mut role, &ip, &t);
+                if was_registered && matches!(role, Role::None) {
+                    unregistered_since = Instant::now();
+                }
             }
             Message::Close(_) => break,
             _ => {}
@@ -394,16 +544,17 @@ fn cleanup(st: &AppState, role: &Role) {
             if let Some(r) = rooms.remove(room) {
                 let m = json!({"type":"peer_left","peer_id":r.host_id}).to_string();
                 for g in r.guests.values() {
-                    let _ = g.send(m.clone());
+                    push(g, m.clone());
                 }
             }
         }
         Role::Guest { room, peer_id } => {
             if let Some(r) = rooms.get_mut(room) {
                 if r.guests.remove(peer_id).is_some() {
-                    let _ = r
-                        .host
-                        .send(json!({"type":"peer_left","peer_id":peer_id}).to_string());
+                    push(
+                        &r.host,
+                        json!({"type":"peer_left","peer_id":peer_id}).to_string(),
+                    );
                 }
             }
         }
@@ -444,6 +595,10 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "server full");
                 return;
             }
+            if rooms.values().filter(|r| r.host_ip == ip).count() >= st.cfg.max_rooms_per_ip {
+                err(tx, "too many rooms");
+                return;
+            }
             let mut code = generate_code();
             while rooms.contains_key(&code) {
                 code = generate_code();
@@ -451,6 +606,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             rooms.insert(
                 code.clone(),
                 Room {
+                    host_ip: ip.to_string(),
                     host_id: peer_id.clone(),
                     host: tx.clone(),
                     guests: HashMap::new(),
@@ -466,7 +622,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 room: code.clone(),
                 peer_id,
             };
-            let _ = tx.send(json!({"type":"hosted","room":code}).to_string());
+            push(tx, json!({"type":"hosted","room":code}).to_string());
         }
         In::Update {
             public,
@@ -535,12 +691,14 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 return;
             }
             r.guests.insert(peer_id.clone(), tx.clone());
-            let _ = tx.send(
+            push(
+                tx,
                 json!({"type":"joined","room":code,"peers":[r.host_id]}).to_string(),
             );
-            let _ = r
-                .host
-                .send(json!({"type":"peer_joined","peer_id":peer_id}).to_string());
+            push(
+                &r.host,
+                json!({"type":"peer_joined","peer_id":peer_id}).to_string(),
+            );
             drop(rooms);
             *role = Role::Guest {
                 room: code,
@@ -587,7 +745,7 @@ fn forward(st: &AppState, tx: &Tx, role: &Role, kind: &str, to: String, data: Va
     };
     match target {
         Some(t) => {
-            let _ = t.send(json!({"type":kind,"from":from,"data":data}).to_string());
+            push(t, json!({"type":kind,"from":from,"data":data}).to_string());
         }
         None => err(tx, "peer not reachable"),
     }

@@ -6,6 +6,9 @@ services:
     image: lanvoice-signaling:latest
     environment:
       PORT: "8080"
+      # Trust Caddy's forwarded headers for per-IP limits (the port is
+      # only reachable through Caddy on the compose network).
+      TRUST_FLY_CLIENT_IP: "1"
     # Internal only: reachable from Caddy over the compose network,
     # never published on the host (8080 must not face the internet).
     expose:

@@ -483,7 +483,7 @@
     border-radius: 4px;
     background: var(--accent);
     color: #fff;
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 700;
     line-height: 1.4;
     letter-spacing: 0.06em;

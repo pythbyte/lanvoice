@@ -34,6 +34,7 @@ import {
   stopMusicLocal
 } from './music';
 import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
+import { isPlausibleFileUrl, passwordProof, safeAvatar } from './safe';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -291,7 +292,7 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     name: info.name,
     channel: info.channel,
     state: info.state,
-    avatar: info.avatar,
+    avatar: safeAvatar(info.avatar),
     about: info.about,
     admin: info.admin,
     serverMuted: info.server_muted,
@@ -886,11 +887,11 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     // their authors' avatars again.
     const key = historyKeyFor(session.get());
     currentAuthorsKey = key;
-    currentAuthors = loadAuthors(key);
+    currentAuthors = await loadAuthors(key);
     publishAuthors(false);
     for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
     rememberAuthor(settings.get().clientId, session.get().meName, settings.get().avatar);
-    chat.set(loadHistory(key) ?? []);
+    chat.set((await loadHistory(key)) ?? []);
     transfers.set([]);
     dmTarget.set(null);
     chatView.set('channel');
@@ -961,6 +962,41 @@ function onPeerJoined(info: PeerInfo): void {
     else playSound('join');
   }
   sync();
+}
+
+function onPeerState(id: string, state: MediaState): void {
+  if (id === session.get().meId) return;
+  const prev = peers.get()[id];
+  if (!prev) return;
+  onPeerUpdated({
+    id,
+    client_id: prev.clientId,
+    name: prev.name,
+    channel: prev.channel,
+    state,
+    avatar: prev.avatar,
+    about: prev.about,
+    color: '',
+    admin: prev.admin,
+    server_muted: prev.serverMuted
+  });
+}
+
+async function onChallenge(nonce: string): Promise<void> {
+  const params = lastConnectParams;
+  const profile = settings.get();
+  const proof = params?.password ? await passwordProof(params.password, nonce) : null;
+  await post({
+    type: 'hello',
+    payload: {
+      name: params?.name ?? session.get().meName,
+      proof,
+      avatar: profile.avatar,
+      about: profile.about,
+      color: '',
+      client_id: profile.clientId
+    }
+  });
 }
 
 function onPeerUpdated(info: PeerInfo): void {
@@ -1061,11 +1097,12 @@ function publishAuthors(persist: boolean = true): void {
       Object.entries(currentAuthors).map(([id, a]) => [id, { name: a.name, avatar: a.avatar }])
     )
   );
-  if (persist && currentAuthorsKey) saveAuthors(currentAuthorsKey, currentAuthors);
+  if (persist && currentAuthorsKey) void saveAuthors(currentAuthorsKey, currentAuthors);
 }
 
-function rememberAuthor(clientId: string | undefined, name: string, avatar: string | null): void {
+function rememberAuthor(clientId: string | undefined, name: string, rawAvatar: string | null): void {
   if (!clientId) return;
+  const avatar = safeAvatar(rawAvatar);
   const prev = currentAuthors[clientId];
   currentAuthors[clientId] = { name, avatar, updatedAt: Date.now() };
   // PeerUpdated also fires on mute/camera toggles — only publish (and
@@ -1111,7 +1148,7 @@ async function persistHistory(): Promise<void> {
       if (t.status === 'preparing' || t.status === 'error') continue;
       // Cache our own picked/pasted images so history previews keep
       // working after restarts (originals may move or be temp files).
-      let cached = cachedImagePaths.get(t.id);
+      let cached = t.preview ?? cachedImagePaths.get(t.id);
       if (!cached) {
         try {
           cached = await ipc.cacheImage(path);
@@ -1140,7 +1177,7 @@ async function persistHistory(): Promise<void> {
   }
   if (historyKeyFor(session.get()) !== key) return;
   items.sort((a, b) => a.ts - b.ts);
-  saveHistory(key, ses.serverName, items);
+  void saveHistory(key, ses.serverName, items);
 }
 
 function queueHistorySave(): void {
@@ -1217,23 +1254,24 @@ function onDirect(p: Payload<'direct'>): void {
   ]);
 }
 
-function isLocalIpHost(host: string): boolean {
-  if (host.includes(':')) return true; // IPv6 literal
-  const parts = host.split('.');
-  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
-}
+const AUTO_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const AUTO_WINDOW_MS = 60_000;
+const AUTO_MAX_FILES = 6;
+const AUTO_MAX_BYTES = 40 * 1024 * 1024;
+const autoDownloadLog = new Map<string, Array<{ ts: number; size: number }>>();
 
-function isPlausibleOfferUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:' || !u.port || u.username || u.password || u.search || u.hash) {
-      return false;
-    }
-    if (!isLocalIpHost(u.hostname)) return false;
-    return /^\/f\/[0-9a-f]{32}$/.test(u.pathname);
-  } catch {
+function autoDownloadAllowed(from: string, size: number): boolean {
+  if (size > AUTO_IMAGE_MAX_BYTES) return false;
+  const now = Date.now();
+  const recent = (autoDownloadLog.get(from) ?? []).filter((e) => now - e.ts < AUTO_WINDOW_MS);
+  const bytes = recent.reduce((sum, e) => sum + e.size, 0);
+  if (recent.length >= AUTO_MAX_FILES || bytes + size > AUTO_MAX_BYTES) {
+    autoDownloadLog.set(from, recent);
     return false;
   }
+  recent.push({ ts: now, size });
+  autoDownloadLog.set(from, recent);
+  return true;
 }
 
 function onFileOffer(p: Payload<'file_offer'>): void {
@@ -1243,10 +1281,10 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
   const hash = normalizeFingerprint(offer.hash ?? '');
   const p2pMarker = `p2p:${offer.id}`;
-  const p2pOffered =
-    /^[0-9a-f]{32}$/.test(offer.id) &&
-    (offer.url === p2pMarker || (Array.isArray(offer.urls) && offer.urls.includes(p2pMarker)));
-  const httpsOffered = isPlausibleOfferUrl(offer.url) && /^[0-9a-f]{64}$/.test(fingerprint);
+  const offeredUrls = Array.isArray(offer.urls) ? offer.urls : [];
+  const httpsUrls = offeredUrls.filter(isPlausibleFileUrl);
+  const p2pOffered = /^[0-9a-f]{32}$/.test(offer.id) && offeredUrls.includes(p2pMarker);
+  const httpsOffered = httpsUrls.length > 0 && /^[0-9a-f]{64}$/.test(fingerprint);
   if (
     (!httpsOffered && !p2pOffered) ||
     (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
@@ -1265,19 +1303,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     toName: p.to ? session.get().meName : '',
     channel: p.to ? undefined : (from?.channel ?? session.get().channel),
     direction: 'in',
-    url: offer.url,
-    // Alternate sharer addresses (same port/token/cert): primary first,
-    // then any plausible-looking extras newer builds attach. Older offers
-    // carry none — the single `url` is all we get.
-    urls: [
-      ...new Set([
-        offer.url,
-        ...(Array.isArray(offer.urls)
-          ? offer.urls.filter((u) => u !== offer.url && isPlausibleOfferUrl(u))
-          : []),
-        ...(p2pOffered ? [p2pMarker] : [])
-      ])
-    ],
+    urls: [...new Set([...(httpsOffered ? httpsUrls : []), ...(p2pOffered ? [p2pMarker] : [])])],
     fingerprint: httpsOffered ? fingerprint : '',
     hash,
     status: 'offered',
@@ -1290,8 +1316,9 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   // Images auto-download (through the normal queue) so they can render
   // inline in chat; anything else waits for an explicit click.
   if (
+    offer.from !== session.get().meId &&
     /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(offer.name) &&
-    offer.size <= 20 * 1024 * 1024
+    autoDownloadAllowed(offer.from, offer.size)
   ) {
     download(transfer.id);
   }
@@ -1325,12 +1352,16 @@ async function handle(env: Envelope): Promise<void> {
   switch (env.type) {
     case 'welcome':
       return onWelcome(env.payload);
+    case 'challenge':
+      return onChallenge(env.payload.nonce);
     case 'denied':
       return teardown(env.payload.reason);
     case 'peer_joined':
       return onPeerJoined(env.payload.peer);
     case 'peer_updated':
       return onPeerUpdated(env.payload.peer);
+    case 'peer_state':
+      return onPeerState(env.payload.id, env.payload.state);
     case 'peer_left':
       return onPeerLeft(env.payload.id);
     case 'channel_list':
@@ -1604,7 +1635,8 @@ let inviteNonce = 0;
  * init, or forwarded by a second process while we run). Parking the code
  * in `pendingInvite` hands it to the connect screen, which switches to
  * the by-code tab and joins — the manual path, so password prompts and
- * errors behave exactly as if the user typed the code. Links arriving
+ * errors behave exactly as if the user typed the code. The connect screen
+ * then asks the user to confirm before anything is joined. Links arriving
  * while a session is live/busy are dropped with a notice instead of
  * queueing a surprise join after a later disconnect. */
 function routeInviteCode(raw: string): void {
@@ -1731,15 +1763,10 @@ async function resolveConnectAddr(
 ): Promise<{ addr: string; shareAddr: string } | null> {
   let addr = o.addr.trim();
   let shareAddr = '';
-  // A pasted ws:// or wss:// prefix and a trailing /ws are tolerated, a
-  // `#fingerprint` suffix (older builds) is stripped and ignored: room
-  // signaling is plain ws://, only file transfers are pinned HTTPS.
   addr = addr
     .replace(/^wss?:\/\//i, '')
     .replace(/\/ws\/?$/, '')
     .trim();
-  const hashIdx = addr.indexOf('#');
-  if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
   if (o.host) {
     let startedHere = false;
     let port = o.port;
@@ -1776,7 +1803,6 @@ async function openSocket(o: ConnectParams, generation: number): Promise<boolean
   await ipc.connect(
     target.addr,
     o.name,
-    o.password || null,
     profile.avatar,
     profile.about,
     '',
@@ -1855,7 +1881,7 @@ export async function connectP2p(nameRaw: string, password: string): Promise<voi
       type: 'hello',
       payload: {
         name,
-        password: password || null,
+        proof: null,
         avatar: profile.avatar,
         about: profile.about,
         color: '',
@@ -2166,7 +2192,7 @@ export async function sendDirect(
 export async function sendPastedImage(blob: Blob, to: string | null): Promise<void> {
   try {
     const ext = (blob.type.split('/')[1] ?? 'png').replace('+xml', '').toLowerCase();
-    const data = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const data = new Uint8Array(await blob.arrayBuffer());
     const path = await ipc.savePastedImage(data, ext === 'jpeg' ? 'jpg' : ext);
     await sendFiles([path], to);
   } catch (e) {
@@ -2190,7 +2216,6 @@ function pendingTransfer(path: string, to: string | null): Transfer {
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
     channel: to ? undefined : ses.channel,
     direction: 'out',
-    url: '',
     urls: [],
     fingerprint: '',
     hash: '',
@@ -2220,13 +2245,18 @@ async function sharePending(pending: Transfer, to: string | null): Promise<void>
       id: offer.id,
       name: offer.name,
       size: offer.size,
-      url: offer.url,
       urls: Array.isArray(offer.urls) ? offer.urls : [],
       fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
       hash: normalizeFingerprint(offer.hash ?? ''),
       status: 'offered'
     };
     transfers.update((all) => all.map((x) => (x.id === pending.id ? transfer : x)));
+    if (/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(offer.name)) {
+      ipc
+        .cacheImage(pending.path)
+        .then((preview) => patchTransfer(offer.id, { preview }))
+        .catch(() => undefined);
+    }
     await post({ type: 'file_offer', payload: { offer, to } });
   } catch (e) {
     patchTransfer(pending.id, { status: 'error', error: String(e) });
@@ -2288,11 +2318,11 @@ function pumpDownloadQueue(): void {
 }
 
 function offeredP2p(t: Transfer): boolean {
-  return t.url.startsWith('p2p:') || t.urls.some((u) => u.startsWith('p2p:'));
+  return t.urls.some((u) => u.startsWith('p2p:'));
 }
 
 function offeredHttps(t: Transfer): boolean {
-  return [t.url, ...t.urls].some((u) => u !== '' && !u.startsWith('p2p:'));
+  return t.urls.some((u) => u !== '' && !u.startsWith('p2p:'));
 }
 
 async function runDownload(t: Transfer): Promise<DownloadOutcome> {
@@ -2300,7 +2330,7 @@ async function runDownload(t: Transfer): Promise<DownloadOutcome> {
     p2pDownload(t, (received, total) =>
       patchTransfer(t.id, { status: 'downloading', received, size: total || t.size })
     );
-  const viaHttps = () => ipc.downloadFile(t.id, t.url, t.urls, t.name, t.fingerprint, t.hash);
+  const viaHttps = () => ipc.downloadFile(t.id, t.urls, t.name, t.fingerprint, t.hash);
   const canP2p = offeredP2p(t);
   if (canP2p && (!offeredHttps(t) || session.get().addr === 'p2p')) return viaP2p();
   if (!canP2p) return viaHttps();

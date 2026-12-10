@@ -52,6 +52,7 @@ const STUN_ONLY_SERVERS: RTCIceServer[] = [
  * time, so changing the setting applies to the next connection. */
 export function getIceServers(): RTCIceServer[] {
   const s = settings.get();
+  if (s.localNetworkOnly) return [];
   const url = s.turnUrl.trim();
   if (!url) return [...STUN_ONLY_SERVERS];
   const server: RTCIceServer = { urls: url };

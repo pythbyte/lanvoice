@@ -1,4 +1,4 @@
-use crate::state::{AppState, NetHandle};
+use crate::state::{AppState, HostHandle, NetHandle};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{Envelope, Message};
 use serde::Serialize;
@@ -6,7 +6,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
     net::{lookup_host, TcpStream, UdpSocket},
     sync::{mpsc, oneshot},
@@ -249,84 +249,94 @@ pub async fn scan_lan(app: AppHandle) -> Result<Vec<DiscoveredServer>, String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut found: Vec<DiscoveredServer> = Vec::new();
-    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let found: std::sync::Mutex<Vec<DiscoveredServer>> = std::sync::Mutex::new(Vec::new());
+    let emitted: std::sync::Mutex<std::collections::HashSet<String>> =
+        std::sync::Mutex::new(std::collections::HashSet::new());
 
-    // Phase 1: UDP discovery — one datagram per candidate host, answers
-    // carry the server's real signaling port.
-    let mut udp_hits: Vec<(IpAddr, u16)> = Vec::new();
-    if let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await {
-        for ip in &candidates {
-            let _ = socket.send_to(server::DISCOVERY_QUERY, (*ip, server::DISCOVERY_PORT)).await;
+    let publish = |servers: Vec<DiscoveredServer>| {
+        for server in dedupe_servers(servers, &networks) {
+            let key = server_dedupe_key(&server);
+            if !emitted.lock().unwrap().insert(key) {
+                continue;
+            }
+            let _ = app.emit_to("main", "lan-found", server.clone());
+            found.lock().unwrap().push(server);
         }
-        let collect_for = Duration::from_millis(if candidates.len() > 1016 { 2000 } else { 1500 });
-        let deadline = std::time::Instant::now() + collect_for;
-        let mut seen: std::collections::HashSet<(IpAddr, u16)> = std::collections::HashSet::new();
-        let mut buf = [0u8; 2048];
-        while std::time::Instant::now() < deadline {
-            match timeout(Duration::from_millis(100), socket.recv_from(&mut buf)).await {
-                Ok(Ok((n, sender))) => {
-                    let IpAddr::V4(source_ip) = sender.ip() else { continue };
-                    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else {
-                        continue;
-                    };
-                    if value.get("app").and_then(|v| v.as_str()) != Some("lanvoice") {
-                        continue;
+    };
+
+    let phase1 = async {
+        let mut udp_hits: Vec<(IpAddr, u16)> = Vec::new();
+        if let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await {
+            for ip in &candidates {
+                let _ = socket
+                    .send_to(server::DISCOVERY_QUERY, (*ip, server::DISCOVERY_PORT))
+                    .await;
+            }
+            let collect_for =
+                Duration::from_millis(if candidates.len() > 1016 { 2000 } else { 1500 });
+            let deadline = std::time::Instant::now() + collect_for;
+            let mut seen: std::collections::HashSet<(IpAddr, u16)> =
+                std::collections::HashSet::new();
+            let mut buf = [0u8; 2048];
+            while std::time::Instant::now() < deadline {
+                match timeout(Duration::from_millis(100), socket.recv_from(&mut buf)).await {
+                    Ok(Ok((n, sender))) => {
+                        let IpAddr::V4(source_ip) = sender.ip() else {
+                            continue;
+                        };
+                        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buf[..n])
+                        else {
+                            continue;
+                        };
+                        if value.get("app").and_then(|v| v.as_str()) != Some("lanvoice") {
+                            continue;
+                        }
+                        let port = value.get("tcp_port").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if !(1..=65535).contains(&port) {
+                            continue;
+                        }
+                        let hit = (IpAddr::V4(source_ip), port as u16);
+                        if seen.insert(hit) {
+                            udp_hits.push(hit);
+                        }
                     }
-                    let port = value.get("tcp_port").and_then(|v| v.as_u64()).unwrap_or(0);
-                    if !(1..=65535).contains(&port) {
-                        continue;
-                    }
-                    let hit = (IpAddr::V4(source_ip), port as u16);
-                    if seen.insert(hit) {
-                        udp_hits.push(hit);
-                    }
+                    _ => continue,
                 }
-                _ => continue,
             }
         }
-    }
-    // One server bound to 0.0.0.0 answers on every interface address the
-    // scan touches: collapse those to a single entry (best address) before
-    // emitting, so the room is not listed once per interface.
-    let mut phase1_servers: Vec<DiscoveredServer> = Vec::new();
-    for (ip, port) in udp_hits {
-        if let Some(server) = probe_health(&client, ip, port, probe_timeout).await {
-            phase1_servers.push(server);
-        }
-    }
-    for server in dedupe_servers(phase1_servers, &networks) {
-        emitted.insert(server_dedupe_key(&server));
-        let _ = app.emit("lan-found", server.clone());
-        found.push(server);
-    }
+        let servers: Vec<DiscoveredServer> = stream::iter(udp_hits)
+            .map(|(ip, port)| {
+                let client = client.clone();
+                async move { probe_health(&client, ip, port, probe_timeout).await }
+            })
+            .buffer_unordered(8)
+            .filter_map(|r| async move { r })
+            .collect()
+            .await;
+        publish(servers);
+    };
 
-    // Phase 2: fallback for servers without UDP discovery (older builds,
-    // blocked UDP) — the classic /health sweep on the default port.
-    // Collected first (not emitted per-probe) so the same dedupe applies.
-    let fallback: Vec<DiscoveredServer> = stream::iter(candidates.clone())
-        .map(|ip| {
-            let client = client.clone();
-            async move { probe_health(&client, ip, SCAN_PORT, probe_timeout).await }
-        })
-        .buffer_unordered(concurrency)
-        .filter_map(|r| async move { r })
-        .collect()
-        .await;
-    let phase2_servers: Vec<DiscoveredServer> = fallback
-        .into_iter()
-        .filter(|s| !emitted.contains(&server_dedupe_key(s)))
-        .collect();
-    for server in dedupe_servers(phase2_servers, &networks) {
-        emitted.insert(server_dedupe_key(&server));
-        let _ = app.emit("lan-found", server.clone());
-        found.push(server);
-    }
-    Ok(found)
+    let phase2 = async {
+        let swept: Vec<DiscoveredServer> = stream::iter(candidates.clone())
+            .map(|ip| {
+                let client = client.clone();
+                async move { probe_health(&client, ip, SCAN_PORT, probe_timeout).await }
+            })
+            .buffer_unordered(concurrency)
+            .filter_map(|r| async move { r })
+            .collect()
+            .await;
+        swept
+    };
+
+    let (_, swept) = tokio::join!(phase1, phase2);
+    publish(swept);
+    Ok(found.into_inner().unwrap())
 }
 
 #[tauri::command]
 pub async fn host_start(
+    app: AppHandle,
     state: State<'_, AppState>,
     port: u16,
     password: Option<String>,
@@ -340,12 +350,18 @@ pub async fn host_start(
         .map_err(|e| format!("Не удалось занять порт {port}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?.port();
     let (tx, rx) = oneshot::channel::<()>();
-    *state.host.lock().unwrap() = Some(tx);
+    let id = state.host_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    *state.host.lock().unwrap() = Some(HostHandle { id, _stop: tx });
     tauri::async_runtime::spawn(async move {
         let _ = server::serve(listener, password, name, async move {
             let _ = rx.await;
         })
         .await;
+        let state = app.state::<AppState>();
+        let mut host = state.host.lock().unwrap();
+        if host.as_ref().map(|h| h.id) == Some(id) {
+            host.take();
+        }
     });
     Ok(bound)
 }
@@ -384,7 +400,6 @@ pub async fn connect(
     state: State<'_, AppState>,
     addr: String,
     name: String,
-    password: Option<String>,
     avatar: Option<String>,
     about: Option<String>,
     color: Option<String>,
@@ -410,7 +425,8 @@ pub async fn connect(
     }
 
     // Signaling is plain ws:// on a trusted LAN (the file server is separate
-    // and still HTTPS with certificate pinning). Hello carries the password.
+    // and still HTTPS with certificate pinning). Password rooms answer the
+    // first Hello with a Challenge; the frontend replies with an HMAC proof.
     let url = format!("ws://{target}/ws");
     let ws_config = WebSocketConfig {
         max_message_size: Some(server::MAX_WS_MESSAGE),
@@ -438,7 +454,7 @@ pub async fn connect(
     let (mut sink, mut stream) = socket.split();
     let hello = Envelope::encode(&Message::Hello {
         name,
-        password,
+        proof: None,
         avatar,
         about: about.unwrap_or_default(),
         color: color.unwrap_or_default(),
@@ -457,7 +473,6 @@ pub async fn connect(
     *state.net.lock().unwrap() = Some(NetHandle {
         tx,
         _stop: stop_tx,
-        generation,
     });
 
     tauri::async_runtime::spawn(async move {
@@ -475,7 +490,7 @@ pub async fn connect(
             tokio::select! {
                 incoming = timeout(IDLE_TIMEOUT, stream.next()) => match incoming {
                     Ok(Some(Ok(Wire::Text(text)))) => {
-                        let _ = app.emit("net-msg", NetMsg { generation, text });
+                        let _ = app.emit_to("main", "net-msg", NetMsg { generation, text });
                     }
                     Ok(Some(Ok(Wire::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
                     Ok(Some(Ok(_))) => {}
@@ -483,7 +498,7 @@ pub async fn connect(
                 _ = &mut stop_rx => break,
             }
         }
-        let _ = app.emit("net-closed", generation);
+        let _ = app.emit_to("main", "net-closed", generation);
     });
 
     Ok(())
@@ -545,7 +560,7 @@ mod tests {
             name: "LanVoice".to_string(),
             password_protected: false,
             peers: 0,
-            version: 1,
+            version: 2,
             instance_id: instance_id.to_string(),
         }
     }

@@ -11,7 +11,10 @@ pub type Callback = Box<dyn Fn(MouseButton) + Send + 'static>;
 #[cfg(windows)]
 mod imp {
     use super::{Callback, MouseButton};
-    use std::sync::{mpsc, OnceLock};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Once, OnceLock,
+    };
     use windows_sys::Win32::{
         Foundation::{LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
@@ -22,9 +25,11 @@ mod imp {
     };
 
     static EVENTS: OnceLock<mpsc::Sender<MouseButton>> = OnceLock::new();
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+    static HOOK_STARTED: Once = Once::new();
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code == HC_ACTION as i32 {
+        if code == HC_ACTION as i32 && ENABLED.load(Ordering::Relaxed) {
             let message = wparam as u32;
             let button = match message {
                 WM_MBUTTONDOWN | WM_MBUTTONUP => Some(3u8),
@@ -56,15 +61,23 @@ mod imp {
                 callback(event);
             }
         });
-        std::thread::spawn(|| unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
-            let handle = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), module, 0);
-            if handle.is_null() {
-                return;
-            }
-            let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
-        });
+    }
+
+    pub fn set_enabled(enabled: bool) {
+        ENABLED.store(enabled, Ordering::Relaxed);
+        if enabled {
+            HOOK_STARTED.call_once(|| {
+                std::thread::spawn(|| unsafe {
+                    let module = GetModuleHandleW(std::ptr::null());
+                    let handle = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), module, 0);
+                    if handle.is_null() {
+                        return;
+                    }
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+                });
+            });
+        }
     }
 }
 
@@ -73,6 +86,13 @@ mod imp {
     use super::Callback;
 
     pub fn start(_callback: Callback) {}
+
+    pub fn set_enabled(_enabled: bool) {}
 }
 
-pub use imp::start;
+pub use imp::{set_enabled, start};
+
+#[tauri::command]
+pub fn set_mouse_hook(enabled: bool) {
+    set_enabled(enabled);
+}

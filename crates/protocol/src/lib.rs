@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const LOBBY: &str = "lobby";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, TS)]
@@ -63,15 +63,12 @@ pub struct FileOffer {
     pub name: String,
     #[ts(type = "number")]
     pub size: u64,
-    pub url: String,
     /// Every equivalent download URL for this offer (same port, token and
     /// certificate on each of the sharer's interface addresses), best
     /// guess first. A multi-homed sharer (physical LAN + VPN/overlay +
     /// hotspot adapters) cannot know which of its addresses a given peer
-    /// can route to — the host's primary LAN IP is unreachable for peers
-    /// who joined over an overlay — so downloaders try each in order.
-    /// `url` duplicates the first entry for older clients. Empty for
-    /// offers from older builds.
+    /// can route to, so downloaders try each in order. May also carry the
+    /// `p2p:<id>` marker for transfer over the DataChannel.
     #[serde(default)]
     pub urls: Vec<String>,
     /// SHA-256 fingerprint (hex) of the peer's file-server TLS certificate.
@@ -80,7 +77,7 @@ pub struct FileOffer {
     pub fingerprint: String,
     /// SHA-256 (hex) of the file contents, computed by the sharer. The
     /// downloader verifies the completed `.part` against it before it is
-    /// renamed into place. Empty for offers from older builds.
+    /// renamed into place.
     #[serde(default)]
     pub hash: String,
 }
@@ -161,7 +158,10 @@ pub struct MusicState {
 pub enum Message {
     Hello {
         name: String,
-        password: Option<String>,
+        /// Hex HMAC-SHA256 of the server's `Challenge` nonce keyed with the
+        /// room password. The password itself never travels on the wire.
+        #[serde(default)]
+        proof: Option<String>,
         #[serde(default)]
         avatar: Option<String>,
         #[serde(default)]
@@ -196,11 +196,22 @@ pub enum Message {
     Denied {
         reason: String,
     },
+    /// Sent by a password-protected server after the first `Hello`: the
+    /// client answers with a second `Hello` carrying `proof`.
+    Challenge {
+        nonce: String,
+    },
     PeerJoined {
         peer: PeerInfo,
     },
     PeerUpdated {
         peer: PeerInfo,
+    },
+    /// Media-state-only change (mute, camera, screen). Avoids resending the
+    /// whole profile, avatar included, on every toggle.
+    PeerState {
+        id: String,
+        state: MediaState,
     },
     PeerLeft {
         id: String,
@@ -344,14 +355,16 @@ pub struct Envelope {
     pub msg: Message,
 }
 
+#[derive(Serialize)]
+struct EnvelopeRef<'a> {
+    v: u8,
+    #[serde(flatten)]
+    msg: &'a Message,
+}
+
 impl Envelope {
     pub fn encode(msg: &Message) -> String {
-        let env = Envelope {
-            v: VERSION,
-            msg: msg.clone(),
-        };
-        // All protocol types are JSON-safe by construction; fail loudly
-        // instead of silently sending an empty frame.
+        let env = EnvelopeRef { v: VERSION, msg };
         serde_json::to_string(&env).expect("envelope serialization must not fail")
     }
 
@@ -368,7 +381,7 @@ mod tests {
     fn roundtrip() {
         let msg = Message::Hello {
             name: "a".into(),
-            password: None,
+            proof: None,
             avatar: None,
             about: String::new(),
             color: String::new(),
@@ -376,21 +389,21 @@ mod tests {
         };
         let text = Envelope::encode(&msg);
         assert!(text.contains("\"type\":\"hello\""));
-        assert!(text.contains("\"v\":1"));
+        assert!(text.contains("\"v\":2"));
         let back = Envelope::decode(&text).unwrap();
         assert!(matches!(back.msg, Message::Hello { .. }));
     }
 
     #[test]
-    fn old_hello_still_decodes() {
-        let text = r#"{"v":1,"type":"hello","payload":{"name":"a","password":null}}"#;
+    fn minimal_hello_decodes() {
+        let text = r#"{"v":2,"type":"hello","payload":{"name":"a"}}"#;
         let env = Envelope::decode(text).unwrap();
         assert!(matches!(env.msg, Message::Hello { .. }));
     }
 
     #[test]
-    fn old_chat_without_id_or_reply_decodes() {
-        let text = r#"{"v":1,"type":"chat","payload":{"from":"a","name":"A","text":"hi","ts":42}}"#;
+    fn chat_without_id_or_reply_decodes() {
+        let text = r#"{"v":2,"type":"chat","payload":{"from":"a","name":"A","text":"hi","ts":42}}"#;
         let env = Envelope::decode(text).unwrap();
         match env.msg {
             Message::Chat { id, reply, .. } => {
@@ -403,7 +416,7 @@ mod tests {
 
     #[test]
     fn file_offer_without_target_decodes() {
-        let text = r#"{"v":1,"type":"file_offer","payload":{"offer":{"id":"x","from":"","name":"f","size":1,"url":"u"}}}"#;
+        let text = r#"{"v":2,"type":"file_offer","payload":{"offer":{"id":"x","from":"","name":"f","size":1}}}"#;
         let env = Envelope::decode(text).unwrap();
         assert!(matches!(env.msg, Message::FileOffer { to: None, .. }));
     }
@@ -449,6 +462,32 @@ mod tests {
         match Envelope::decode(&text).unwrap().msg {
             Message::MusicState { state } => assert_eq!(state.seq, 3),
             other => panic!("expected music_state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn encode_matches_envelope_serialization() {
+        let msg = Message::PeerState {
+            id: "p".into(),
+            state: MediaState::default(),
+        };
+        let direct = Envelope::encode(&msg);
+        let via_struct = serde_json::to_string(&Envelope {
+            v: VERSION,
+            msg: msg.clone(),
+        })
+        .unwrap();
+        assert_eq!(direct, via_struct);
+    }
+
+    #[test]
+    fn challenge_roundtrip() {
+        let text = Envelope::encode(&Message::Challenge {
+            nonce: "abc".into(),
+        });
+        match Envelope::decode(&text).unwrap().msg {
+            Message::Challenge { nonce } => assert_eq!(nonce, "abc"),
+            other => panic!("expected challenge, got {other:?}"),
         }
     }
 }

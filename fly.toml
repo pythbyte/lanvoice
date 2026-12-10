@@ -6,6 +6,7 @@ primary_region = "arn"
 
 [env]
   PORT = "8080"
+  TRUST_FLY_CLIENT_IP = "1"
 
 [http_service]
   internal_port = 8080

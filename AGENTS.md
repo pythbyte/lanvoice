@@ -7,12 +7,13 @@ Voice, camera, screen sharing, and files over LAN/P2P. Tauri 2 + Rust (server/pr
 ```powershell
 npm run check          # svelte-check (frontend types) — run after every UI/TS change
 npm run build          # vite build
-cargo test -p protocol -p server   # Rust tests for the protocol and server
+npm test               # vitest: pure functions in src/core/safe.ts
+cargo test --workspace # all Rust tests (protocol, server, signaling, src-tauri)
 npm run tauri dev      # full app launch
 npm run bindings       # regenerate TS bindings (see "Protocol" below)
 ```
 
-There are no frontend unit tests. Rust tests: `crates/protocol` (roundtrip/legacy format decoding) and `crates/server`.
+Frontend tests (vitest) cover only the pure functions in `src/core/safe.ts`; everything else is `npm run check` + `npm run build`. Rust tests: `crates/protocol` (roundtrip/legacy format decoding), `crates/server`, `crates/signaling` and src-tauri unit tests.
 
 ## File map: where to look
 
@@ -64,7 +65,8 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 ```
 
 4. Client: a `case` in the controller's `handle()` + `post({type: ...})` for sending.
-5. Compatibility: old clients/servers simply ignore an unknown variant (the frame fails to decode); ephemeral events (like `typing`) need not be persisted.
+5. Compatibility: an unknown variant is ignored (the frame fails to decode), but an incompatible format change requires bumping `VERSION` in `crates/protocol` (currently 2) — the server replies "Неверная версия протокола". Ephemeral events (like `typing`) need not be persisted.
+6. The room password never travels the network: for a password room the server sends `Challenge { nonce }` after the first `Hello`, and the client replies with a second `Hello` whose `proof` = hex(HMAC-SHA256(password, nonce)) (`password_proof` in `crates/server`, `passwordProof` in `src/core/safe.ts`; shared test vector).
 
 ## Stage — invariants and gotchas
 
@@ -73,7 +75,7 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 - **The sender sends video only to "viewers"** (`watch`/`watchCam` → `RtcManager.setViewer/setCamViewer`). There can be no live preview of someone else's broadcast before subscribing.
 - The window key for persistence is the **stable** `clientId:screen|cam` (`resolveClientId` logic in the controller; in stage — its own `stableKey` with a `peer-<sessionId>` fallback for old clients without a clientId). The runtime key `peerId:screen` changes between sessions — it is not suitable for storage.
 - Free-mode window coordinates are **fractions of the canvas** (0..1); the offer card's position = the future window's position (same stableKey).
-- Layout is persisted to `localStorage` under the key `lanvoice.stageLayout.v2` (fields: `mode` — default **free**, `windows`, `snap`, `focusKey`, `toolbarCollapsed`); migration from v1 is in `loadLayout()`. App reset (`resetAppToFirstRun`) wipes all `lanvoice.*`.
+- Layout is persisted to `localStorage` under the key `lanvoice.stageLayout.v2` (fields: `mode` — default **free**, `windows`, `snap`, `focusKey`, `toolbarCollapsed`). App reset (`resetAppToFirstRun`) wipes all `lanvoice.*`.
 - Free mode: drag/resize on Pointer Events + `setPointerCapture` on the gesture element; movement — `transform`, resize — direct inline styles, committed to the store on `pointerup`. ⚠️ **`<video>` loses playback when reparented to a different parent** — do not move DOM nodes inside a gesture.
 - ⚠️ **Svelte style directives are diffed:** if you manually clear an inline style that Svelte considers unchanged (`style:width={win.w}` with the same `win.w`), it will not be restored — the window collapses. Therefore on `pointerup` the candidate rectangle is written to styles **explicitly**, not cleared.
 - Collisions (only when snapping `snap` is enabled): move — swept axis-by-axis resolution from the last accepted position (the window stops against and slides along a neighbor, it does not teleport past it); resize — incremental clamping of each edge from the last accepted position, taking aspect-lock into account. Already-overlapping windows (legacy) are skipped in checks — they can be pulled apart.
@@ -103,5 +105,5 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 - ⚠️ Both windows (main and overlay) share one CSS bundle, and `:global()` in Svelte is not scoped: the transparency rule in `Overlay.svelte` must be gated by the `overlay-window` class on `<html>` (set by `main.ts` only for the overlay window). Without the gate, `html,body,#app{background:transparent!important}` killed all per-theme `body` backgrounds in the main window (stage/connect screen showed a solid canvas color).
 - z-index stack (root context): Settings backdrop 10, ThemeWelcome 40, ContextMenu/debug 50, InviteDialog 110, ImageMessage/P2pDebug 120, TileContextMenu 100000 (inside the stage — limited by its stacking context).
 - Shell is PowerShell: quote paths; `cargo` may wait on a file lock if `tauri dev` is running.
-- An untracked `lanvoice-p2p-files.patch` sits in the root — someone else's/service file, do not touch it without being asked. Never hand-edit `dist/`.
-- There are no frontend unit tests: verification = `npm run check` + `npm run build` (+ `cargo test` for Rust). A live two-client call is not covered by tests — track/volume logic is verified by reading code and simulating worklets.
+- Never hand-edit `dist/`.
+- Verification: `npm run check` + `npm run build` + `npm test` (+ `cargo test --workspace` for Rust). A live two-client call is not covered by tests — track/volume logic is verified by reading code and simulating worklets.

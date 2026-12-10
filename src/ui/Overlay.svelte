@@ -267,7 +267,7 @@
   }
   .ping small {
     margin-left: 2px;
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 500;
     opacity: 0.7;
   }

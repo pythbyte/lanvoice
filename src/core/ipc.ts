@@ -108,6 +108,8 @@ export function clearP2pTransport(): void {
   }
 }
 
+const PROTOCOL_VERSION = 2;
+
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
@@ -117,22 +119,18 @@ export const ipc = {
   connect: (
     addr: string,
     name: string,
-    password: string | null,
     avatar: string | null,
     about: string,
     color: string,
     clientId: string,
     generation: number
-  ) => invoke<void>('connect', { addr, name, password, avatar, about, color, clientId, generation }),
+  ) => invoke<void>('connect', { addr, name, avatar, about, color, clientId, generation }),
   disconnect: () => {
-    if (p2pDc) {
-      clearP2pTransport();
-      return Promise.resolve();
-    }
+    if (p2pDc) clearP2pTransport();
     return invoke<void>('disconnect');
   },
   send: (msg: Message) => {
-    const text = JSON.stringify({ v: 1, ...msg });
+    const text = JSON.stringify({ v: PROTOCOL_VERSION, ...msg });
     if (p2pDc) {
       if (p2pDc.readyState !== 'open') {
         return Promise.reject(new Error('P2P-канал закрыт'));
@@ -155,12 +153,11 @@ export const ipc = {
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
   downloadFile: (
     id: string,
-    url: string,
     urls: string[],
     name: string,
     fingerprint: string,
     hash: string
-  ) => invoke<DownloadOutcome>('download_file', { id, url, urls, name, fingerprint, hash }),
+  ) => invoke<DownloadOutcome>('download_file', { id, urls, name, fingerprint, hash }),
   pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
   /** Built-in folder (Downloads/LanVoice), shown in Settings when the user
    * has not picked a custom download folder. */
@@ -169,8 +166,8 @@ export const ipc = {
   setDownloadDir: (dir: string | null) => invoke<void>('set_download_dir', { dir }),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
-  savePastedImage: (data: number[], ext: string) =>
-    invoke<string>('save_pasted_image', { data, ext }),
+  savePastedImage: (data: Uint8Array, ext: string) =>
+    invoke<string>('save_pasted_image', data, { headers: { 'x-ext': ext } }),
   cacheImage: (path: string) => invoke<string>('cache_chat_image', { path }),
   /** YouTube search via the Rust side (page scrape; no API key, and the
    * WebView fetch would be CORS-blocked anyway). */
@@ -191,6 +188,7 @@ export const ipc = {
     invoke<void>('overlay_apply', { visible, clickThrough, position, width, height }),
   overlayResize: (position: string, width: number, height: number) =>
     invoke<void>('overlay_resize', { position, width, height }),
+  setMouseHook: (enabled: boolean) => invoke<void>('set_mouse_hook', { enabled }),
   // Room code from a cold `lanvoice://join/…` launch, pulled once at init
   // (the `invite-link` event below covers arrivals while already running).
   takePendingInvite: () => invoke<string | null>('take_pending_invite'),

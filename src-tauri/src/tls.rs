@@ -85,17 +85,9 @@ impl ServerCertVerifier for FingerprintVerifier {
 pub fn client_config(fingerprint: &str) -> Result<Arc<ClientConfig>, String> {
     let expected = normalize_fingerprint(fingerprint)
         .ok_or_else(|| "Некорректный отпечаток сертификата (нужно 64 hex-символа)".to_string())?;
-    // The ring provider is deprecated in favour of one with post-quantum
-    // key exchange; for a LAN with pinned self-signed certs ring suffices.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    // Other TLS users in the process (reqwest, axum-server) consult the
-    // process-default provider and panic if none is installed and several
-    // backends are linked. Install ours once; errors mean another is set.
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = (*provider).clone().install_default();
-    });
+    server::ensure_crypto_provider();
     let verifier = FingerprintVerifier {
         expected,
         supported: provider.signature_verification_algorithms,

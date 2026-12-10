@@ -6,7 +6,13 @@
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
-  import { joinRoom, listPublicRooms, normalizeRoomCode, type PublicRoom } from '../core/signaling';
+  import {
+    LOCAL_ONLY_MESSAGE,
+    joinRoom,
+    listPublicRooms,
+    normalizeRoomCode,
+    type PublicRoom
+  } from '../core/signaling';
   import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
@@ -24,6 +30,7 @@
   let codeError = $state('');
   let codeBusy = $state(false);
   let showDebug = $state(false);
+  let inviteCode = $state<string | null>(null);
 
   let discovered = $state<DiscoveredServer[]>([]);
   let onlineRooms = $state<PublicRoom[]>([]);
@@ -242,10 +249,6 @@
     }
   }
 
-  // Invite deep link (`lanvoice://join/<code>`): switch to the by-code
-  // tab, prefill the code and join right away. The nonce guard keeps the
-  // auto-join to exactly one attempt per link; on failure (e.g. the host
-  // set a password) the code stays in the field for a manual retry.
   let consumedInviteNonce = 0;
   $effect(() => {
     const pending = $pendingInvite;
@@ -253,12 +256,28 @@
     consumedInviteNonce = pending.nonce;
     untrack(() => {
       pendingInvite.set(null);
-      mode = 'remote';
-      roomCode = pending.code;
-      clearPasswordPrompt();
-      void joinByCode(pending.code);
+      if ($settings.localNetworkOnly) {
+        mode = 'remote';
+        codeError = LOCAL_ONLY_MESSAGE;
+        return;
+      }
+      inviteCode = normalizeRoomCode(pending.code);
     });
   });
+
+  function acceptInvite() {
+    const code = inviteCode;
+    if (!code) return;
+    inviteCode = null;
+    mode = 'remote';
+    roomCode = code;
+    clearPasswordPrompt();
+    void joinByCode(code);
+  }
+
+  function declineInvite() {
+    inviteCode = null;
+  }
 
   async function go() {
     if (mode === 'remote' || !canGo) return;
@@ -293,6 +312,21 @@
         <h1>LanVoice</h1>
       </div>
     </div>
+
+    {#if inviteCode}
+      <div class="invite-confirm" role="alertdialog" aria-label="Приглашение в комнату" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+        <span class="dim small-text">Вас приглашают в онлайн-комнату</span>
+        <span class="invite-code">{inviteCode}</span>
+        <span class="dim small-text">
+          После входа включится ваш микрофон, а участники увидят ваш IP-адрес. Заходите, только если
+          доверяете тому, кто прислал ссылку.
+        </span>
+        <div class="invite-actions">
+          <button class="btn primary" disabled={codeBusy || busy} onclick={acceptInvite}>Войти</button>
+          <button class="btn" onclick={declineInvite}>Отмена</button>
+        </div>
+      </div>
+    {/if}
 
     <div class="tabs" style:--tab-i={mode === 'join' ? 0 : mode === 'host' ? 1 : 2}>
       <button class:active={mode === 'join'} onclick={() => switchMode('join')}>Подключиться</button>
@@ -424,6 +458,11 @@
           />
         </label>
       {/if}
+    {:else if mode === 'remote' && $settings.localNetworkOnly}
+      <div class="dim small-text">
+        Включён режим «только локальная сеть»: онлайн-комнаты по коду отключены. Чтобы войти по коду,
+        выключите режим в Настройки → Сеть.
+      </div>
     {:else if mode === 'remote'}
       <label>
         <span class="dim">Код комнаты</span>
@@ -507,7 +546,9 @@
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$session.error}</div>
     {/if}
 
-    {#if mode === 'remote'}
+    {#if mode === 'remote' && $settings.localNetworkOnly}
+      <span></span>
+    {:else if mode === 'remote'}
       <button
         class="btn primary"
         disabled={codeBusy ||
@@ -704,6 +745,24 @@
   }
   .small-text {
     font-size: 12px;
+  }
+  .invite-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+  }
+  .invite-code {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 3px;
+  }
+  .invite-actions {
+    display: flex;
+    gap: 8px;
   }
   .pw-field {
     position: relative;

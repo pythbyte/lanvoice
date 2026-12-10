@@ -90,6 +90,10 @@
           Копировать ссылку
         </button>
       </div>
+      <div class="dim small-text">
+        Ссылка открывается в браузере и сразу запускает LanVoice на компьютере друга, где
+        приложение уже установлено.
+      </div>
       <div class="dim small-text">{$hostInvite.status}</div>
 
       <label class="publish-toggle">
@@ -126,6 +130,12 @@
           <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
         {/if}
       </div>
+    {:else if $settings.localNetworkOnly}
+      <p class="dim small-text">
+        Включён режим «только локальная сеть»: онлайн-коды отключены. Друзья из вашей сети находят
+        комнату на вкладке «Подключиться». Чтобы приглашать по коду, выключите режим в Настройки →
+        Сеть.
+      </p>
     {:else}
       <p class="dim small-text">
         Создайте код комнаты и отправьте его другу: он введёт код в LanVoice, и вы соединитесь

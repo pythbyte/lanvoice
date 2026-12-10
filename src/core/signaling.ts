@@ -1,5 +1,6 @@
 import { getIceServers } from './rtc';
-import { DEFAULT_SIGNALING_URL } from './settings';
+import { DEFAULT_SIGNALING_URL, settings } from './settings';
+import { extractRoomCodeInput } from './safe';
 import { peers } from './state';
 import { writable } from './store';
 
@@ -236,11 +237,16 @@ function currentSignalingUrl(): string {
   return DEFAULT_SIGNALING_URL;
 }
 
-export function inviteLink(code: string): string {
-  // Deep link, not the signaling server's https landing page: opening it
-  // in a browser hands the code straight to the app (protocol handler),
-  // which joins the room by itself.
+export const LOCAL_ONLY_MESSAGE =
+  'Включён режим «только локальная сеть»: онлайн-комнаты по коду недоступны';
+
+export function deepInviteLink(code: string): string {
   return `lanvoice://join/${code}`;
+}
+
+export function inviteLink(code: string): string {
+  const base = signalingHttpBase();
+  return base ? `${base}/join/${code}` : deepInviteLink(code);
 }
 
 /** HTTP base of the signaling server derived from its WebSocket URL
@@ -263,6 +269,7 @@ function signalingHttpBase(): string | null {
  * signaling server without the endpoint (or an unreachable one) simply
  * yields no rooms, so LAN discovery is unaffected. */
 export async function listPublicRooms(): Promise<PublicRoom[]> {
+  if (settings.get().localNetworkOnly) return [];
   const base = signalingHttpBase();
   if (!base) return [];
   const ctrl = new AbortController();
@@ -298,16 +305,13 @@ export async function listPublicRooms(): Promise<PublicRoom[]> {
 }
 
 export function normalizeRoomCode(input: string): string | null {
-  const s = input.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const s = extractRoomCodeInput(input).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   if (s.length !== 8) return null;
   return `${s.slice(0, 4)}-${s.slice(4)}`;
 }
 
 function newId(): string {
-  const c = globalThis.crypto;
-  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
-  const part = () => Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
-  return `p-${Date.now().toString(36)}-${part()}${part()}`;
+  return crypto.randomUUID();
 }
 
 function humanError(message: string | undefined): string {
@@ -659,6 +663,7 @@ export async function startHosting(
   localWsUrl: string,
   meta: HostPublicMeta = {}
 ): Promise<string> {
+  if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
   const existing = hostInvite.get();
   if (hostSock && existing?.code) {
     hostLocalUrl = localWsUrl;
@@ -769,6 +774,7 @@ function closeGuest(): void {
 }
 
 export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void): Promise<void> {
+  if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
   const code = normalizeRoomCode(codeRaw);
   if (!code) throw new Error('Код должен состоять из 8 символов, например K7QX-9M2P');
   closeGuest();

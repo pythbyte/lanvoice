@@ -431,11 +431,7 @@ export interface StageLayout {
 /** Header height of a free window in px; aspect math counts on it. */
 export const WINDOW_HEADER_H = 34;
 
-// v2 changes the default mode from grid to free. Existing v1 layouts are
-// migrated once (window rectangles kept, a saved 'grid' becomes 'free');
-// from then on the user's explicit choice — including grid — persists in v2.
 const LAYOUT_KEY = 'lanvoice.stageLayout.v2';
-const LEGACY_LAYOUT_KEY = 'lanvoice.stageLayout.v1';
 
 const clamp01 = (v: number, fallback: number): number =>
   Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
@@ -449,19 +445,11 @@ function loadLayout(): StageLayout {
     toolbarCollapsed: false
   };
   try {
-    const currentRaw = localStorage.getItem(LAYOUT_KEY);
-    const legacy = currentRaw === null;
-    const raw = JSON.parse(
-      (currentRaw ?? localStorage.getItem(LEGACY_LAYOUT_KEY) ?? '{}') as string
-    ) as Record<string, unknown>;
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as Record<string, unknown>;
     const mode =
-      legacy
-        ? raw.mode === 'focus' || raw.mode === 'free'
-          ? (raw.mode as StageMode)
-          : 'free'
-        : raw.mode === 'free' || raw.mode === 'focus' || raw.mode === 'grid'
-          ? (raw.mode as StageMode)
-          : 'free';
+      raw.mode === 'free' || raw.mode === 'focus' || raw.mode === 'grid'
+        ? (raw.mode as StageMode)
+        : 'free';
     const windows: Record<string, WindowLayout> = {};
     const rawWindows = (raw.windows ?? {}) as Record<string, Record<string, unknown>>;
     if (rawWindows && typeof rawWindows === 'object') {

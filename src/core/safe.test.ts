@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import {
+  extractRoomCodeInput,
+  isPlausibleFileUrl,
+  isPrivateLanHost,
+  passwordProof,
+  safeAvatar
+} from './safe';
+
+const TOKEN = 'a'.repeat(32);
+
+describe('safeAvatar', () => {
+  it('accepts raster data URIs', () => {
+    expect(safeAvatar('data:image/webp;base64,AAAA')).toBe('data:image/webp;base64,AAAA');
+    expect(safeAvatar('data:image/png;base64,iVBORw0KGgo=')).not.toBeNull();
+    expect(safeAvatar('data:image/jpeg;base64,/9j/4AAQ')).not.toBeNull();
+    // Animated GIF avatars are an SS-era feature and stay accepted.
+    expect(safeAvatar('data:image/gif;base64,R0lGODlhAQABAAAAADs=')).not.toBeNull();
+  });
+
+  it('rejects remote URLs, scripts, svg and oversize values', () => {
+    expect(safeAvatar('https://evil.example/track.png')).toBeNull();
+    expect(safeAvatar('http://192.168.1.2/a.png')).toBeNull();
+    expect(safeAvatar('javascript:alert(1)')).toBeNull();
+    expect(safeAvatar('data:image/svg+xml;base64,AAAA')).toBeNull();
+    expect(safeAvatar('data:image/png;base64,AA" onerror="x')).toBeNull();
+    expect(safeAvatar(`data:image/png;base64,${'A'.repeat(60_000)}`)).toBeNull();
+    expect(safeAvatar(null)).toBeNull();
+    expect(safeAvatar(42)).toBeNull();
+    expect(safeAvatar('')).toBeNull();
+  });
+});
+
+describe('isPrivateLanHost', () => {
+  it('accepts private, link-local and CGNAT ranges', () => {
+    for (const host of ['10.0.0.5', '172.16.0.1', '172.31.255.1', '192.168.1.50', '169.254.3.4', '100.64.0.9']) {
+      expect(isPrivateLanHost(host), host).toBe(true);
+    }
+    expect(isPrivateLanHost('[fd12:3456::1]')).toBe(true);
+    expect(isPrivateLanHost('[fe80::1]')).toBe(true);
+  });
+
+  it('rejects loopback, public and malformed hosts', () => {
+    for (const host of ['127.0.0.1', '8.8.8.8', '172.32.0.1', '100.128.0.1', '192.169.0.1', 'example.com', '1.2.3', '999.1.1.1']) {
+      expect(isPrivateLanHost(host), host).toBe(false);
+    }
+    expect(isPrivateLanHost('[::1]')).toBe(false);
+    expect(isPrivateLanHost('[2001:db8::1]')).toBe(false);
+  });
+});
+
+describe('isPlausibleFileUrl', () => {
+  it('accepts the exact share URL shape', () => {
+    expect(isPlausibleFileUrl(`https://192.168.1.5:50123/f/${TOKEN}`)).toBe(true);
+  });
+
+  it('rejects loopback, low ports, odd paths and extras', () => {
+    expect(isPlausibleFileUrl(`https://127.0.0.1:50123/f/${TOKEN}`)).toBe(false);
+    expect(isPlausibleFileUrl(`https://192.168.1.5:443/f/${TOKEN}`)).toBe(false);
+    expect(isPlausibleFileUrl(`https://192.168.1.5/f/${TOKEN}`)).toBe(false);
+    expect(isPlausibleFileUrl(`http://192.168.1.5:50123/f/${TOKEN}`)).toBe(false);
+    expect(isPlausibleFileUrl(`https://192.168.1.5:50123/f/${TOKEN}?x=1`)).toBe(false);
+    expect(isPlausibleFileUrl(`https://u:p@192.168.1.5:50123/f/${TOKEN}`)).toBe(false);
+    expect(isPlausibleFileUrl(`https://192.168.1.5:50123/f/short`)).toBe(false);
+    expect(isPlausibleFileUrl(`https://8.8.8.8:50123/f/${TOKEN}`)).toBe(false);
+    expect(isPlausibleFileUrl('not a url')).toBe(false);
+  });
+});
+
+describe('extractRoomCodeInput', () => {
+  it('pulls the code out of invite links', () => {
+    expect(extractRoomCodeInput('lanvoice://join/K7QX-9M2P')).toBe('K7QX-9M2P');
+    expect(extractRoomCodeInput('https://lanvoice-signaling.fly.dev/join/K7QX-9M2P')).toBe('K7QX-9M2P');
+    expect(extractRoomCodeInput('  https://x.example/join/k7qx9m2p  ')).toBe('k7qx9m2p');
+  });
+
+  it('leaves plain codes untouched', () => {
+    expect(extractRoomCodeInput('K7QX-9M2P')).toBe('K7QX-9M2P');
+    expect(extractRoomCodeInput(' k7qx 9m2p ')).toBe('k7qx 9m2p');
+  });
+});
+
+describe('passwordProof', () => {
+  it('matches the Rust HMAC-SHA256 test vector', async () => {
+    expect(await passwordProof('key', 'The quick brown fox jumps over the lazy dog')).toBe(
+      'f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8'
+    );
+  });
+
+  it('depends on both password and nonce', async () => {
+    const base = await passwordProof('secret', 'nonce-1');
+    expect(base).toHaveLength(64);
+    expect(await passwordProof('secret', 'nonce-2')).not.toBe(base);
+    expect(await passwordProof('Secret', 'nonce-1')).not.toBe(base);
+  });
+});

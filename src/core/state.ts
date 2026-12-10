@@ -113,13 +113,15 @@ export interface Transfer {
    * send time like `ChatItem.channel`); undefined for DM files. */
   channel?: string;
   direction: 'in' | 'out';
-  url: string;
-  /** Alternate sharer addresses for the same download (single-URL offers
-   * from older builds have just `url`). */
+  /** Equivalent download addresses for the same offer (best guess first),
+   * possibly including the `p2p:<id>` DataChannel marker. */
   urls: string[];
   fingerprint: string;
-  /** SHA-256 hex of the contents ('' for offers from older builds). */
+  /** SHA-256 hex of the contents. */
   hash: string;
+  /** Copy of an outgoing image inside the app cache, used for the inline
+   * preview so the asset scope never has to cover the user's folders. */
+  preview?: string;
   status:
     | 'preparing'
     | 'offered'

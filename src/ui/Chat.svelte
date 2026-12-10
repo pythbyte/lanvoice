@@ -1010,7 +1010,7 @@
     border-radius: 8px;
     background: var(--danger);
     color: #fff;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     line-height: 16px;
     text-align: center;
@@ -1140,7 +1140,7 @@
     border-radius: 999px;
     background: var(--accent);
     color: var(--accent-text);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     line-height: 1.5;
   }
