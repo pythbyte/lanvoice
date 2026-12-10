@@ -4,6 +4,6 @@
  * One sticker: a raster image carried inline as a data URL (validated
  * like an avatar, but with its own size cap — see the server). Stickers
  * travel inside chat messages and pack-sync deltas, one per WebSocket
- * frame, because every frame is capped at 64 KiB.
+ * frame (frames are size-capped; see `MAX_WS_MESSAGE` in the server).
  */
 export type StickerInfo = { id: string, name: string, image: string, };

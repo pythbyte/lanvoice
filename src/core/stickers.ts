@@ -328,9 +328,13 @@ async function rasterize(
   img: HTMLImageElement,
   square: boolean
 ): Promise<string | null> {
-  for (const maxDim of [512, 384, 256, 192]) {
+  // The ladder reaches down to 128px/q0.35 on purpose: chat renders
+  // stickers at ≤176px, so a soft small rendition beats the image being
+  // skipped entirely (busy first frames of big GIFs otherwise stay over
+  // the frame budget even at 192px).
+  for (const maxDim of [512, 384, 256, 192, 160, 128]) {
     const canvas = drawFit(img, maxDim, square);
-    for (const quality of [0.82, 0.65, 0.5]) {
+    for (const quality of [0.82, 0.65, 0.5, 0.35]) {
       const url = await new Promise<string>((resolve) => {
         canvas.toBlob(
           (blob) => {
@@ -455,7 +459,7 @@ export async function addCaptionToSticker(
     });
     // The caption may have pushed the encoded size over the cap; shrink
     // the whole thing until it fits again.
-    for (const maxDim of [512, 384, 256]) {
+    for (const maxDim of [512, 384, 256, 192, 128]) {
       const scaled = drawFit(
         (await loadImage(canvas.toDataURL())),
         maxDim,

@@ -9,10 +9,11 @@ export function safeAvatar(value: unknown): string | null {
   return AVATAR_PATTERN.test(value) ? value : null;
 }
 
-/** Sticker images ride one WebSocket frame (64 KiB cap on both ends), so
- * they get a slightly tighter budget than avatars, leaving room for the
- * JSON envelope. Mirrors `MAX_STICKER_IMAGE` in crates/server. */
-export const MAX_STICKER_CHARS = 56_000;
+/** Sticker images ride one WebSocket frame (`MAX_WS_MESSAGE` in
+ * crates/server, 8 MiB on both ends), so the cap is sized for animated
+ * GIFs (~4.5 MiB binary) with headroom for the JSON envelope. Mirrors
+ * `MAX_STICKER_IMAGE` in crates/server. */
+export const MAX_STICKER_CHARS = 6_000_000;
 
 export function safeStickerImage(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -98,6 +99,15 @@ export function countryFlagEmoji(code: string): string {
   return String.fromCodePoint(
     ...[...normalized].map((ch) => 127397 + ch.charCodeAt(0))
   );
+}
+
+/** Flag image URL for a country code, or '' when the code is not
+ * usable. Images rather than the regional-indicator emoji: Windows
+ * emoji fonts (Segoe UI Emoji, hence WebView2) have no flag glyphs
+ * and render 'KZ' as letters, so only an <img> shows a flag there. */
+export function countryFlagUrl(code: string): string {
+  const normalized = normalizeCountryCode(code);
+  return normalized ? `https://flagcdn.com/w40/${normalized.toLowerCase()}.png` : '';
 }
 
 /** Localized country name for tooltips ('RU' -> 'Россия'); falls back

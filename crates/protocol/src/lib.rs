@@ -95,7 +95,7 @@ pub struct ReplyInfo {
 /// One sticker: a raster image carried inline as a data URL (validated
 /// like an avatar, but with its own size cap — see the server). Stickers
 /// travel inside chat messages and pack-sync deltas, one per WebSocket
-/// frame, because every frame is capped at 64 KiB.
+/// frame (frames are size-capped; see `MAX_WS_MESSAGE` in the server).
 #[derive(Serialize, Deserialize, Clone, Debug, TS)]
 #[ts(export)]
 pub struct StickerInfo {
@@ -336,7 +336,7 @@ pub enum Message {
         reply: Option<ReplyInfo>,
     },
     /// Publish/edit one of the sender's own sticker packs, one sticker per
-    /// message (a whole pack would blow the 64 KiB frame cap). The server
+    /// message (a whole pack would blow the frame cap). The server
     /// stamps the owner from the session — the client-supplied identity is
     /// never trusted. `replace` clears the pack's stickers first (a fresh
     /// publish), `remove_sticker_id` drops one sticker, `deleted` removes

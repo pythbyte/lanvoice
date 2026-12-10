@@ -323,7 +323,9 @@
             <div class="sticker-grid">
               {#each pack.stickers as st, i (st.id)}
                 <div class="sticker-card">
-                  <img src={st.image} alt={st.name} draggable="false" />
+                  <div class="sticker-preview">
+                    <img src={st.image} alt={st.name} draggable="false" />
+                  </div>
                   <input
                     class="input sticker-name"
                     value={st.name}
@@ -533,9 +535,34 @@
   }
   .danger-btn {
     color: var(--danger);
+    border-color: var(--danger);
   }
+  /* The global .icon-btn is a 44px circle with no .small sizing (that
+   * exists only for .btn) — pin the editor's icon buttons down so flex
+   * rows cannot squeeze them into ellipses. */
+  .icon-btn.small {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    padding: 0;
+  }
+  .icon-btn.small > :global(svg) {
+    flex: none;
+  }
+  .icon-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  /* Global .icon-btn.danger is a solid red fill; in the editor a red
+   * glyph on the standard button surface reads better and matches the
+   * sticker-card trash buttons. */
   .icon-btn.danger {
+    background: var(--bg-hover);
+    border-color: var(--border);
     color: var(--danger);
+  }
+  .icon-btn.danger:hover:not(:disabled) {
+    border-color: var(--danger);
   }
   .publish-row {
     display: flex;
@@ -596,7 +623,7 @@
   }
   .sticker-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
     gap: 8px;
   }
   .sticker-card {
@@ -608,9 +635,20 @@
     border-radius: 10px;
     background: var(--bg-input);
   }
-  .sticker-card img {
-    width: 100%;
-    height: 84px;
+  /* Fixed-height preview stage: the image keeps its intrinsic aspect
+   * ratio inside it (auto size + max constraints), centered, instead of
+   * being forced into a width:100%/height:84px box. */
+  .sticker-preview {
+    height: 112px;
+    display: grid;
+    place-items: center;
+  }
+  .sticker-preview img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
     object-fit: contain;
   }
   .sticker-name {
@@ -621,7 +659,7 @@
   .sticker-actions {
     display: flex;
     justify-content: center;
-    gap: 2px;
+    gap: 3px;
   }
   .caption-row {
     display: flex;

@@ -44,8 +44,11 @@ pub const AUTH_MAX_FAILURES: u32 = 5;
 pub const AUTH_MAX_FAILURES_LOOPBACK: u32 = 30;
 pub const AUTH_WINDOW: Duration = Duration::from_secs(60);
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Largest accepted WebSocket message/frame (signaling JSON, chat, file offers).
-pub const MAX_WS_MESSAGE: usize = 64 * 1024;
+/// Largest accepted WebSocket message/frame (signaling JSON, chat, file
+/// offers, sticker images). Sized for inline sticker GIFs (a few MiB);
+/// the per-peer token bucket still bounds how often a peer can spend it,
+/// which is the actual flood guard.
+pub const MAX_WS_MESSAGE: usize = 8 * 1024 * 1024;
 /// How often the server pings each peer.
 pub const PING_INTERVAL: Duration = Duration::from_secs(15);
 /// A peer that produced no frame at all within this window is disconnected.
@@ -73,17 +76,21 @@ pub const DISCOVERY_QUERY: &[u8] = b"LANVOICE_DISCOVERY_1";
 type Tx = mpsc::Sender<String>;
 
 const MAX_AVATAR: usize = 60_000;
-/// Sticker image data-URL cap (chars). One sticker rides one WebSocket
-/// frame, so the cap must leave room for the JSON envelope inside the
-/// 64 KiB `MAX_WS_MESSAGE` budget both endpoints enforce.
-pub const MAX_STICKER_IMAGE: usize = 56_000;
+/// Sticker image data-URL cap (chars, ≈4.5 MiB binary). One sticker
+/// rides one WebSocket frame, so the cap must leave room for the JSON
+/// envelope inside the `MAX_WS_MESSAGE` budget both endpoints enforce.
+/// Deliberately generous: animated GIFs pass through untouched up to
+/// this size instead of being flattened by the editor's re-encode.
+pub const MAX_STICKER_IMAGE: usize = 6_000_000;
 /// Stickers per published pack, packs per owner, and room-wide totals.
-/// The room caps also bound the late-joiner snapshot replay (one frame
-/// per pack meta + one per sticker) well under `OUTBOUND_QUEUE`.
+/// `MAX_ROOM_STICKER_CHARS` bounds the hub's in-memory pack store (and,
+/// with the count caps, the late-joiner snapshot replay of one frame per
+/// pack meta + one per sticker) regardless of individual image sizes.
 const MAX_STICKERS_PER_PACK: usize = 24;
 const MAX_PACKS_PER_OWNER: usize = 3;
 const MAX_ROOM_STICKER_PACKS: usize = 64;
 const MAX_ROOM_STICKERS: usize = 128;
+const MAX_ROOM_STICKER_CHARS: usize = 48 * 1024 * 1024;
 const AVATAR_PREFIXES: [&str; 4] = [
     "data:image/webp;base64,",
     "data:image/jpeg;base64,",
@@ -453,8 +460,13 @@ impl Hub {
             }
         }
         // Room-total accounting for a possible push, discounted by what a
-        // `replace` is about to free in this pack.
+        // `replace` is about to free in this pack (count and image chars).
         let room_total: usize = self.sticker_packs.values().map(|p| p.stickers.len()).sum();
+        let room_chars: usize = self
+            .sticker_packs
+            .values()
+            .flat_map(|p| p.stickers.iter().map(|s| s.image.len()))
+            .sum();
         let replace_frees = if replace {
             self.sticker_packs
                 .get(&pack_id)
@@ -463,7 +475,16 @@ impl Hub {
         } else {
             0
         };
+        let replace_frees_chars = if replace {
+            self.sticker_packs
+                .get(&pack_id)
+                .map(|p| p.stickers.iter().map(|s| s.image.len()).sum::<usize>())
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let room_total = room_total.saturating_sub(replace_frees);
+        let room_chars = room_chars.saturating_sub(replace_frees_chars);
         let pack = self.sticker_packs.get_mut(&pack_id)?;
         if !name.is_empty() {
             pack.name = name;
@@ -482,6 +503,7 @@ impl Hub {
                 applied = Some(st);
             } else if pack.stickers.len() < MAX_STICKERS_PER_PACK
                 && room_total < MAX_ROOM_STICKERS
+                && room_chars + st.image.len() <= MAX_ROOM_STICKER_CHARS
             {
                 pack.stickers.push(st.clone());
                 applied = Some(st);
@@ -1217,7 +1239,7 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
             );
             // Replay every published sticker pack to the newcomer, one
             // sticker per frame (a whole-pack snapshot would blow the
-            // 64 KiB frame cap). Pushed inside the hub lock, so the
+            // frame cap). Pushed inside the hub lock, so the
             // replay is ordered atomically against live deltas; the
             // queue drains only after the Welcome frame sent below.
             for pack in hub.sticker_packs.values().cloned().collect::<Vec<_>>() {

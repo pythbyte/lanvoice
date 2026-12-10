@@ -2308,7 +2308,7 @@ export async function sendStickerMessage(
 }
 
 /** Publish a local sticker pack to the room, one sticker per message
- * (a whole pack would exceed the 64 KiB WebSocket frame cap). The first
+ * (a whole pack would exceed the WebSocket frame cap). The first
  * delta replaces the server's copy, so republishing after edits is exact.
  * The server stamps ownership itself; everyone in the room then sees the
  * pack in their picker and receives every sent sticker inline. */

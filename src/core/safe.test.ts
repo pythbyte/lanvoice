@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   countryDisplayName,
   countryFlagEmoji,
+  countryFlagUrl,
   extractRoomCodeInput,
   isPlausibleFileUrl,
   isPrivateLanHost,
@@ -121,6 +122,14 @@ describe('country codes and flags', () => {
     for (const bad of ['', 'R', 'RUS', 'R1', 'XX', 'xx', '🚩', null, undefined, 42]) {
       expect(normalizeCountryCode(bad), String(bad)).toBe('');
     }
+  });
+
+  it('builds flag image URLs', () => {
+    expect(countryFlagUrl('KZ')).toBe('https://flagcdn.com/w40/kz.png');
+    expect(countryFlagUrl('us')).toBe('https://flagcdn.com/w40/us.png');
+    expect(countryFlagUrl('')).toBe('');
+    expect(countryFlagUrl('XX')).toBe('');
+    expect(countryFlagUrl('nope')).toBe('');
   });
 
   it('builds regional-indicator flag emoji', () => {

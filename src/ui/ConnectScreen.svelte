@@ -15,7 +15,7 @@
     probeRoomPing,
     type PublicRoom
   } from '../core/signaling';
-  import { countryDisplayName, countryFlagEmoji } from '../core/safe';
+  import { countryDisplayName, countryFlagEmoji, countryFlagUrl } from '../core/safe';
   import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
@@ -40,6 +40,9 @@
   // Measured host round-trips (ms) keyed by room code, filled in
   // asynchronously by hidden ICE probes after the listing loads.
   let onlinePings = $state<Record<string, number>>({});
+  // Country codes whose flag image failed to load (offline/CDN down):
+  // those rows fall back to the regional-indicator emoji text.
+  let flagImgFailed = $state<Record<string, boolean>>({});
   let serverQuery = $state('');
   let serverSearchOpen = $state(false);
   let searchInput = $state<HTMLInputElement>();
@@ -195,6 +198,7 @@
     discovered = [];
     onlineRooms = [];
     onlinePings = {};
+    flagImgFailed = {};
     selectedAddr = '';
     selectedOnlineCode = '';
     passwordPrompt = false;
@@ -445,17 +449,18 @@
               onclick={() => chooseServer(server.addr)}
             >
               <span class="server-main">
-                <b>{server.name || server.addr}</b>
-                <span class="dim small-text">
-                  {server.addr} · {server.peers} участн.{#if typeof server.ping_ms === 'number'} · <span
-                      class="ping {pingClass(server.ping_ms)}"
-                      title="Пинг до хоста"><span class="dot"></span>{Math.round(
-                        server.ping_ms
-                      )} мс</span
-                    >{/if}
-                </span>
+                <b title={server.name || server.addr}>{server.name || server.addr}</b>
+                <span class="dim small-text">{server.addr} · {server.peers} участн.</span>
               </span>
-              {#if server.password_protected}<Icon name="lock" size={15} />{/if}
+              <span class="server-row-icons">
+                {#if typeof server.ping_ms === 'number'}<span
+                    class="ping {pingClass(server.ping_ms)}"
+                    title="Пинг до хоста"><span class="dot"></span>{Math.round(
+                      server.ping_ms
+                    )} мс</span
+                  >{/if}
+                {#if server.password_protected}<Icon name="lock" size={15} />{/if}
+              </span>
             </button>
           {/each}
           {#each filteredOnlineRooms as room, i (`online:${room.code}`)}
@@ -472,28 +477,40 @@
             >
               <span class="server-main">
                 <span class="server-title">
-                  {#if countryFlagEmoji(room.country_code)}
-                    <span
-                      class="flag"
-                      title={countryDisplayName(room.country_code)}
-                      aria-label={countryDisplayName(room.country_code)}
-                      >{countryFlagEmoji(room.country_code)}</span
-                    >
+                  {#if countryFlagUrl(room.country_code)}
+                    {@const flagName = countryDisplayName(room.country_code)}
+                    {#if flagImgFailed[room.country_code]}
+                      <span class="flag" title={flagName} aria-label={flagName}
+                        >{countryFlagEmoji(room.country_code)}</span
+                      >
+                    {:else}
+                      <img
+                        class="flag-img"
+                        src={countryFlagUrl(room.country_code)}
+                        alt={flagName}
+                        title={flagName}
+                        width="18"
+                        height="14"
+                        loading="lazy"
+                        onerror={() =>
+                          (flagImgFailed = {
+                            ...flagImgFailed,
+                            [room.country_code]: true
+                          })}
+                      />
+                    {/if}
                   {/if}
-                  <b>{room.name || room.code}</b>
+                  <b title={room.name || room.code}>{room.name || room.code}</b>
                 </span>
-                <span class="dim small-text">
-                  код {room.code} · {room.peers} участн.{#if typeof onlinePings[
-                      room.code
-                    ] === 'number'} · <span
-                      class="ping {pingClass(onlinePings[room.code])}"
-                      title="Пинг до хоста"><span class="dot"></span>{Math.round(
-                        onlinePings[room.code]
-                      )} мс</span
-                    >{/if}
-                </span>
+                <span class="dim small-text">код {room.code} · {room.peers} участн.</span>
               </span>
               <span class="server-row-icons">
+                {#if typeof onlinePings[room.code] === 'number'}<span
+                    class="ping {pingClass(onlinePings[room.code])}"
+                    title="Пинг до хоста"><span class="dot"></span>{Math.round(
+                      onlinePings[room.code]
+                    )} мс</span
+                  >{/if}
                 <Icon name="globe" size={15} />
                 {#if room.password_protected}<Icon name="lock" size={15} />{/if}
               </span>
@@ -807,7 +824,17 @@
     gap: 6px;
     min-width: 0;
   }
-  .server-title b {
+  /* Both rows: a long server name (or address/code line) must ellipsize
+     inside the shrinking .server-main instead of overflowing the row.
+     `min-width: 0` overrides the flex automatic minimum size. */
+  .server-main b {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .server-main .small-text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -817,10 +844,20 @@
     font-size: 14px;
     line-height: 1;
   }
+  .flag-img {
+    flex: none;
+    width: 18px;
+    height: 14px;
+    object-fit: cover;
+    border-radius: 2px;
+    outline: 1px solid rgb(0 0 0 / 0.18);
+    outline-offset: -1px;
+  }
   .ping {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
   }
   .ping .dot {
