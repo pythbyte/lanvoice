@@ -855,9 +855,19 @@
   </div>
 
   {#if !stick}
-    <button class="jump btn small" out:fade={{ duration: ms(140) }} onclick={jumpToBottom}
-      >{belowUnread > 0 ? `Новые сообщения (${belowUnread}) ↓` : 'К последним ↓'}</button
+    <button
+      class="jump"
+      class:has-unread={belowUnread > 0}
+      title="Перейти к последним сообщениям"
+      out:fade={{ duration: ms(140) }}
+      onclick={jumpToBottom}
     >
+      <span>{belowUnread > 0 ? 'Новые сообщения' : 'К последним'}</span>
+      {#if belowUnread > 0}
+        {#key belowUnread}<span class="jump-count">{belowUnread}</span>{/key}
+      {/if}
+      <span class="jump-arrow" aria-hidden="true"><Icon name="chevron-down" size={14} /></span>
+    </button>
   {/if}
 
   {#if replyTo}
@@ -1413,12 +1423,97 @@
     opacity: 0.4;
     cursor: default;
   }
+  /* Jump-to-latest pill: frosted glass by default, accent-filled when
+     new messages are waiting below. */
   .jump {
     position: absolute;
     right: 16px;
     bottom: 88px;
     z-index: 3;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 14px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.32),
+      0 2px 8px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(10px) saturate(1.25);
+    -webkit-backdrop-filter: blur(10px) saturate(1.25);
+    transition:
+      transform 0.18s var(--ease-out),
+      border-color 0.18s ease,
+      background-color 0.18s ease,
+      box-shadow 0.18s ease,
+      filter 0.18s ease;
+  }
+  .jump:hover {
+    transform: translateY(-1px);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+    box-shadow:
+      0 14px 32px rgba(0, 0, 0, 0.34),
+      0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .jump:active {
+    transform: translateY(0) scale(0.97);
+  }
+  .jump.has-unread {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+    box-shadow:
+      0 10px 28px color-mix(in srgb, var(--accent) 42%, transparent),
+      0 2px 8px rgba(0, 0, 0, 0.22);
+  }
+  .jump.has-unread:hover {
+    filter: brightness(1.09);
+    background: var(--accent);
+  }
+  .jump-count {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--bg-elev);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 20px;
+    text-align: center;
+    animation: lv-badge-pop 0.34s var(--ease-spring) backwards;
+  }
+  .jump-arrow {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-text);
+    animation: lv-jump-bob 1.8s ease-in-out infinite;
+  }
+  .jump.has-unread .jump-arrow {
+    background: color-mix(in srgb, var(--accent-text) 24%, transparent);
+    color: var(--accent-text);
+  }
+  @keyframes lv-jump-bob {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(2px);
+    }
   }
   .attach {
     color: var(--accent);

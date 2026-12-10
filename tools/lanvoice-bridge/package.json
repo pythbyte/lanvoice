@@ -1,0 +1,11 @@
+{
+  "name": "lanvoice-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Signaling host bridge: publishes a headless lanvoice-server in the public room listing and bridges P2P guests to it.",
+  "dependencies": {
+    "werift": "0.29.3",
+    "ws": "8.23.2"
+  }
+}
