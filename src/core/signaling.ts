@@ -1,7 +1,8 @@
+import { getVersion } from '@tauri-apps/api/app';
 import { getIceServers } from './rtc';
 import { DEFAULT_SIGNALING_URL, settings } from './settings';
 import { extractRoomCodeInput } from './safe';
-import { peers } from './state';
+import { appUpdate, peers } from './state';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -46,6 +47,35 @@ interface SignalMsg {
   peers?: string[];
   data?: unknown;
   message?: string;
+  // update_available push fields (see crates/signaling/src/update.rs)
+  latest_version?: string;
+  min_supported_version?: string;
+  download_url?: string;
+  force?: boolean;
+}
+
+/** Bundle version reported to signaling for update notices. Resolved
+ * async at module load (authoritative under Tauri, rejects in a plain
+ * browser); sends before it lands omit the field, and the server sends
+ * no notice to version-less clients. */
+let appVersion = '';
+void getVersion()
+  .then((v) => {
+    appVersion = v;
+  })
+  .catch(() => undefined);
+
+/** Record a server `update_available` push (either socket flavour).
+ * Drives the UpdateNotice popup; dismissing it clears the store, the
+ * next host/join registration re-pushes. */
+function noteUpdateAvailable(m: SignalMsg): void {
+  if (!m.latest_version) return;
+  appUpdate.set({
+    latestVersion: m.latest_version,
+    minVersion: m.min_supported_version ?? '',
+    downloadUrl: m.download_url ?? '',
+    force: m.force === true
+  });
 }
 
 interface Link {
@@ -632,6 +662,9 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
       if (p && m.data) await remoteCandidate(p, m.data as RTCIceCandidateInit);
       break;
     }
+    case 'update_available':
+      noteUpdateAvailable(m);
+      break;
     case 'error': {
       const text = humanError(m.message);
       dbg('host', `server error: ${m.message ?? '?'}`);
@@ -713,7 +746,8 @@ export async function startHosting(
         public: meta.public ?? false,
         name: meta.name ?? '',
         password_protected: meta.passwordProtected ?? false,
-        peers: lastReportedPeers
+        peers: lastReportedPeers,
+        client_version: appVersion || undefined
       });
     });
   } catch (e) {
@@ -872,6 +906,9 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       case 'peer_left':
         fail('Хост отключился');
         break;
+      case 'update_available':
+        noteUpdateAvailable(m);
+        break;
       case 'error':
         fail(humanError(m.message));
         break;
@@ -887,6 +924,6 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
   });
   guestSock = ws;
   timer = window.setTimeout(() => fail('Время ожидания соединения истекло'), 30000);
-  sendSignal(ws, { type: 'join', room: code, peer_id: myId });
+  sendSignal(ws, { type: 'join', room: code, peer_id: myId, client_version: appVersion || undefined });
   await opened;
 }

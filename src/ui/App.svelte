@@ -12,6 +12,7 @@
   import Room from './Room.svelte';
   import Settings from './Settings.svelte';
   import TitleBar from './TitleBar.svelte';
+  import UpdateNotice from './UpdateNotice.svelte';
   import { leaveScreen, ms } from './motion';
 
   let showSettings = $state(false);
@@ -174,6 +175,8 @@
 </div>
 
 <ContextMenu />
+
+<UpdateNotice />
 
 {#if showSettings}
   <Settings

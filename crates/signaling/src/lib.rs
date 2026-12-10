@@ -30,7 +30,14 @@ const MSG_BURST: f64 = 60.0;
 const MSG_RATE: f64 = 30.0;
 const MAX_RATE_DROPS: u32 = 200;
 
+mod update;
+
 type Tx = mpsc::Sender<String>;
+
+/// Where clients are sent to download the latest release when the
+/// operator has not configured `DOWNLOAD_URL` explicitly.
+pub const DEFAULT_DOWNLOAD_URL: &str =
+    "https://github.com/pythbyte/lanvoice/releases/latest";
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -44,6 +51,12 @@ pub struct Config {
     pub register_timeout: Duration,
     pub idle_timeout: Duration,
     pub trust_fly_header: bool,
+    /// App release guidance for update notices: an empty
+    /// `latest_version` disables the feature entirely. Set from env at
+    /// deploy time per release (`LATEST_VERSION` = the GitHub release).
+    pub latest_version: String,
+    pub min_supported_version: String,
+    pub download_url: String,
 }
 
 impl Default for Config {
@@ -59,6 +72,9 @@ impl Default for Config {
             register_timeout: Duration::from_secs(15),
             idle_timeout: Duration::from_secs(75),
             trust_fly_header: false,
+            latest_version: String::new(),
+            min_supported_version: String::new(),
+            download_url: DEFAULT_DOWNLOAD_URL.to_string(),
         }
     }
 }
@@ -90,6 +106,14 @@ impl Config {
         c.trust_fly_header = std::env::var("TRUST_FLY_CLIENT_IP")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        c.latest_version = env_parse::<String>("LATEST_VERSION").unwrap_or_default();
+        c.min_supported_version =
+            env_parse::<String>("MIN_SUPPORTED_VERSION").unwrap_or_default();
+        if let Some(v) = env_parse::<String>("DOWNLOAD_URL") {
+            if !v.trim().is_empty() {
+                c.download_url = v.trim().to_string();
+            }
+        }
         c
     }
 }
@@ -277,6 +301,7 @@ fn valid_peer_id(id: &str) -> bool {
 pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/version", get(version_info))
         .route("/rooms", get(public_rooms))
         .route("/signal", get(ws_handler))
         .route("/join/:code", get(join_page))
@@ -286,6 +311,17 @@ pub fn app(state: Arc<AppState>) -> Router {
 async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     let rooms = st.rooms.lock().unwrap().len();
     Json(json!({"status":"ok","rooms":rooms}))
+}
+
+/// Release guidance for clients (update notices). Public and cheap:
+/// clients may poll this on startup; the push variant arrives on the
+/// signaling socket after host/join (see update.rs).
+async fn version_info(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(json!({
+        "latest_version": st.cfg.latest_version,
+        "min_supported_version": st.cfg.min_supported_version,
+        "download_url": st.cfg.download_url,
+    }))
 }
 
 /// Public lobby listing for the desktop client's server list: only rooms
@@ -430,6 +466,10 @@ enum In {
         password_protected: bool,
         #[serde(default)]
         peers: Option<usize>,
+        /// App version for update notices. Absent on older clients:
+        /// no notice is sent to them.
+        #[serde(default)]
+        client_version: Option<String>,
     },
     /// Host-only patch of the public listing metadata (toggle public,
     /// participant count changes as the host's room fills/empties).
@@ -443,7 +483,13 @@ enum In {
         #[serde(default)]
         peers: Option<usize>,
     },
-    Join { room: String, peer_id: String },
+    Join {
+        room: String,
+        peer_id: String,
+        /// App version for update notices (see Host).
+        #[serde(default)]
+        client_version: Option<String>,
+    },
     Offer { to: String, data: Value },
     Answer { to: String, data: Value },
     Candidate { to: String, data: Value },
@@ -456,6 +502,27 @@ fn push(tx: &Tx, text: String) {
 
 fn err(tx: &Tx, message: &str) {
     push(tx, json!({"type":"error","message":message}).to_string());
+}
+
+/// Push `update_available` to this socket when the reported client
+/// version is older than the configured latest. No-op when the feature
+/// is unconfigured or the client reported no version.
+fn maybe_update_notice(st: &AppState, tx: &Tx, client_version: Option<&str>) {
+    let Some(client) = client_version else { return };
+    if update::is_outdated(client, &st.cfg.latest_version) {
+        push(
+            tx,
+            json!({
+                "type": "update_available",
+                "client_version": client,
+                "latest_version": st.cfg.latest_version,
+                "min_supported_version": st.cfg.min_supported_version,
+                "download_url": st.cfg.download_url,
+                "force": update::is_below_minimum(client, &st.cfg.min_supported_version),
+            })
+            .to_string(),
+        );
+    }
 }
 
 async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String, _guard: ConnGuard) {
@@ -577,6 +644,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             name,
             password_protected,
             peers,
+            client_version,
         } => {
             if !matches!(role, Role::None) {
                 err(tx, "already registered");
@@ -623,6 +691,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 peer_id,
             };
             push(tx, json!({"type":"hosted","room":code}).to_string());
+            maybe_update_notice(st, tx, client_version.as_deref());
         }
         In::Update {
             public,
@@ -654,7 +723,11 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 r.last_seen = Instant::now();
             }
         }
-        In::Join { room, peer_id } => {
+        In::Join {
+            room,
+            peer_id,
+            client_version,
+        } => {
             if !matches!(role, Role::None) {
                 err(tx, "already registered");
                 return;
@@ -700,6 +773,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 json!({"type":"peer_joined","peer_id":peer_id}).to_string(),
             );
             drop(rooms);
+            maybe_update_notice(st, tx, client_version.as_deref());
             *role = Role::Guest {
                 room: code,
                 peer_id,

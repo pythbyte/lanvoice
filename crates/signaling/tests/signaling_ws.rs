@@ -460,3 +460,75 @@ async fn join_page_opens_app_and_is_hardened() {
     let bad = http_get(addr, "/join/nope").await;
     assert!(!bad.contains("lanvoice://join/"), "got: {bad}");
 }
+
+#[tokio::test]
+async fn version_endpoint_reports_configured_guidance() {
+    let addr = start_with(Config {
+        latest_version: "0.4.0".into(),
+        min_supported_version: "0.3.0".into(),
+        ..Config::default()
+    })
+    .await;
+    let body = http_get(addr, "/version").await;
+    assert!(body.contains("\"latest_version\":\"0.4.0\""), "got: {body}");
+    assert!(
+        body.contains("\"min_supported_version\":\"0.3.0\""),
+        "got: {body}"
+    );
+    assert!(
+        body.contains("github.com/pythbyte/lanvoice/releases/latest"),
+        "got: {body}"
+    );
+    // Unconfigured server: feature off, but the endpoint still answers.
+    let addr = start().await;
+    let body = http_get(addr, "/version").await;
+    assert!(body.contains("\"latest_version\":\"\""), "got: {body}");
+}
+
+#[tokio::test]
+async fn outdated_clients_get_update_notice() {
+    let addr = start_with(Config {
+        latest_version: "0.4.0".into(),
+        min_supported_version: "0.3.0".into(),
+        ..Config::default()
+    })
+    .await;
+    // Host behind latest (but at the minimum): notice without force.
+    let mut old = connect(addr).await;
+    send(
+        &mut old,
+        json!({"type":"host","peer_id":"old-host","client_version":"0.3.0"}),
+    )
+    .await;
+    let hosted = recv(&mut old).await;
+    assert_eq!(hosted["type"], "hosted");
+    let old_code = hosted["room"].as_str().unwrap().to_string();
+    let n = recv(&mut old).await;
+    assert_eq!(n["type"], "update_available");
+    assert_eq!(n["latest_version"], "0.4.0");
+    assert_eq!(n["force"], false);
+    assert!(
+        n["download_url"].as_str().unwrap().contains("releases/latest"),
+        "got: {n}"
+    );
+    // Host on the latest version: only the hosted reply, nothing else.
+    let mut cur = connect(addr).await;
+    send(
+        &mut cur,
+        json!({"type":"host","peer_id":"cur-host","client_version":"0.4.0"}),
+    )
+    .await;
+    assert_eq!(recv(&mut cur).await["type"], "hosted");
+    assert!(silent(&mut cur).await, "current client must not be notified");
+    // Guest below the minimum supported version: forced notice on join.
+    let mut g = connect(addr).await;
+    send(
+        &mut g,
+        json!({"type":"join","room":old_code,"peer_id":"g-old","client_version":"0.2.0"}),
+    )
+    .await;
+    assert_eq!(recv(&mut g).await["type"], "joined");
+    let n = recv(&mut g).await;
+    assert_eq!(n["type"], "update_available");
+    assert_eq!(n["force"], true);
+}

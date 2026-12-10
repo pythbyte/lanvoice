@@ -9,6 +9,11 @@ services:
       # Trust Caddy's forwarded headers for per-IP limits (the port is
       # only reachable through Caddy on the compose network).
       TRUST_FLY_CLIENT_IP: "1"
+      # Update notices: bump LATEST_VERSION to the new GitHub release
+      # tag (without 'v') on each release; empty disables the feature.
+      LATEST_VERSION: "0.3.0"
+      MIN_SUPPORTED_VERSION: "0.3.0"
+      DOWNLOAD_URL: "https://github.com/pythbyte/lanvoice/releases/latest"
     # Internal only: reachable from Caddy over the compose network,
     # never published on the host (8080 must not face the internet).
     expose:

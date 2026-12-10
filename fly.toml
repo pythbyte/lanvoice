@@ -7,6 +7,9 @@ primary_region = "arn"
 [env]
   PORT = "8080"
   TRUST_FLY_CLIENT_IP = "1"
+  LATEST_VERSION = "0.3.0"
+  MIN_SUPPORTED_VERSION = "0.3.0"
+  DOWNLOAD_URL = "https://github.com/pythbyte/lanvoice/releases/latest"
 
 [http_service]
   internal_port = 8080
