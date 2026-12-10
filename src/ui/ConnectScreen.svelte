@@ -2,7 +2,7 @@
   import { cubicOut } from 'svelte/easing';
   import { fly, slide } from 'svelte/transition';
   import { ms } from './motion';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
@@ -30,6 +30,10 @@
   let serverQuery = $state('');
   let serverSearchOpen = $state(false);
   let searchInput = $state<HTMLInputElement>();
+  // null = follow the empty-scan fallback; the toggle next to rescan
+  // sets an explicit true/false that wins over it.
+  let manualOverride = $state<boolean | null>(null);
+  let manualInput = $state<HTMLInputElement>();
   let scanning = $state(false);
   let scanDone = $state(false);
   let selectedAddr = $state('');
@@ -81,9 +85,13 @@
       : onlineRooms;
   });
 
-  // Manual IP entry is offered only when the scan found nothing at all.
+  // Manual IP entry: by default offered only when the scan found nothing
+  // at all, but the toggle button next to rescan can force it open/closed
+  // at any time (explicit override wins over the empty-scan fallback) —
+  // otherwise a found server would make manual entry unreachable.
   const showManual = $derived(
-    mode === 'join' && scanDone && discovered.length === 0 && onlineRooms.length === 0
+    mode === 'join' &&
+      (manualOverride ?? (scanDone && discovered.length === 0 && onlineRooms.length === 0))
   );
 
   const canGo = $derived(
@@ -110,6 +118,28 @@
   function toggleServerSearch() {
     serverSearchOpen = !serverSearchOpen;
     if (!serverSearchOpen) serverQuery = '';
+  }
+
+  async function toggleManual() {
+    manualOverride = !showManual;
+    if (manualOverride) {
+      // Opening manual entry is a target switch: clear any LAN/online
+      // selection so it cannot shadow the typed IP (selectedAddr wins
+      // over addr in targetAddr; an online code hijacks go()). The LAN
+      // address itself stays in the field (chooseServer copied it there).
+      selectedAddr = '';
+      selectedOnlineCode = '';
+      clearPasswordPrompt();
+      await tick();
+      manualInput?.focus();
+    }
+  }
+
+  function onManualInput() {
+    // Typing a manual address deselects whatever the list had chosen.
+    selectedAddr = '';
+    selectedOnlineCode = '';
+    clearPasswordPrompt();
   }
 
   async function runScan() {
@@ -168,6 +198,7 @@
     codeStatus = '';
     serverQuery = '';
     serverSearchOpen = false;
+    manualOverride = null;
     session.update((s) => (s.error ? { ...s, error: null } : s));
   }
 
@@ -300,6 +331,16 @@
           {/if}
           <button
             class="icon-btn small"
+            class:active={showManual}
+            title={showManual ? 'Скрыть ввод адреса вручную' : 'Ввести адрес вручную'}
+            aria-label={showManual ? 'Скрыть ввод адреса вручную' : 'Ввести адрес вручную'}
+            aria-expanded={showManual}
+            onclick={() => void toggleManual()}
+          >
+            <Icon name="keyboard" size={15} />
+          </button>
+          <button
+            class="icon-btn small"
             class:spinning={scanning}
             title="Повторить сканирование"
             disabled={scanning}
@@ -369,13 +410,16 @@
       {/if}
 
       {#if showManual}
-        <label>
+        <label transition:slide={{ duration: ms(200), easing: cubicOut }}>
           <span class="dim">Адрес хоста (IP или IP:порт)</span>
           <input
             class="input"
+            bind:this={manualInput}
             bind:value={addr}
             placeholder="192.168.1.10:7777"
-            oninput={clearPasswordPrompt}
+            autocomplete="off"
+            spellcheck="false"
+            oninput={onManualInput}
             onkeydown={(e) => e.key === 'Enter' && go()}
           />
         </label>
