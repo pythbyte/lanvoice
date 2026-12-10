@@ -1,0 +1,3 @@
+lanvoice.run.place {
+	reverse_proxy signaling:8080
+}

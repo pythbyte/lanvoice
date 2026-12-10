@@ -1,0 +1,40 @@
+services:
+  signaling:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lanvoice-signaling:latest
+    environment:
+      PORT: "8080"
+    # Internal only: reachable from Caddy over the compose network,
+    # never published on the host (8080 must not face the internet).
+    expose:
+      - "8080"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - signaling
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

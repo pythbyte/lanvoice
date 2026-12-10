@@ -250,17 +250,42 @@ async fn join_page(Path(code): Path<String>) -> impl IntoResponse {
     ))
 }
 
+/// Real client IP for the per-IP rate limiter. Fly sets `fly-client-ip`;
+/// behind Caddy the last `X-Forwarded-For` entry is the address the proxy
+/// saw (taking the last guards against a client-supplied spoofed prefix).
+/// The app port is only reachable through the proxy in production compose,
+/// so the header is trusted there; direct local runs just use the socket.
+fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> String {
+    let first_non_empty = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    if let Some(ip) = first_non_empty("fly-client-ip") {
+        return ip;
+    }
+    if let Some(ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.rsplit(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ip.to_string();
+    }
+    addr.ip().to_string()
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(st): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let ip = headers
-        .get("fly-client-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| addr.ip().to_string());
+    let ip = client_ip(&headers, addr);
     ws.max_message_size(MAX_MSG_BYTES)
         .max_frame_size(MAX_MSG_BYTES)
         .on_upgrade(move |sock| handle_socket(sock, st, ip))
