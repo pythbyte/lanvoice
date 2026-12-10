@@ -26,7 +26,7 @@
     "svelte-check": "^4",
     "typescript": "^5",
     "vite": "^6",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   },
   "description": "Голос, камера, демонстрация экрана и передача файлов по локальной сети. Rust + Tauri 2 + WebRTC (в WebView2), фронтенд на TypeScript + Svelte.",
   "repository": {
