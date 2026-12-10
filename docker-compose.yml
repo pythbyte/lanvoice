@@ -6,6 +6,14 @@ services:
     image: lanvoice-signaling:latest
     environment:
       PORT: "8080"
+      # Accounts (crates/signaling/ACCOUNTS.md): SQLite users/sessions DB
+      # on a persistent volume. Back up /data/lanvoice-auth.db (+WAL)
+      # off-server; the volume alone is not a backup.
+      AUTH_DB_PATH: "/data/lanvoice-auth.db"
+      LATEST_VERSION: "0.3.0"
+      MIN_SUPPORTED_VERSION: "0.3.0"
+    volumes:
+      - auth_data:/data
     # Internal only: reachable from Caddy over the compose network,
     # never published on the host (8080 must not face the internet).
     expose:
@@ -38,3 +46,4 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  auth_data:

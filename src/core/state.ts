@@ -206,6 +206,16 @@ export interface AuthorAvatar {
   avatar: string | null;
 }
 export const authorAvatars = writable<Record<string, AuthorAvatar>>({});
+
+/** Update notice pushed by the signaling server when this client's
+ * version is behind the operator-configured latest (see
+ * crates/signaling/ACCOUNTS.md). Null = up to date / unknown. */
+export interface AppUpdateInfo {
+  latestVersion: string;
+  downloadUrl: string;
+  force: boolean;
+}
+export const appUpdate = writable<AppUpdateInfo | null>(null);
 export const local = writable<LocalView>({ ...initialLocal });
 export const chat = writable<ChatItem[]>([]);
 export const transfers = writable<Transfer[]>([]);

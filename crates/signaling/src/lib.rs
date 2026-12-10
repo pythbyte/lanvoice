@@ -12,9 +12,14 @@ use axum::{
     },
     http::{HeaderMap, HeaderValue},
     response::{Html, IntoResponse, Json},
-    routing::get,
+    routing::{get, post},
     Router,
 };
+
+pub mod auth;
+pub mod update;
+
+use auth::AuthDb;
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
 use serde::Deserialize;
@@ -33,6 +38,14 @@ pub struct Config {
     pub max_guests: usize,
     pub room_ttl: Duration,
     pub rate_per_min: u32,
+    /// Accounts groundwork (ACCOUNTS.md): SQLite path for users/sessions.
+    /// `None` disables `/auth/*` (503) — signaling keeps working as before.
+    pub auth_db_path: Option<String>,
+    /// App release guidance: empty `latest_version` disables update
+    /// notices entirely. Set from env at deploy time per release.
+    pub latest_version: String,
+    pub min_supported_version: String,
+    pub download_url: String,
 }
 
 impl Default for Config {
@@ -42,6 +55,10 @@ impl Default for Config {
             max_guests: 16,
             room_ttl: Duration::from_secs(120),
             rate_per_min: 30,
+            auth_db_path: None,
+            latest_version: String::new(),
+            min_supported_version: String::new(),
+            download_url: String::new(),
         }
     }
 }
@@ -61,6 +78,14 @@ impl Config {
         if let Some(v) = env_parse::<u32>("RATE_PER_MIN") {
             c.rate_per_min = v;
         }
+        if let Some(v) = env_parse::<String>("AUTH_DB_PATH") {
+            if !v.trim().is_empty() {
+                c.auth_db_path = Some(v.trim().to_string());
+            }
+        }
+        c.latest_version = env_parse::<String>("LATEST_VERSION").unwrap_or_default();
+        c.min_supported_version = env_parse::<String>("MIN_SUPPORTED_VERSION").unwrap_or_default();
+        c.download_url = env_parse::<String>("DOWNLOAD_URL").unwrap_or_default();
         c
     }
 }
@@ -90,6 +115,11 @@ struct Room {
 pub struct AppState {
     rooms: Mutex<HashMap<String, Room>>,
     limiter: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Online accounts by global user_id (presence for avatar fetch and
+    /// update pushes). Values are the owner's current signaling socket;
+    /// nothing about avatars themselves is ever stored here.
+    online: Mutex<HashMap<String, Tx>>,
+    auth: Option<Arc<AuthDb>>,
     cfg: Config,
 }
 
@@ -104,12 +134,56 @@ impl AppState {
         e.0 += 1;
         e.0 <= self.cfg.rate_per_min
     }
+
+    pub fn auth_db(&self) -> Option<Arc<AuthDb>> {
+        self.auth.clone()
+    }
+
+    /// Validate an account token and mark its owner online on this socket.
+    /// Returns the verified user_id. Client-claimed identity is never
+    /// trusted: the user_id must be the one the token resolves to.
+    fn register_presence(
+        &self,
+        tx: &Tx,
+        user_id: Option<&str>,
+        token: Option<&str>,
+    ) -> Option<String> {
+        let (user_id, token) = (user_id?, token?);
+        let user = self.auth.as_ref()?.user_by_token(token)?;
+        if user.user_id != user_id {
+            return None;
+        }
+        self.online
+            .lock()
+            .unwrap()
+            .insert(user_id.to_string(), tx.clone());
+        Some(user_id.to_string())
+    }
+
+    fn unregister_presence(&self, user_id: &str) {
+        self.online.lock().unwrap().remove(user_id);
+    }
+
+    fn online_tx(&self, user_id: &str) -> Option<Tx> {
+        self.online.lock().unwrap().get(user_id).cloned()
+    }
 }
 
 pub fn new_state(cfg: Config) -> Arc<AppState> {
+    let auth = cfg.auth_db_path.as_deref().and_then(|path| {
+        match AuthDb::open(path) {
+            Ok(db) => Some(Arc::new(db)),
+            Err(e) => {
+                eprintln!("auth db disabled ({path}): {e}");
+                None
+            }
+        }
+    });
     Arc::new(AppState {
         rooms: Mutex::new(HashMap::new()),
         limiter: Mutex::new(HashMap::new()),
+        online: Mutex::new(HashMap::new()),
+        auth,
         cfg,
     })
 }
@@ -177,15 +251,32 @@ fn valid_peer_id(id: &str) -> bool {
 pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/version", get(version_info))
         .route("/rooms", get(public_rooms))
         .route("/signal", get(ws_handler))
         .route("/join/:code", get(join_page))
+        .route("/auth/register", post(auth::register))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me).patch(auth::update_me))
+        .route("/auth/users/:user_id", get(auth::get_user))
         .with_state(state)
 }
 
 async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     let rooms = st.rooms.lock().unwrap().len();
     Json(json!({"status":"ok","rooms":rooms}))
+}
+
+/// Release guidance for clients (auto-update groundwork). Public and
+/// cheap: clients may poll this on startup; the push variant arrives on
+/// the signaling socket after host/join/presence (see update.rs).
+async fn version_info(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(json!({
+        "latest_version": st.cfg.latest_version,
+        "min_supported_version": st.cfg.min_supported_version,
+        "download_url": st.cfg.download_url,
+    }))
 }
 
 /// Public lobby listing for the desktop client's server list: only rooms
@@ -294,8 +385,30 @@ async fn ws_handler(
 #[derive(Clone)]
 enum Role {
     None,
-    Host { room: String, peer_id: String },
-    Guest { room: String, peer_id: String },
+    /// Authenticated account presence without a room (avatar fetch source
+    /// and update-push target while the user is not hosting/joining).
+    Account { user_id: String },
+    Host {
+        room: String,
+        peer_id: String,
+        account_user_id: Option<String>,
+    },
+    Guest {
+        room: String,
+        peer_id: String,
+        account_user_id: Option<String>,
+    },
+}
+
+/// Verified global user_id attached to this socket, if any.
+fn account_of(role: &Role) -> Option<String> {
+    match role {
+        Role::Account { user_id } => Some(user_id.clone()),
+        Role::Host { account_user_id, .. } | Role::Guest { account_user_id, .. } => {
+            account_user_id.clone()
+        }
+        Role::None => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -313,6 +426,16 @@ enum In {
         password_protected: bool,
         #[serde(default)]
         peers: Option<usize>,
+        /// App version for update notices (groundwork, ACCOUNTS.md).
+        /// Absent on older clients: no notice is sent to them.
+        #[serde(default)]
+        client_version: Option<String>,
+        /// Optional account identity: verified against the token, never
+        /// trusted as claimed. Presence registration only.
+        #[serde(default)]
+        account_user_id: Option<String>,
+        #[serde(default)]
+        account_token: Option<String>,
     },
     /// Host-only patch of the public listing metadata (toggle public,
     /// participant count changes as the host's room fills/empties).
@@ -326,15 +449,74 @@ enum In {
         #[serde(default)]
         peers: Option<usize>,
     },
-    Join { room: String, peer_id: String },
+    Join {
+        room: String,
+        peer_id: String,
+        #[serde(default)]
+        client_version: Option<String>,
+        #[serde(default)]
+        account_user_id: Option<String>,
+        #[serde(default)]
+        account_token: Option<String>,
+    },
     Offer { to: String, data: Value },
     Answer { to: String, data: Value },
     Candidate { to: String, data: Value },
+    /// Standalone account presence (no room): registers `user_id` as
+    /// online on this socket so others can fetch the avatar from this
+    /// client and the server can push update notices. Token-verified.
+    Presence {
+        user_id: String,
+        token: String,
+        #[serde(default)]
+        client_version: Option<String>,
+    },
+    /// Ask the signaling server to relay an avatar request to its owner.
+    /// The server stores no avatar bytes: it only forwards chunk text
+    /// between the two online clients (see ACCOUNTS.md).
+    #[serde(rename = "avatar_fetch")]
+    AvatarFetch {
+        target_user_id: String,
+        avatar_hash: String,
+    },
+    #[serde(rename = "avatar_chunk")]
+    AvatarChunk {
+        to_user_id: String,
+        avatar_hash: String,
+        seq: u32,
+        chunks: u32,
+        data: String,
+    },
+    #[serde(rename = "avatar_missing")]
+    AvatarMissing {
+        to_user_id: String,
+        avatar_hash: String,
+    },
     Leave,
 }
 
 fn err(tx: &Tx, message: &str) {
     let _ = tx.send(json!({"type":"error","message":message}).to_string());
+}
+
+/// Push `update_available` to this socket when the reported client
+/// version is older than the configured latest. No-op when the feature
+/// is unconfigured or the client reported no version.
+fn maybe_update_notice(st: &AppState, tx: &Tx, client_version: Option<&str>) {
+    let Some(client) = client_version else { return };
+    if update::is_outdated(client, &st.cfg.latest_version) {
+        let _ = tx.send(
+            json!({
+                "type": "update_available",
+                "client_version": client,
+                "latest_version": st.cfg.latest_version,
+                "min_supported_version": st.cfg.min_supported_version,
+                "download_url": st.cfg.download_url,
+                "force": update::is_below_minimum(client, &st.cfg.min_supported_version),
+            })
+            .to_string(),
+        );
+    }
 }
 
 async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String) {
@@ -388,26 +570,37 @@ fn touch(st: &AppState, role: &Role) {
 }
 
 fn cleanup(st: &AppState, role: &Role) {
-    let mut rooms = st.rooms.lock().unwrap();
-    match role {
-        Role::Host { room, .. } => {
-            if let Some(r) = rooms.remove(room) {
-                let m = json!({"type":"peer_left","peer_id":r.host_id}).to_string();
-                for g in r.guests.values() {
-                    let _ = g.send(m.clone());
+    // Presence is dropped after the rooms lock is released (lock order:
+    // rooms -> online elsewhere, never the reverse).
+    let account = account_of(role);
+    {
+        let mut rooms = st.rooms.lock().unwrap();
+        match role {
+            Role::Host { room, .. } => {
+                if let Some(r) = rooms.remove(room) {
+                    let m = json!({"type":"peer_left","peer_id":r.host_id}).to_string();
+                    for g in r.guests.values() {
+                        let _ = g.send(m.clone());
+                    }
                 }
             }
-        }
-        Role::Guest { room, peer_id } => {
-            if let Some(r) = rooms.get_mut(room) {
-                if r.guests.remove(peer_id).is_some() {
-                    let _ = r
-                        .host
-                        .send(json!({"type":"peer_left","peer_id":peer_id}).to_string());
+            Role::Guest { room, peer_id, .. } => {
+                if let Some(r) = rooms.get_mut(room) {
+                    if r.guests.remove(peer_id).is_some() {
+                        let _ = r
+                            .host
+                            .send(json!({"type":"peer_left","peer_id":peer_id}).to_string());
+                    }
                 }
             }
+            Role::Account { .. } | Role::None => {}
         }
-        Role::None => {}
+    }
+    // TODO: with multiple sockets per user this must only drop presence
+    // when the closing socket is the registered one (single-session
+    // presence in this groundwork).
+    if let Some(user_id) = account {
+        st.unregister_presence(&user_id);
     }
 }
 
@@ -426,8 +619,11 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             name,
             password_protected,
             peers,
+            client_version,
+            account_user_id,
+            account_token,
         } => {
-            if !matches!(role, Role::None) {
+            if !matches!(role, Role::None | Role::Account { .. }) {
                 err(tx, "already registered");
                 return;
             }
@@ -439,6 +635,11 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "rate limited");
                 return;
             }
+            let account = st.register_presence(
+                tx,
+                account_user_id.as_deref(),
+                account_token.as_deref(),
+            );
             let mut rooms = st.rooms.lock().unwrap();
             if rooms.len() >= st.cfg.max_rooms {
                 err(tx, "server full");
@@ -465,8 +666,10 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             *role = Role::Host {
                 room: code.clone(),
                 peer_id,
+                account_user_id: account,
             };
             let _ = tx.send(json!({"type":"hosted","room":code}).to_string());
+            maybe_update_notice(st, tx, client_version.as_deref());
         }
         In::Update {
             public,
@@ -498,8 +701,14 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 r.last_seen = Instant::now();
             }
         }
-        In::Join { room, peer_id } => {
-            if !matches!(role, Role::None) {
+        In::Join {
+            room,
+            peer_id,
+            client_version,
+            account_user_id,
+            account_token,
+        } => {
+            if !matches!(role, Role::None | Role::Account { .. }) {
                 err(tx, "already registered");
                 return;
             }
@@ -511,6 +720,11 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "rate limited");
                 return;
             }
+            let account = st.register_presence(
+                tx,
+                account_user_id.as_deref(),
+                account_token.as_deref(),
+            );
             let code = match normalize_code(&room) {
                 Some(c) => c,
                 None => {
@@ -545,11 +759,120 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             *role = Role::Guest {
                 room: code,
                 peer_id,
+                account_user_id: account,
             };
+            maybe_update_notice(st, tx, client_version.as_deref());
         }
         In::Offer { to, data } => forward(st, tx, role, "offer", to, data),
         In::Answer { to, data } => forward(st, tx, role, "answer", to, data),
         In::Candidate { to, data } => forward(st, tx, role, "candidate", to, data),
+        In::Presence {
+            user_id,
+            token,
+            client_version,
+        } => {
+            if matches!(role, Role::Host { .. } | Role::Guest { .. }) {
+                err(tx, "already registered");
+                return;
+            }
+            let Some(account) =
+                st.register_presence(tx, Some(&user_id), Some(&token))
+            else {
+                err(tx, "invalid token");
+                return;
+            };
+            *role = Role::Account {
+                user_id: account.clone(),
+            };
+            let _ = tx
+                .send(json!({"type":"presence_ok","user_id":account}).to_string());
+            maybe_update_notice(st, tx, client_version.as_deref());
+        }
+        In::AvatarFetch {
+            target_user_id,
+            avatar_hash,
+        } => {
+            let Some(from) = account_of(role) else {
+                err(tx, "presence required");
+                return;
+            };
+            if !auth::is_hex64(&avatar_hash) {
+                err(tx, "invalid avatar_hash");
+                return;
+            }
+            if !st.allow(ip) {
+                err(tx, "rate limited");
+                return;
+            }
+            match st.online_tx(&target_user_id) {
+                Some(target_tx) => {
+                    let _ = target_tx.send(
+                        json!({"type":"avatar_request","from_user_id":from,"avatar_hash":avatar_hash})
+                            .to_string(),
+                    );
+                }
+                // Owner offline: tell the requester to keep its
+                // placeholder (initials) and retry later; fetching from
+                // other holders is a future extension (ACCOUNTS.md).
+                None => {
+                    let _ = tx.send(
+                        json!({"type":"avatar_missing","from_user_id":target_user_id,"avatar_hash":avatar_hash})
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        In::AvatarChunk {
+            to_user_id,
+            avatar_hash,
+            seq,
+            chunks,
+            data,
+        } => {
+            let Some(from) = account_of(role) else {
+                err(tx, "presence required");
+                return;
+            };
+            // Chunks ride the 16 KiB signaling frame budget: data is one
+            // base64 slice of the <=60K data-URL, never a whole avatar.
+            if !auth::is_hex64(&avatar_hash)
+                || chunks == 0
+                || chunks > 16
+                || seq >= chunks
+                || data.len() > 14_000
+            {
+                err(tx, "invalid avatar chunk");
+                return;
+            }
+            match st.online_tx(&to_user_id) {
+                Some(target_tx) => {
+                    let _ = target_tx.send(
+                        json!({"type":"avatar_chunk","from_user_id":from,"avatar_hash":avatar_hash,"seq":seq,"chunks":chunks,"data":data})
+                            .to_string(),
+                    );
+                }
+                None => err(tx, "peer not reachable"),
+            }
+        }
+        In::AvatarMissing {
+            to_user_id,
+            avatar_hash,
+        } => {
+            let Some(from) = account_of(role) else {
+                err(tx, "presence required");
+                return;
+            };
+            if !auth::is_hex64(&avatar_hash) {
+                err(tx, "invalid avatar_hash");
+                return;
+            }
+            if let Some(target_tx) = st.online_tx(&to_user_id) {
+                let _ = target_tx.send(
+                    json!({"type":"avatar_missing","from_user_id":from,"avatar_hash":avatar_hash})
+                        .to_string(),
+                );
+            }
+        }
         In::Leave => {
             cleanup(st, role);
             *role = Role::None;
@@ -560,7 +883,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
 fn forward(st: &AppState, tx: &Tx, role: &Role, kind: &str, to: String, data: Value) {
     let rooms = st.rooms.lock().unwrap();
     let (target, from) = match role {
-        Role::Host { room, peer_id } => {
+        Role::Host { room, peer_id, .. } => {
             let r = match rooms.get(room) {
                 Some(r) => r,
                 None => {
@@ -570,7 +893,7 @@ fn forward(st: &AppState, tx: &Tx, role: &Role, kind: &str, to: String, data: Va
             };
             (r.guests.get(&to), peer_id.clone())
         }
-        Role::Guest { room, peer_id } => {
+        Role::Guest { room, peer_id, .. } => {
             let r = match rooms.get(room) {
                 Some(r) => r,
                 None => {
@@ -580,7 +903,7 @@ fn forward(st: &AppState, tx: &Tx, role: &Role, kind: &str, to: String, data: Va
             };
             (if r.host_id == to { Some(&r.host) } else { None }, peer_id.clone())
         }
-        Role::None => {
+        Role::Account { .. } | Role::None => {
             err(tx, "not in a room");
             return;
         }

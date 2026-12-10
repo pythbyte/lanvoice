@@ -326,3 +326,44 @@ async fn host_update_toggles_public_listing_and_peers() {
     let page = http_get(addr, "/rooms").await;
     assert!(!page.contains(&code), "room listed after unpublish: {page}");
 }
+
+#[tokio::test]
+async fn version_endpoint_and_update_push() {
+    let cfg = Config {
+        latest_version: "0.4.0".into(),
+        min_supported_version: "0.3.0".into(),
+        download_url: "https://example.com/download".into(),
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+
+    let page = http_get(addr, "/version").await;
+    assert!(page.contains("\"latest_version\":\"0.4.0\""), "page: {page}");
+    assert!(page.contains("example.com/download"), "page: {page}");
+
+    // Outdated host gets hosted first, then the update push.
+    let mut h = connect(addr).await;
+    send(
+        &mut h,
+        json!({"type":"host","peer_id":"old-host","client_version":"0.2.0"}),
+    )
+    .await;
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "hosted");
+    let code = m["room"].as_str().unwrap().to_string();
+    let upd = recv(&mut h).await;
+    assert_eq!(upd["type"], "update_available");
+    assert_eq!(upd["latest_version"], "0.4.0");
+    assert_eq!(upd["force"], true); // 0.2.0 < min_supported 0.3.0
+
+    // Up-to-date guest is joined without any push.
+    let mut g = connect(addr).await;
+    send(
+        &mut g,
+        json!({"type":"join","room":code,"peer_id":"new-guest","client_version":"0.4.0"}),
+    )
+    .await;
+    let m = recv(&mut g).await;
+    assert_eq!(m["type"], "joined");
+    assert!(silent(&mut g).await, "up-to-date guest got a push");
+}

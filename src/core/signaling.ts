@@ -1,6 +1,7 @@
+import { acceptAvatarChunk, avatarHashOf } from './account';
 import { getIceServers } from './rtc';
-import { DEFAULT_SIGNALING_URL } from './settings';
-import { peers } from './state';
+import { DEFAULT_SIGNALING_URL, settings } from './settings';
+import { appUpdate, peers } from './state';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -45,6 +46,60 @@ interface SignalMsg {
   peers?: string[];
   data?: unknown;
   message?: string;
+  // Accounts/update groundwork (crates/signaling/ACCOUNTS.md).
+  user_id?: string;
+  from_user_id?: string;
+  to_user_id?: string;
+  avatar_hash?: string;
+  seq?: number;
+  chunks?: number;
+  latest_version?: string;
+  download_url?: string;
+  force?: boolean;
+}
+
+/** App version reported to signaling for update notices. TODO: single
+ * source of truth from the Tauri bundle version (getVersion()) instead
+ * of a literal that must be bumped with each release. */
+const APP_VERSION = '0.3.0';
+
+/** Chunk size for relayed avatar data (server frame cap is 16 KiB). */
+const AVATAR_CHUNK_CHARS = 12_000;
+
+/**
+ * Answer an `avatar_request` relayed by signaling: if the request asks
+ * for exactly the avatar this client currently advertises, stream it
+ * back as `avatar_chunk` messages. The requester hashes and caches it;
+ * signaling never stores the bytes.
+ */
+async function respondAvatarRequest(m: SignalMsg, ws: WebSocket | null): Promise<void> {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const from = m.from_user_id;
+  const hash = m.avatar_hash?.toLowerCase();
+  const own = settings.get().avatar;
+  if (!from || !hash || !own) return;
+  if ((await avatarHashOf(own)) !== hash) return;
+  const total = Math.ceil(own.length / AVATAR_CHUNK_CHARS);
+  for (let seq = 0; seq < total; seq++) {
+    sendSignal(ws, {
+      type: 'avatar_chunk',
+      to_user_id: from,
+      avatar_hash: hash,
+      seq,
+      chunks: total,
+      data: own.slice(seq * AVATAR_CHUNK_CHARS, (seq + 1) * AVATAR_CHUNK_CHARS)
+    });
+  }
+}
+
+/** Record a server `update_available` push (either socket flavour). */
+function noteUpdateAvailable(m: SignalMsg): void {
+  if (!m.latest_version) return;
+  appUpdate.set({
+    latestVersion: m.latest_version,
+    downloadUrl: m.download_url ?? '',
+    force: m.force === true
+  });
 }
 
 interface Link {
@@ -628,6 +683,26 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
       if (p && m.data) await remoteCandidate(p, m.data as RTCIceCandidateInit);
       break;
     }
+    case 'update_available':
+      noteUpdateAvailable(m);
+      break;
+    case 'avatar_request':
+      await respondAvatarRequest(m, hostSock);
+      break;
+    case 'avatar_chunk':
+      if (m.from_user_id && m.avatar_hash && typeof m.seq === 'number' && m.chunks) {
+        await acceptAvatarChunk({
+          fromUserId: m.from_user_id,
+          avatarHash: m.avatar_hash,
+          seq: m.seq,
+          chunks: m.chunks,
+          data: typeof m.data === 'string' ? m.data : ''
+        });
+      }
+      break;
+    case 'avatar_missing':
+      // Owner offline: keep the initials placeholder, retry later.
+      break;
     case 'error': {
       const text = humanError(m.message);
       dbg('host', `server error: ${m.message ?? '?'}`);
@@ -701,14 +776,16 @@ export async function startHosting(
         }
       };
       // Older signaling servers ignore the extra fields (private room,
-      // as before); newer ones record the public-listing metadata.
+      // as before); newer ones record the public-listing metadata and
+      // may push an update notice for client_version.
       sendSignal(ws, {
         type: 'host',
         peer_id: hostPeerId,
         public: meta.public ?? false,
         name: meta.name ?? '',
         password_protected: meta.passwordProtected ?? false,
-        peers: lastReportedPeers
+        peers: lastReportedPeers,
+        client_version: APP_VERSION
       });
     });
   } catch (e) {
@@ -866,6 +943,25 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       case 'peer_left':
         fail('Хост отключился');
         break;
+      case 'update_available':
+        noteUpdateAvailable(m);
+        break;
+      case 'avatar_request':
+        await respondAvatarRequest(m, guestSock);
+        break;
+      case 'avatar_chunk':
+        if (m.from_user_id && m.avatar_hash && typeof m.seq === 'number' && m.chunks) {
+          await acceptAvatarChunk({
+            fromUserId: m.from_user_id,
+            avatarHash: m.avatar_hash,
+            seq: m.seq,
+            chunks: m.chunks,
+            data: typeof m.data === 'string' ? m.data : ''
+          });
+        }
+        break;
+      case 'avatar_missing':
+        break;
       case 'error':
         fail(humanError(m.message));
         break;
@@ -881,6 +977,6 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
   });
   guestSock = ws;
   timer = window.setTimeout(() => fail('Время ожидания соединения истекло'), 30000);
-  sendSignal(ws, { type: 'join', room: code, peer_id: myId });
+  sendSignal(ws, { type: 'join', room: code, peer_id: myId, client_version: APP_VERSION });
   await opened;
 }
