@@ -1,5 +1,5 @@
 import { writable } from './store';
-import type { ChannelInfo, MediaState, MusicState, ReplyInfo } from './bindings';
+import type { ChannelInfo, MediaState, MusicState, ReplyInfo, StickerInfo, StickerPack } from './bindings';
 import type { Devices } from './media';
 import type { PeerStats, TrackStats } from './rtc';
 
@@ -97,6 +97,10 @@ export interface ChatItem {
   /** Persisted image message (from a past file transfer): local path to
    * render inline, kept in per-server history across restarts. */
   image?: { path: string; name: string; size: number };
+  /** Sticker message: the image travels inline as a data URL, so the
+   * sticker renders for everyone (and survives in persisted history)
+   * without any file transfer. `text` is empty for a sticker-only send. */
+  sticker?: StickerInfo;
 }
 
 export interface Transfer {
@@ -280,3 +284,9 @@ export interface MusicPlayerDiag {
   error: number | null;
 }
 export const musicPlayerDiag = writable<MusicPlayerDiag | null>(null);
+/** Published sticker packs of the current room, mirrored from the
+ * server's `StickerPackUpdated` deltas (replayed on join, one sticker per
+ * frame). Includes our own published packs (echoed back); the picker
+ * dedupes them against the local packs in `stickers.ts`. Reset on every
+ * session drop — the next Welcome replays the room's packs. */
+export const stickerPacks = writable<StickerPack[]>([]);

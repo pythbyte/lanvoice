@@ -7,3 +7,5 @@ export type { MusicItem } from './MusicItem';
 export type { MusicState } from './MusicState';
 export type { PeerInfo } from './PeerInfo';
 export type { ReplyInfo } from './ReplyInfo';
+export type { StickerInfo } from './StickerInfo';
+export type { StickerPack } from './StickerPack';

@@ -9,6 +9,38 @@ export function safeAvatar(value: unknown): string | null {
   return AVATAR_PATTERN.test(value) ? value : null;
 }
 
+/** Sticker images ride one WebSocket frame (64 KiB cap on both ends), so
+ * they get a slightly tighter budget than avatars, leaving room for the
+ * JSON envelope. Mirrors `MAX_STICKER_IMAGE` in crates/server. */
+export const MAX_STICKER_CHARS = 56_000;
+
+export function safeStickerImage(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_STICKER_CHARS) return null;
+  return AVATAR_PATTERN.test(value) ? value : null;
+}
+
+export interface SafeSticker {
+  id: string;
+  name: string;
+  image: string;
+}
+
+/** Validate a sticker arriving from the network (or restored from stored
+ * history): usable id, sane name, and a raster data-URL image within the
+ * frame budget. Returns null for anything else — callers drop the sticker
+ * but keep the surrounding message. */
+export function safeSticker(value: unknown): SafeSticker | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Partial<SafeSticker>;
+  if (typeof v.id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(v.id)) return null;
+  const image = safeStickerImage(v.image);
+  if (!image) return null;
+  const name =
+    typeof v.name === 'string' ? v.name.trim().slice(0, 48) : '';
+  return { id: v.id, name: name || 'Стикер', image };
+}
+
 const PRIVATE_V4: Array<(a: number, b: number) => boolean> = [
   (a) => a === 10,
   (a, b) => a === 172 && b >= 16 && b <= 31,

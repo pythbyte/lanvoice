@@ -9,8 +9,8 @@ use axum::{
 };
 use futures_util::{stream::SplitStream, SinkExt, StreamExt};
 use protocol::{
-    ChannelInfo, Envelope, MediaState, Message, MusicItem, MusicState, PeerInfo, ReplyInfo, LOBBY,
-    VERSION,
+    ChannelInfo, Envelope, MediaState, Message, MusicItem, MusicState, PeerInfo, ReplyInfo,
+    StickerInfo, StickerPack, LOBBY, VERSION,
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -73,6 +73,17 @@ pub const DISCOVERY_QUERY: &[u8] = b"LANVOICE_DISCOVERY_1";
 type Tx = mpsc::Sender<String>;
 
 const MAX_AVATAR: usize = 60_000;
+/// Sticker image data-URL cap (chars). One sticker rides one WebSocket
+/// frame, so the cap must leave room for the JSON envelope inside the
+/// 64 KiB `MAX_WS_MESSAGE` budget both endpoints enforce.
+pub const MAX_STICKER_IMAGE: usize = 56_000;
+/// Stickers per published pack, packs per owner, and room-wide totals.
+/// The room caps also bound the late-joiner snapshot replay (one frame
+/// per pack meta + one per sticker) well under `OUTBOUND_QUEUE`.
+const MAX_STICKERS_PER_PACK: usize = 24;
+const MAX_PACKS_PER_OWNER: usize = 3;
+const MAX_ROOM_STICKER_PACKS: usize = 64;
+const MAX_ROOM_STICKERS: usize = 128;
 const AVATAR_PREFIXES: [&str; 4] = [
     "data:image/webp;base64,",
     "data:image/jpeg;base64,",
@@ -242,6 +253,11 @@ struct Hub {
     admin_client_id: Option<String>,
     /// Music rooms by channel id; created lazily on the first enqueue.
     music: HashMap<String, MusicRoom>,
+    /// Published sticker packs by pack id. Server-authoritative mirror of
+    /// what clients broadcast via `StickerPackUpsert` deltas; replayed to
+    /// late joiners one sticker per frame. Survives the author's
+    /// disconnect (keyed by stable client id, not session).
+    sticker_packs: HashMap<String, StickerPack>,
 }
 
 #[derive(Clone)]
@@ -282,6 +298,7 @@ impl Hub {
                 .map(clean_client_id)
                 .filter(|id| !id.is_empty()),
             music: HashMap::new(),
+            sticker_packs: HashMap::new(),
         }
     }
 
@@ -351,6 +368,134 @@ impl Hub {
         self.broadcast(&Message::MusicState { state }, |p| {
             p.info.channel == channel
         });
+    }
+
+    /// Apply one `StickerPackUpsert` delta from `me`. The owner is always
+    /// stamped here (stable client id, falling back to the session id for
+    /// clients without one) — a peer can only touch packs it owns.
+    /// Returns the `StickerPackUpdated` event to broadcast, or `None`
+    /// when the delta was rejected (bad ids, foreign pack, caps).
+    #[allow(clippy::too_many_arguments)]
+    fn sticker_upsert(
+        &mut self,
+        me: &PeerInfo,
+        pack_id: String,
+        pack_name: String,
+        sticker: Option<StickerInfo>,
+        remove_sticker_id: String,
+        replace: bool,
+        deleted: bool,
+    ) -> Option<Message> {
+        let owner_key = if me.client_id.is_empty() {
+            me.id.clone()
+        } else {
+            me.client_id.clone()
+        };
+        let pack_id = clean_client_id(pack_id);
+        if pack_id.is_empty() {
+            return None;
+        }
+        if deleted {
+            let owned = self
+                .sticker_packs
+                .get(&pack_id)
+                .map(|p| p.owner_client_id == owner_key)
+                .unwrap_or(false);
+            if !owned {
+                return None;
+            }
+            let pack = self.sticker_packs.remove(&pack_id)?;
+            return Some(Message::StickerPackUpdated {
+                pack_id,
+                pack_name: pack.name,
+                owner_client_id: pack.owner_client_id,
+                owner_name: pack.owner_name,
+                sticker: None,
+                remove_sticker_id: String::new(),
+                deleted: true,
+            });
+        }
+        let name = clean(&pack_name, 48);
+        let sticker = clean_sticker(sticker);
+        let remove_id = clean_client_id(remove_sticker_id);
+        match self.sticker_packs.get(&pack_id) {
+            Some(pack) => {
+                if pack.owner_client_id != owner_key {
+                    return None;
+                }
+            }
+            None => {
+                if self.sticker_packs.len() >= MAX_ROOM_STICKER_PACKS {
+                    return None;
+                }
+                let owned = self
+                    .sticker_packs
+                    .values()
+                    .filter(|p| p.owner_client_id == owner_key)
+                    .count();
+                if owned >= MAX_PACKS_PER_OWNER {
+                    return None;
+                }
+                self.sticker_packs.insert(
+                    pack_id.clone(),
+                    StickerPack {
+                        id: pack_id.clone(),
+                        name: if name.is_empty() {
+                            "Стикерпак".to_string()
+                        } else {
+                            name.clone()
+                        },
+                        owner_client_id: owner_key.clone(),
+                        owner_name: me.name.clone(),
+                        stickers: Vec::new(),
+                    },
+                );
+            }
+        }
+        // Room-total accounting for a possible push, discounted by what a
+        // `replace` is about to free in this pack.
+        let room_total: usize = self.sticker_packs.values().map(|p| p.stickers.len()).sum();
+        let replace_frees = if replace {
+            self.sticker_packs
+                .get(&pack_id)
+                .map(|p| p.stickers.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let room_total = room_total.saturating_sub(replace_frees);
+        let pack = self.sticker_packs.get_mut(&pack_id)?;
+        if !name.is_empty() {
+            pack.name = name;
+        }
+        pack.owner_name = me.name.clone();
+        if replace {
+            pack.stickers.clear();
+        }
+        if !remove_id.is_empty() {
+            pack.stickers.retain(|s| s.id != remove_id);
+        }
+        let mut applied: Option<StickerInfo> = None;
+        if let Some(st) = sticker {
+            if let Some(existing) = pack.stickers.iter_mut().find(|s| s.id == st.id) {
+                *existing = st.clone();
+                applied = Some(st);
+            } else if pack.stickers.len() < MAX_STICKERS_PER_PACK
+                && room_total < MAX_ROOM_STICKERS
+            {
+                pack.stickers.push(st.clone());
+                applied = Some(st);
+            }
+        }
+        Some(Message::StickerPackUpdated {
+            pack_id,
+            pack_name: pack.name.clone(),
+            owner_client_id: pack.owner_client_id.clone(),
+            owner_name: pack.owner_name.clone(),
+            sticker: applied,
+            remove_sticker_id: remove_id,
+            deleted: false,
+        })
     }
 
     /// Append an item for `me` to the channel queue, starting playback
@@ -696,22 +841,51 @@ fn clean_client_id(id: String) -> String {
     }
 }
 
-fn clean_avatar(avatar: Option<String>) -> Option<String> {
-    let avatar = avatar?;
-    if avatar.len() > MAX_AVATAR {
+fn clean_data_image(value: Option<String>, max: usize) -> Option<String> {
+    let value = value?;
+    if value.len() > max {
         return None;
     }
-    let prefix = AVATAR_PREFIXES.iter().find(|p| avatar.starts_with(**p))?;
-    let body = &avatar[prefix.len()..];
+    let prefix = AVATAR_PREFIXES.iter().find(|p| value.starts_with(**p))?;
+    let body = &value[prefix.len()..];
     let valid = !body.is_empty()
         && body
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=');
     if valid {
-        Some(avatar)
+        Some(value)
     } else {
         None
     }
+}
+
+fn clean_avatar(avatar: Option<String>) -> Option<String> {
+    clean_data_image(avatar, MAX_AVATAR)
+}
+
+fn clean_sticker_image(image: Option<String>) -> Option<String> {
+    clean_data_image(image, MAX_STICKER_IMAGE)
+}
+
+/// Sanitize a client-supplied sticker; an unusable id or image drops the
+/// whole sticker (a sticker without a picture is nothing).
+fn clean_sticker(sticker: Option<StickerInfo>) -> Option<StickerInfo> {
+    let sticker = sticker?;
+    let id = clean_client_id(sticker.id);
+    if id.is_empty() {
+        return None;
+    }
+    let image = clean_sticker_image(Some(sticker.image))?;
+    let name = clean(&sticker.name, 48);
+    Some(StickerInfo {
+        id,
+        name: if name.is_empty() {
+            "Стикер".to_string()
+        } else {
+            name
+        },
+        image,
+    })
 }
 
 /// Hex-encoded SHA-256 of `bytes` (used for certificate fingerprints).
@@ -1041,6 +1215,39 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
                     kick: kick.clone(),
                 },
             );
+            // Replay every published sticker pack to the newcomer, one
+            // sticker per frame (a whole-pack snapshot would blow the
+            // 64 KiB frame cap). Pushed inside the hub lock, so the
+            // replay is ordered atomically against live deltas; the
+            // queue drains only after the Welcome frame sent below.
+            for pack in hub.sticker_packs.values().cloned().collect::<Vec<_>>() {
+                hub.send_to(
+                    &id,
+                    &Message::StickerPackUpdated {
+                        pack_id: pack.id.clone(),
+                        pack_name: pack.name.clone(),
+                        owner_client_id: pack.owner_client_id.clone(),
+                        owner_name: pack.owner_name.clone(),
+                        sticker: None,
+                        remove_sticker_id: String::new(),
+                        deleted: false,
+                    },
+                );
+                for sticker in &pack.stickers {
+                    hub.send_to(
+                        &id,
+                        &Message::StickerPackUpdated {
+                            pack_id: pack.id.clone(),
+                            pack_name: pack.name.clone(),
+                            owner_client_id: pack.owner_client_id.clone(),
+                            owner_name: pack.owner_name.clone(),
+                            sticker: Some(sticker.clone()),
+                            remove_sticker_id: String::new(),
+                            deleted: false,
+                        },
+                    );
+                }
+            }
             Some(Message::Welcome {
                 id: id.clone(),
                 channel: LOBBY.into(),
@@ -1257,9 +1464,15 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
             }
         }
-        Message::SendDirect { to, text, reply } => {
+        Message::SendDirect {
+            to,
+            text,
+            sticker,
+            reply,
+        } => {
             let text = clean(&text, 2000);
-            if text.is_empty() || to == id || !hub.peers.contains_key(&to) {
+            let sticker = clean_sticker(sticker);
+            if (text.is_empty() && sticker.is_none()) || to == id || !hub.peers.contains_key(&to) {
                 return;
             }
             let msg_id = uuid::Uuid::new_v4().simple().to_string();
@@ -1270,6 +1483,7 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 name: me.name.clone(),
                 text,
                 ts: now_ms(),
+                sticker,
                 reply: clean_reply(reply),
             };
             hub.send_to(&to, &direct);
@@ -1318,9 +1532,14 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 );
             }
         }
-        Message::SendChat { text, reply } => {
+        Message::SendChat {
+            text,
+            sticker,
+            reply,
+        } => {
             let text = clean(&text, 2000);
-            if !text.is_empty() {
+            let sticker = clean_sticker(sticker);
+            if !text.is_empty() || sticker.is_some() {
                 let msg_id = uuid::Uuid::new_v4().simple().to_string();
                 let chat = Message::Chat {
                     id: msg_id,
@@ -1328,9 +1547,32 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                     name: me.name.clone(),
                     text,
                     ts: now_ms(),
+                    sticker,
                     reply: clean_reply(reply),
                 };
                 hub.broadcast(&chat, |p| p.info.channel == me.channel);
+            }
+        }
+        Message::StickerPackUpsert {
+            pack_id,
+            pack_name,
+            sticker,
+            remove_sticker_id,
+            replace,
+            deleted,
+        } => {
+            if let Some(event) = hub.sticker_upsert(
+                &me,
+                pack_id,
+                pack_name,
+                sticker,
+                remove_sticker_id,
+                replace,
+                deleted,
+            ) {
+                // Packs are room-global (not per-channel), like the peer
+                // list itself.
+                hub.broadcast(&event, |_| true);
             }
         }
         Message::FileOffer { mut offer, to } => {
@@ -1778,5 +2020,171 @@ mod tests {
         assert!(music_is_author(&item, &peer("new-session", "client-x")));
         assert!(!music_is_author(&item, &peer("new-session", "client-y")));
         assert!(!music_is_author(&item, &peer("new-session", "")));
+    }
+
+    #[test]
+    fn sticker_image_validation() {
+        assert_eq!(
+            clean_sticker_image(Some("data:image/webp;base64,AAAA".into())).as_deref(),
+            Some("data:image/webp;base64,AAAA")
+        );
+        assert_eq!(
+            clean_sticker_image(Some("data:image/svg+xml;base64,AAAA".into())),
+            None
+        );
+        let big = format!("data:image/png;base64,{}", "A".repeat(MAX_STICKER_IMAGE));
+        assert_eq!(clean_sticker_image(Some(big)), None);
+        let at_cap = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_STICKER_IMAGE - "data:image/png;base64,".len())
+        );
+        assert_eq!(at_cap.len(), MAX_STICKER_IMAGE);
+        assert!(clean_sticker_image(Some(at_cap)).is_some());
+    }
+
+    #[tokio::test]
+    async fn sticker_packs_ownership_caps_and_chat() {
+        // a = client-a ("P0"), b = client-b ("P1").
+        let (shared, _rxs) = music_test_shared(&[
+            ("a", false, "client-a"),
+            ("b", false, "client-b"),
+        ]);
+        let sticker = |id: &str| StickerInfo {
+            id: id.into(),
+            name: id.into(),
+            image: "data:image/webp;base64,AAAA".into(),
+        };
+        let upsert = |pack_id: &str,
+                      pack_name: &str,
+                      sticker: Option<StickerInfo>,
+                      remove: &str,
+                      replace: bool,
+                      deleted: bool| {
+            Message::StickerPackUpsert {
+                pack_id: pack_id.into(),
+                pack_name: pack_name.into(),
+                sticker,
+                remove_sticker_id: remove.into(),
+                replace,
+                deleted,
+            }
+        };
+        let pack_of = |shared: &Shared, id: &str| {
+            shared
+                .hub
+                .lock()
+                .unwrap()
+                .sticker_packs
+                .get(id)
+                .cloned()
+        };
+
+        // b publishes a pack with one sticker; the server stamps the owner.
+        handle(
+            &shared,
+            "b",
+            upsert(
+                "pack-0001",
+                "Коты",
+                Some(sticker("sticker-01")),
+                "",
+                true,
+                false,
+            ),
+        );
+        let pack = pack_of(&shared, "pack-0001").expect("pack created");
+        assert_eq!(pack.owner_client_id, "client-b");
+        assert_eq!(pack.owner_name, "P1");
+        assert_eq!(pack.stickers.len(), 1);
+
+        // a cannot hijack b's pack, remove its stickers, or delete it.
+        handle(
+            &shared,
+            "a",
+            upsert(
+                "pack-0001",
+                "Чужой",
+                Some(sticker("sticker-02")),
+                "sticker-01",
+                false,
+                false,
+            ),
+        );
+        handle(
+            &shared,
+            "a",
+            upsert("pack-0001", "", None, "", false, true),
+        );
+        let pack = pack_of(&shared, "pack-0001").expect("pack survives hijack");
+        assert_eq!(pack.name, "Коты");
+        assert_eq!(pack.stickers.len(), 1);
+        assert_eq!(pack.stickers[0].id, "sticker-01");
+
+        // An invalid sticker image is dropped but the meta upsert stands.
+        handle(
+            &shared,
+            "b",
+            upsert(
+                "pack-0001",
+                "Коты",
+                Some(StickerInfo {
+                    id: "sticker-03".into(),
+                    name: "x".into(),
+                    image: "https://evil.example/a.png".into(),
+                }),
+                "",
+                false,
+                false,
+            ),
+        );
+        assert_eq!(pack_of(&shared, "pack-0001").unwrap().stickers.len(), 1);
+
+        // The owner can remove a sticker and delete the whole pack.
+        handle(
+            &shared,
+            "b",
+            upsert("pack-0001", "Коты", None, "sticker-01", false, false),
+        );
+        assert!(pack_of(&shared, "pack-0001").unwrap().stickers.is_empty());
+        handle(&shared, "b", upsert("pack-0001", "", None, "", false, true));
+        assert!(pack_of(&shared, "pack-0001").is_none());
+
+        // Per-owner cap: b may own at most MAX_PACKS_PER_OWNER packs.
+        for i in 0..(MAX_PACKS_PER_OWNER + 2) {
+            handle(
+                &shared,
+                "b",
+                upsert(&format!("pack-cap{i}"), "П", None, "", false, false),
+            );
+        }
+        let owned = shared
+            .hub
+            .lock()
+            .unwrap()
+            .sticker_packs
+            .values()
+            .filter(|p| p.owner_client_id == "client-b")
+            .count();
+        assert_eq!(owned, MAX_PACKS_PER_OWNER);
+
+        // A sticker-only chat message is relayed; an empty one is not.
+        handle(
+            &shared,
+            "b",
+            Message::SendChat {
+                text: String::new(),
+                sticker: Some(sticker("sticker-09")),
+                reply: None,
+            },
+        );
+        handle(
+            &shared,
+            "b",
+            Message::SendChat {
+                text: String::new(),
+                sticker: None,
+                reply: None,
+            },
+        );
     }
 }

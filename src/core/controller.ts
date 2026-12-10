@@ -2,7 +2,7 @@ import { exit } from '@tauri-apps/api/app';
 import { isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
-import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
+import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo, StickerInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
 import { ipc, setP2pTransport, type DownloadOutcome } from './ipc';
@@ -34,7 +34,8 @@ import {
   stopMusicLocal
 } from './music';
 import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
-import { isPlausibleFileUrl, passwordProof, safeAvatar } from './safe';
+import { isPlausibleFileUrl, passwordProof, safeAvatar, safeSticker } from './safe';
+import type { LocalStickerPack } from './stickers';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -84,6 +85,7 @@ import {
   peers,
   pendingInvite,
   session,
+  stickerPacks,
   transfers,
   typingPeers,
   unread,
@@ -888,6 +890,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   // itself stays opt-in per session, so this only seeds the panel/player.
   if (p.music) onMusicState({ state: p.music });
   else musicState.set(null);
+  // Published sticker packs replay right behind this Welcome as per-sticker
+  // deltas (older servers simply never send any); start from empty so a
+  // reconnect never mixes the previous session's packs in.
+  stickerPacks.set([]);
   if (!returning) {
     // Fresh join: restore this server's persisted history (messages and
     // images only) from local storage instead of starting from an
@@ -1206,7 +1212,10 @@ function onChat(p: Payload<'chat'>): void {
     const channelId = peers.get()[p.from]?.channel ?? session.get().channel;
     const channelName = channels.get().find((c) => c.id === channelId)?.name;
     const where = channelName ? `канал «${channelName}»` : 'сообщение в канале';
-    activityAlert(`${p.name || 'Сообщение'} · ${where}`, p.text);
+    const body =
+      p.text ||
+      (p.sticker ? `Стикер${p.sticker.name ? ` «${p.sticker.name}»` : ''}` : '');
+    activityAlert(`${p.name || 'Сообщение'} · ${where}`, body);
   }
   chat.update((items) => [
     ...items,
@@ -1229,6 +1238,7 @@ function onChat(p: Payload<'chat'>): void {
           : (peers.get()[p.from]?.channel ?? session.get().channel),
       to: '',
       toName: '',
+      sticker: p.sticker ? (safeSticker(p.sticker) ?? undefined) : undefined,
       reply: p.reply ?? undefined
     }
   ]);
@@ -1240,7 +1250,10 @@ function onDirect(p: Payload<'direct'>): void {
   const mine = p.from === ses.meId;
   if (!mine) {
     playSound('direct');
-    activityAlert(`${p.name} · личное сообщение`, p.text);
+    const body =
+      p.text ||
+      (p.sticker ? `Стикер${p.sticker.name ? ` «${p.sticker.name}»` : ''}` : '');
+    activityAlert(`${p.name} · личное сообщение`, body);
   }
   const other = peers.get()[mine ? p.to : p.from];
   const authorClientId = resolveClientId(p.from, p.name);
@@ -1258,9 +1271,48 @@ function onDirect(p: Payload<'direct'>): void {
       direct: true,
       to: p.to,
       toName: mine ? (other?.name ?? '?') : ses.meName,
+      sticker: p.sticker ? (safeSticker(p.sticker) ?? undefined) : undefined,
       reply: p.reply ?? undefined
     }
   ]);
+}
+
+// --- Published sticker packs (room-global; see stickers.ts) -------------
+
+/** Apply one server delta to the published-packs store. Deltas arrive one
+ * sticker at a time (frame cap) and double as the late-joiner replay, so
+ * this is pure upsert/remove bookkeeping with no ordering assumptions. */
+function onStickerPackUpdated(p: Payload<'sticker_pack_updated'>): void {
+  if (!p.pack_id) return;
+  stickerPacks.update((packs) => {
+    const idx = packs.findIndex((x) => x.id === p.pack_id);
+    if (p.deleted) {
+      return idx < 0 ? packs : packs.filter((x) => x.id !== p.pack_id);
+    }
+    const sticker = p.sticker ? safeSticker(p.sticker) : null;
+    const pack =
+      idx >= 0
+        ? { ...packs[idx], stickers: [...packs[idx].stickers] }
+        : {
+            id: p.pack_id,
+            name: p.pack_name?.slice(0, 48) || 'Стикерпак',
+            owner_client_id: p.owner_client_id ?? '',
+            owner_name: p.owner_name ?? '',
+            stickers: [] as StickerInfo[]
+          };
+    if (p.pack_name) pack.name = p.pack_name.slice(0, 48);
+    if (p.owner_client_id) pack.owner_client_id = p.owner_client_id;
+    if (p.owner_name) pack.owner_name = p.owner_name.slice(0, 48);
+    if (p.remove_sticker_id) {
+      pack.stickers = pack.stickers.filter((s) => s.id !== p.remove_sticker_id);
+    }
+    if (sticker) {
+      const at = pack.stickers.findIndex((s) => s.id === sticker.id);
+      if (at >= 0) pack.stickers[at] = sticker;
+      else pack.stickers.push(sticker);
+    }
+    return idx >= 0 ? packs.map((x, i) => (i === idx ? pack : x)) : [...packs, pack];
+  });
 }
 
 const AUTO_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
@@ -1401,6 +1453,8 @@ async function handle(env: Envelope): Promise<void> {
       return onTyping(env.payload);
     case 'music_state':
       return onMusicState(env.payload);
+    case 'sticker_pack_updated':
+      return onStickerPackUpdated(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1440,6 +1494,7 @@ async function stopRoomMedia(): Promise<void> {
   musicListening.set(false);
   musicState.set(null);
   musicError.set(null);
+  stickerPacks.set([]);
   meter.set({ db: -100, open: false });
 }
 
@@ -2205,7 +2260,7 @@ export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<
   if (!clean) return false;
   const ok = await post({
     type: 'send_chat',
-    payload: { text: clean, reply: reply ?? null }
+    payload: { text: clean, sticker: null, reply: reply ?? null }
   });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
   return ok;
@@ -2220,9 +2275,97 @@ export async function sendDirect(
   if (!clean) return false;
   const ok = await post({
     type: 'send_direct',
-    payload: { to, text: clean, reply: reply ?? null }
+    payload: { to, text: clean, sticker: null, reply: reply ?? null }
   });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
+  return ok;
+}
+
+/** Send a sticker as a chat message (channel when `to` is null, DM
+ * otherwise). The image travels inline, so every recipient renders it
+ * immediately — no file transfer, and it persists in chat history. */
+export async function sendStickerMessage(
+  sticker: StickerInfo,
+  to: string | null,
+  reply?: ReplyInfo | null
+): Promise<boolean> {
+  const cleanSticker = safeSticker(sticker);
+  if (!cleanSticker) {
+    notice('Этот стикер не помещается в одно сообщение и не может быть отправлен');
+    return false;
+  }
+  const ok = to
+    ? await post({
+        type: 'send_direct',
+        payload: { to, text: '', sticker: cleanSticker, reply: reply ?? null }
+      })
+    : await post({
+        type: 'send_chat',
+        payload: { text: '', sticker: cleanSticker, reply: reply ?? null }
+      });
+  if (!ok) notice('Стикер не отправлен: нет соединения');
+  return ok;
+}
+
+/** Publish a local sticker pack to the room, one sticker per message
+ * (a whole pack would exceed the 64 KiB WebSocket frame cap). The first
+ * delta replaces the server's copy, so republishing after edits is exact.
+ * The server stamps ownership itself; everyone in the room then sees the
+ * pack in their picker and receives every sent sticker inline. */
+export async function publishStickerPack(pack: LocalStickerPack): Promise<boolean> {
+  if (session.get().status !== 'online') {
+    notice('Публикация стикеров доступна после подключения к комнате');
+    return false;
+  }
+  const stickers = pack.stickers
+    .map((s) => safeSticker(s))
+    .filter((s): s is StickerInfo => s !== null);
+  const base = { pack_id: pack.id, pack_name: pack.name };
+  const first = await post({
+    type: 'sticker_pack_upsert',
+    payload: {
+      ...base,
+      sticker: stickers[0] ?? null,
+      remove_sticker_id: '',
+      replace: true,
+      deleted: false
+    }
+  });
+  if (!first) {
+    notice('Стикерпак не опубликован: нет соединения');
+    return false;
+  }
+  for (const sticker of stickers.slice(1)) {
+    const ok = await post({
+      type: 'sticker_pack_upsert',
+      payload: { ...base, sticker, remove_sticker_id: '', replace: false, deleted: false }
+    });
+    if (!ok) {
+      notice('Публикация стикерпака оборвалась — попробуйте ещё раз');
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Remove a published pack from the room (server only accepts the owner). */
+export async function unpublishStickerPack(packId: string): Promise<boolean> {
+  if (session.get().status !== 'online') {
+    notice('Снятие публикации доступно после подключения к комнате');
+    return false;
+  }
+  const ok = await post({
+    type: 'sticker_pack_upsert',
+    payload: {
+      pack_id: packId,
+      pack_name: '',
+      sticker: null,
+      remove_sticker_id: '',
+      replace: false,
+      deleted: true
+    }
+  });
+  if (!ok) notice('Не удалось снять публикацию: нет соединения');
   return ok;
 }
 

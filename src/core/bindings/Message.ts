@@ -5,6 +5,7 @@ import type { MediaState } from "./MediaState";
 import type { MusicState } from "./MusicState";
 import type { PeerInfo } from "./PeerInfo";
 import type { ReplyInfo } from "./ReplyInfo";
+import type { StickerInfo } from "./StickerInfo";
 
 export type Message = { "type": "hello", "payload": { name: string, 
 /**
@@ -41,9 +42,14 @@ client_id: string, } } | { "type": "server_mute", "payload": { target: string, m
  * Which gated track this refers to: "cam", or anything else
  * (including omitted by older clients) meaning the screen share.
  */
-media: string, } } | { "type": "send_chat", "payload": { text: string, reply: ReplyInfo | null, } } | { "type": "chat", "payload": { 
+media: string, } } | { "type": "send_chat", "payload": { text: string, 
+/**
+ * A sticker message: `text` may be empty when a sticker is
+ * attached. Older clients omit it.
+ */
+sticker: StickerInfo | null, reply: ReplyInfo | null, } } | { "type": "chat", "payload": { 
 /**
  * Server-assigned message id (stable across clients; enables
  * replies to jump to the original).
  */
-id: string, from: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_direct", "payload": { to: string, text: string, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } } | { "type": "typing", "payload": { to: string, from: string, } } | { "type": "music_enqueue", "payload": { video_id: string, title: string, duration_sec: number, } } | { "type": "music_control", "payload": { action: string, item_id: string, } } | { "type": "music_state", "payload": { state: MusicState, } };
+id: string, from: string, name: string, text: string, ts: number, sticker: StickerInfo | null, reply: ReplyInfo | null, } } | { "type": "send_direct", "payload": { to: string, text: string, sticker: StickerInfo | null, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, sticker: StickerInfo | null, reply: ReplyInfo | null, } } | { "type": "sticker_pack_upsert", "payload": { pack_id: string, pack_name: string, sticker: StickerInfo | null, remove_sticker_id: string, replace: boolean, deleted: boolean, } } | { "type": "sticker_pack_updated", "payload": { pack_id: string, pack_name: string, owner_client_id: string, owner_name: string, sticker: StickerInfo | null, remove_sticker_id: string, deleted: boolean, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } } | { "type": "typing", "payload": { to: string, from: string, } } | { "type": "music_enqueue", "payload": { video_id: string, title: string, duration_sec: number, } } | { "type": "music_control", "payload": { action: string, item_id: string, } } | { "type": "music_state", "payload": { state: MusicState, } };

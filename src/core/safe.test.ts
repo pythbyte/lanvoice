@@ -7,7 +7,10 @@ import {
   isPrivateLanHost,
   normalizeCountryCode,
   passwordProof,
-  safeAvatar
+  safeAvatar,
+  safeSticker,
+  safeStickerImage,
+  MAX_STICKER_CHARS
 } from './safe';
 
 const TOKEN = 'a'.repeat(32);
@@ -31,6 +34,34 @@ describe('safeAvatar', () => {
     expect(safeAvatar(null)).toBeNull();
     expect(safeAvatar(42)).toBeNull();
     expect(safeAvatar('')).toBeNull();
+  });
+});
+
+describe('safeSticker', () => {
+  const good = {
+    id: '123e4567-e89b-12d3-a456-426614174000',
+    name: 'кот',
+    image: 'data:image/webp;base64,AAAA'
+  };
+
+  it('accepts a well-formed sticker and defaults a blank name', () => {
+    expect(safeSticker(good)).toEqual(good);
+    expect(safeSticker({ ...good, name: '  ' })?.name).toBe('Стикер');
+    expect(safeSticker({ ...good, name: 'x'.repeat(80) })?.name).toHaveLength(48);
+  });
+
+  it('rejects bad ids, non-raster images and oversize payloads', () => {
+    expect(safeSticker({ ...good, id: 'short' })).toBeNull();
+    expect(safeSticker({ ...good, id: 'has spaces in it' })).toBeNull();
+    expect(safeSticker({ ...good, image: 'https://evil.example/x.png' })).toBeNull();
+    expect(safeSticker({ ...good, image: 'data:image/svg+xml;base64,AAAA' })).toBeNull();
+    expect(
+      safeSticker({ ...good, image: `data:image/png;base64,${'A'.repeat(MAX_STICKER_CHARS)}` })
+    ).toBeNull();
+    expect(safeSticker(null)).toBeNull();
+    expect(safeSticker('sticker')).toBeNull();
+    expect(safeStickerImage(good.image)).toBe(good.image);
+    expect(safeStickerImage('data:image/gif;base64,R0lGODlhAQABAAAAADs=')).not.toBeNull();
   });
 });
 

@@ -98,6 +98,13 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 - Typing: sending — `sendTyping` (throttled 2 s/context), receiving — `typingPeers` with keys `peerId` (channel) and `dm:peerId` (DM), TTL 4 s with timers in the controller; a message arriving from the author and their leaving clear the indicator.
 - Own messages are recognized by the stable `clientId`, not only by session id (history survives reconnects).
 
+## Stickers
+
+- A sticker is a raster data URL riding inside the chat message itself (`Chat`/`Direct.sticker`, `StickerInfo` in `crates/protocol`): `text` may be empty, the image renders for everyone with no file transfer, and it persists in history (`ChatItem.sticker` in `state.ts`). Validation mirrors avatars (`safeSticker`/`MAX_STICKER_CHARS` in `safe.ts`, `clean_sticker`/`MAX_STICKER_IMAGE` in `crates/server`) — one sticker per frame, because both WS endpoints cap frames at 64 KiB.
+- **Packs are room-global and server-mirrored.** Local packs live in IndexedDB (`src/core/stickers.ts`, db `lanvoice-stickers`); publishing sends `StickerPackUpsert` deltas — one sticker per message, first delta with `replace: true` — to `Hub.sticker_packs` (keyed by pack id, owner stamped from the stable `client_id`; caps: 24 stickers/pack, 3 packs/owner, 64 packs and 128 stickers room-wide). The server broadcasts `StickerPackUpdated` to everyone and replays all packs to a late joiner right behind `Welcome`, one sticker per frame, queued under the hub lock (order is safe: the controller's `handle()` queue is sequential, so the reset in `onWelcome` always lands before the replay deltas). Clients apply deltas in `onStickerPackUpdated` → `stickerPacks` store.
+- Editor (`StickerEditor.svelte`): files/paste/drag-drop in, canvas re-encode out (≤512 px, WebP quality/size ladder until the data URL fits the frame budget; small animated GIFs pass through untouched, captions flatten via `addCaptionToSticker`). "Published" is a content signature (`packSignature`), so any edit flips the badge to "needs republish" automatically. Picker (`StickerPicker.svelte`) shows local packs plus everyone else's published packs (deduped by pack id), sends into the current channel/DM scope.
+- Older clients/servers: the new fields are serde-defaulted, so old peers ignore stickers (text still flows; a sticker-only send to an old server is silently dropped).
+
 ## Miscellaneous, easy to forget
 
 - The WebView2 `getDisplayMedia` picker **cannot be eliminated** from JS (Chromium system UI; a source-id cannot be passed). Broadcast settings live in the popover above the broadcast button (`ControlBar.svelte`); from there — the system picker.

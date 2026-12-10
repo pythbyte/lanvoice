@@ -14,8 +14,10 @@
     sendDirect,
     sendFiles,
     sendPastedImage,
+    sendStickerMessage,
     sendTyping
   } from '../core/controller';
+  import type { StickerInfo } from '../core/bindings';
   import { experimentalFeaturesEnabled, settings } from '../core/settings';
   import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
@@ -39,6 +41,9 @@
   import ImageMessage from './ImageMessage.svelte';
   import Icon from './Icon.svelte';
   import MusicPanel from './MusicPanel.svelte';
+  import StickerEditor from './StickerEditor.svelte';
+  import StickerMessage from './StickerMessage.svelte';
+  import StickerPicker from './StickerPicker.svelte';
   import { formatDay, formatTime } from './format';
 
   type FeedEntry =
@@ -57,6 +62,10 @@
   let searchInput = $state<HTMLInputElement>();
   let dmListOpen = $state(false);
   let dmPickerEl = $state<HTMLDivElement>();
+  let pickerOpen = $state(false);
+  let editorOpen = $state(false);
+  let pickerEl = $state<HTMLDivElement>();
+  let stickerToggleEl = $state<HTMLButtonElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
@@ -99,12 +108,25 @@
   }
 
   function closeDmListOutside(e: PointerEvent): void {
-    if (!dmListOpen || !dmPickerEl) return;
-    if (e.target instanceof Node && !dmPickerEl.contains(e.target)) dmListOpen = false;
+    if (dmListOpen && dmPickerEl && e.target instanceof Node && !dmPickerEl.contains(e.target)) {
+      dmListOpen = false;
+    }
+    if (
+      pickerOpen &&
+      pickerEl &&
+      e.target instanceof Node &&
+      !pickerEl.contains(e.target) &&
+      !stickerToggleEl?.contains(e.target)
+    ) {
+      pickerOpen = false;
+    }
   }
 
   function closeDmListOnKey(e: KeyboardEvent): void {
-    if (e.key === 'Escape') dmListOpen = false;
+    if (e.key === 'Escape') {
+      dmListOpen = false;
+      pickerOpen = false;
+    }
   }
 
   // Who is typing in the current composer context (channel or this DM)?
@@ -371,7 +393,7 @@
     if (!queryLower) return scopedFeed;
     return feed.filter((e) =>
       e.kind === 'chat'
-        ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.reply?.text ?? ''}`
+        ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.sticker?.name ?? ''} ${e.item.reply?.text ?? ''}`
             .toLowerCase()
             .includes(queryLower)
         : e.kind === 'offer'
@@ -451,6 +473,15 @@
       if (idx < chunk.t.length) out.push({ t: chunk.t.slice(idx) });
     }
     return out;
+  }
+
+  /** Display text for a message in quotes/chips: sticker and image
+   * messages carry no text of their own, so their label stands in. */
+  function itemText(item: ChatItem): string {
+    if (item.text) return item.text;
+    if (item.sticker) return `Стикер «${item.sticker.name}»`;
+    if (item.image) return 'Изображение';
+    return '';
   }
 
   function startReply(item: ChatItem) {
@@ -583,7 +614,7 @@
   async function submit(): Promise<void> {
     if (!text.trim()) return;
     const reply = replyTo
-      ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: replyTo.text }
+      ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: itemText(replyTo) }
       : null;
     // Route by the quoted message, not the current composer mode: a
     // reply to a DM must stay in that DM even if the view switched
@@ -604,6 +635,26 @@
     if (ok) {
       text = '';
       replyTo = null;
+    }
+  }
+
+  /** Send a sticker into the currently shown conversation (channel or the
+   * selected DM). A pending reply rides along only when it belongs to the
+   * same scope, mirroring how the composer routes plain sends. */
+  async function sendSticker(sticker: StickerInfo): Promise<void> {
+    const sameScope = replyTo
+      ? replyTo.direct
+        ? view === 'dm'
+        : view !== 'dm'
+      : false;
+    const reply =
+      replyTo && sameScope
+        ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: itemText(replyTo) }
+        : null;
+    const ok = await sendStickerMessage(sticker, composerTarget, reply);
+    if (ok) {
+      pickerOpen = false;
+      if (reply) replyTo = null;
     }
   }
 </script>
@@ -819,7 +870,12 @@
                   <span>{entry.item.reply.text}</span>
                 </button>
               {/if}
-              {#if entry.item.image}
+              {#if entry.item.sticker}
+                <StickerMessage image={entry.item.sticker.image} name={entry.item.sticker.name} />
+                {#if entry.item.text}
+                  <div class="text">{@render richText(entry.item.text)}</div>
+                {/if}
+              {:else if entry.item.image}
                 <ImageMessage path={entry.item.image.path} name={entry.item.image.name} />
               {:else}
                 <div class="text">{@render richText(entry.item.text)}</div>
@@ -892,7 +948,7 @@
   {#if replyTo}
     <div class="reply-chip" transition:slide={{ duration: ms(200), easing: cubicOut }}>
       <Icon name="reply" size={14} />
-      <span class="reply-chip-text"><b>{replyTo.name}:</b> {replyTo.text}</span>
+      <span class="reply-chip-text"><b>{replyTo.name}:</b> {itemText(replyTo)}</span>
       <button class="x" title="Отменить ответ" onclick={() => (replyTo = null)}>
         <Icon name="close" size={13} />
       </button>
@@ -914,6 +970,16 @@
       onclick={() => pickFilesFor(composerTarget)}
     >
       <Icon name="clip" />
+    </button>
+    <button
+      bind:this={stickerToggleEl}
+      class="icon-btn sticker-toggle"
+      class:active={pickerOpen}
+      title="Стикеры"
+      disabled={view === 'dm' && !target}
+      onclick={() => (pickerOpen = !pickerOpen)}
+    >
+      <Icon name="sticker" />
     </button>
     <textarea
       class="input"
@@ -941,6 +1007,20 @@
       onclick={() => void submit()}><Icon name="send" /></button
     >
   </div>
+  {/if}
+
+  {#if pickerOpen && view !== 'music'}
+    <div bind:this={pickerEl}>
+      <StickerPicker
+        disabled={view === 'dm' && !target}
+        onSend={(sticker) => void sendSticker(sticker)}
+        onEditPacks={() => (editorOpen = true)}
+      />
+    </div>
+  {/if}
+
+  {#if editorOpen}
+    <StickerEditor onClose={() => (editorOpen = false)} />
   {/if}
 
   {#if dragging}
@@ -1546,6 +1626,10 @@
     }
   }
   .attach {
+    color: var(--accent);
+  }
+  .sticker-toggle.active {
+    background: var(--bg-hover);
     color: var(--accent);
   }
   .dropzone {

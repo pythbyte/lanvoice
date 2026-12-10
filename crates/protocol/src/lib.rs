@@ -92,6 +92,35 @@ pub struct ReplyInfo {
     pub text: String,
 }
 
+/// One sticker: a raster image carried inline as a data URL (validated
+/// like an avatar, but with its own size cap — see the server). Stickers
+/// travel inside chat messages and pack-sync deltas, one per WebSocket
+/// frame, because every frame is capped at 64 KiB.
+#[derive(Serialize, Deserialize, Clone, Debug, TS)]
+#[ts(export)]
+pub struct StickerInfo {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+}
+
+/// A sticker pack as kept by the server and mirrored by clients: one
+/// owner's published pack. Built up from `StickerPackUpsert` deltas (one
+/// sticker per frame) and replayed to late joiners the same way, so no
+/// single frame ever carries a whole pack.
+#[derive(Serialize, Deserialize, Clone, Debug, TS)]
+#[ts(export)]
+pub struct StickerPack {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub owner_client_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub stickers: Vec<StickerInfo>,
+}
+
 /// One queued YouTube item in a channel's shared music queue. The server
 /// builds this from the enqueue snapshot plus its own record of who asked
 /// (session id, stable client id and display name at enqueue time), so a
@@ -262,6 +291,10 @@ pub enum Message {
     },
     SendChat {
         text: String,
+        /// A sticker message: `text` may be empty when a sticker is
+        /// attached. Older clients omit it.
+        #[serde(default)]
+        sticker: Option<StickerInfo>,
         #[serde(default)]
         reply: Option<ReplyInfo>,
     },
@@ -276,11 +309,15 @@ pub enum Message {
         #[ts(type = "number")]
         ts: u64,
         #[serde(default)]
+        sticker: Option<StickerInfo>,
+        #[serde(default)]
         reply: Option<ReplyInfo>,
     },
     SendDirect {
         to: String,
         text: String,
+        #[serde(default)]
+        sticker: Option<StickerInfo>,
         #[serde(default)]
         reply: Option<ReplyInfo>,
     },
@@ -294,7 +331,43 @@ pub enum Message {
         #[ts(type = "number")]
         ts: u64,
         #[serde(default)]
+        sticker: Option<StickerInfo>,
+        #[serde(default)]
         reply: Option<ReplyInfo>,
+    },
+    /// Publish/edit one of the sender's own sticker packs, one sticker per
+    /// message (a whole pack would blow the 64 KiB frame cap). The server
+    /// stamps the owner from the session — the client-supplied identity is
+    /// never trusted. `replace` clears the pack's stickers first (a fresh
+    /// publish), `remove_sticker_id` drops one sticker, `deleted` removes
+    /// the pack; `sticker: None` with neither is a meta-only upsert
+    /// (create/rename).
+    StickerPackUpsert {
+        pack_id: String,
+        pack_name: String,
+        #[serde(default)]
+        sticker: Option<StickerInfo>,
+        #[serde(default)]
+        remove_sticker_id: String,
+        #[serde(default)]
+        replace: bool,
+        #[serde(default)]
+        deleted: bool,
+    },
+    /// Server-authoritative sticker-pack delta, broadcast to everyone
+    /// after every accepted upsert and replayed pack-by-pack to late
+    /// joiners. Clients apply it incrementally to their pack store.
+    StickerPackUpdated {
+        pack_id: String,
+        pack_name: String,
+        owner_client_id: String,
+        owner_name: String,
+        #[serde(default)]
+        sticker: Option<StickerInfo>,
+        #[serde(default)]
+        remove_sticker_id: String,
+        #[serde(default)]
+        deleted: bool,
     },
     FileOffer {
         offer: FileOffer,
@@ -462,6 +535,64 @@ mod tests {
         match Envelope::decode(&text).unwrap().msg {
             Message::MusicState { state } => assert_eq!(state.seq, 3),
             other => panic!("expected music_state, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sticker_chat_and_pack_deltas_roundtrip() {
+        let sticker = StickerInfo {
+            id: "sticker-1".into(),
+            name: "кот".into(),
+            image: "data:image/webp;base64,AAAA".into(),
+        };
+        let chat = Message::Chat {
+            id: "m1".into(),
+            from: "p".into(),
+            name: "A".into(),
+            text: String::new(),
+            ts: 42,
+            sticker: Some(sticker.clone()),
+            reply: None,
+        };
+        let text = Envelope::encode(&chat);
+        assert!(text.contains("\"type\":\"chat\""));
+        match Envelope::decode(&text).unwrap().msg {
+            Message::Chat { sticker, text, .. } => {
+                assert_eq!(sticker.map(|s| s.id), Some("sticker-1".into()));
+                assert!(text.is_empty());
+            }
+            other => panic!("expected chat, got {other:?}"),
+        }
+
+        let upsert = Message::StickerPackUpsert {
+            pack_id: "pack-1".into(),
+            pack_name: "Мой пак".into(),
+            sticker: Some(sticker),
+            remove_sticker_id: String::new(),
+            replace: true,
+            deleted: false,
+        };
+        let text = Envelope::encode(&upsert);
+        assert!(text.contains("\"type\":\"sticker_pack_upsert\""));
+        assert!(matches!(
+            Envelope::decode(&text).unwrap().msg,
+            Message::StickerPackUpsert { replace: true, .. }
+        ));
+
+        let updated = Message::StickerPackUpdated {
+            pack_id: "pack-1".into(),
+            pack_name: "Мой пак".into(),
+            owner_client_id: "client-1".into(),
+            owner_name: "A".into(),
+            sticker: None,
+            remove_sticker_id: String::new(),
+            deleted: true,
+        };
+        let text = Envelope::encode(&updated);
+        assert!(text.contains("\"type\":\"sticker_pack_updated\""));
+        match Envelope::decode(&text).unwrap().msg {
+            Message::StickerPackUpdated { deleted, .. } => assert!(deleted),
+            other => panic!("expected sticker_pack_updated, got {other:?}"),
         }
     }
 
