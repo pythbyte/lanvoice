@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import {
     enqueueMusic,
     musicControl,
@@ -7,7 +6,6 @@
     setMusicVolume
   } from '../core/controller';
   import { ipc, type YtVideo } from '../core/ipc';
-  import { musicExpectedPosition } from '../core/music';
   import type { MusicItem } from '../core/bindings';
   import { settings } from '../core/settings';
   import { musicError, musicListening, musicPlayerDiag, musicState, session } from '../core/state';
@@ -17,28 +15,11 @@
   let results = $state<YtVideo[]>([]);
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let nowTick = $state(Date.now());
-
-  onMount(() => {
-    const timer = window.setInterval(() => (nowTick = Date.now()), 250);
-    return () => window.clearInterval(timer);
-  });
 
   const current = $derived($musicState?.current ?? null);
   const queue = $derived($musicState?.queue ?? []);
   const playing = $derived($musicState?.status === 'playing');
   const paused = $derived($musicState?.status === 'paused');
-
-  // `nowTick` reads make the derived position advance between broadcasts.
-  const position = $derived.by(() => {
-    void nowTick;
-    if (!$musicState?.current) return 0;
-    const p = musicExpectedPosition($musicState);
-    return Math.min(Math.max(0, p), $musicState.current.duration_sec);
-  });
-  const progress = $derived(
-    current && current.duration_sec > 0 ? (position / current.duration_sec) * 100 : 0
-  );
 
   const isAdmin = $derived($session.admin);
   function isAuthor(item: MusicItem): boolean {
@@ -112,6 +93,13 @@
 </script>
 
 <div class="mu">
+  <div class="mu-experimental" role="note">
+    <span class="mu-exp-badge">Экспериментально</span>
+    <span>
+      Эта функция находится в разработке и может работать некорректно: поиск, синхронизация между
+      слушателями и воспроизведение могут давать сбои.
+    </span>
+  </div>
   <div class="mu-search">
     <input
       class="input"
@@ -142,10 +130,9 @@
       <div class="mu-now-main">
         <div class="mu-title" title={current.title}>{current.title}</div>
         <div class="dim small-text">
-          Заказал: {current.requested_by_name || '—'} · {fmt(position)} / {fmt(current.duration_sec)}
+          Заказал: {current.requested_by_name || '—'}
           {#if paused}· пауза{/if}
         </div>
-        <div class="mu-progress"><span style="width:{progress}%"></span></div>
         <div class="mu-controls">
           <button
             class="btn small primary"
@@ -288,6 +275,31 @@
     flex-direction: column;
     gap: 10px;
   }
+  .mu-experimental {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-dim);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border));
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .mu-exp-badge {
+    flex: none;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--accent-text);
+    background: var(--accent);
+    border-radius: 999px;
+    padding: 2px 8px;
+    margin-top: 1px;
+    white-space: nowrap;
+  }
   .mu-search {
     display: flex;
     gap: 6px;
@@ -335,18 +347,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .mu-progress {
-    height: 5px;
-    border-radius: 999px;
-    background: var(--bg-input);
-    overflow: hidden;
-  }
-  .mu-progress span {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    transition: width 0.25s linear;
   }
   .mu-controls {
     display: flex;

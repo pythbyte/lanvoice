@@ -1,13 +1,6 @@
 <script lang="ts">
-  import {
-    createChannel,
-    deleteChannel,
-    joinChannel,
-    openDmWith,
-    updateSettings
-  } from '../core/controller';
+  import { createChannel, deleteChannel, joinChannel, openDmWith } from '../core/controller';
   import { settings } from '../core/settings';
-  import { tick } from 'svelte';
   import { hostInvite } from '../core/signaling';
   import { channels, local, LONG_SERVER_NAME_CHARS, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
@@ -33,18 +26,11 @@
   let creating = $state(false);
   let newName = $state('');
   let createInput = $state<HTMLInputElement>();
-  let editingSelf = $state(false);
-  let selfDraft = $state('');
-  let renameInput = $state<HTMLInputElement>();
-  let pencilEl = $state<HTMLElement>();
   let copied = $state(false);
   let showP2p = $state(false);
   let confirmId = $state<string | null>(null);
   let chipsEl = $state<HTMLDivElement>();
 
-  $effect(() => {
-    if (editingSelf) renameInput?.focus();
-  });
   $effect(() => {
     if (creating) createInput?.focus();
   });
@@ -111,32 +97,6 @@
     createChannel(newName);
     newName = '';
     creating = false;
-  }
-
-  function startRename() {
-    selfDraft = $session.meName;
-    editingSelf = true;
-  }
-
-  /** Close the rename row and give the pencil its focus back. The pencil
-   * is only visible on card hover/focus and unmounts while editing, so
-   * without this a cancel (mouse now over the collapsed row area, focus
-   * lost with the input) made it vanish until the next hover. */
-  async function cancelRename() {
-    editingSelf = false;
-    await tick();
-    pencilEl?.focus({ preventScroll: true });
-  }
-
-  async function commitRename() {
-    const clean = selfDraft.trim().slice(0, 32);
-    editingSelf = false;
-    await tick();
-    pencilEl?.focus({ preventScroll: true });
-    if (clean && clean !== $session.meName) {
-      // updateSettings pushes the new profile to the server immediately.
-      await updateSettings({ name: clean });
-    }
   }
 
   function canDelete(id: string, owner: string): boolean {
@@ -247,33 +207,17 @@
           onclick={() => (m.isMe ? onprofile?.() : openDmWith(m.id))}
           oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
         >
-          <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
+          {#if m.isMe}
+            <span class="avatar-wrap-self">
+              <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
+              <span class="avatar-edit-badge" aria-hidden="true"><Icon name="pencil" size={11} /></span>
+            </span>
+          {:else}
+            <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
+          {/if}
           <span class="m-text">
             <span class="m-name-row">
               <span class="name">{m.name}</span>
-              {#if m.isMe && !editingSelf}
-                <span
-                  class="edit"
-                  bind:this={pencilEl}
-                  role="button"
-                  tabindex="0"
-                  title="Переименовать себя"
-                  aria-label="Переименовать себя"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    startRename();
-                  }}
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      startRename();
-                    }
-                  }}
-                >
-                  <Icon name="pencil" size={12} />
-                </span>
-              {/if}
               <span class="badges">
                 {#if m.admin}<span class="host-badge" title="Администратор">ХОСТ</span>{/if}
                 {#if m.screen}<Icon name="monitor" size={16} />{/if}
@@ -294,24 +238,6 @@
             </span>
           </span>
         </button>
-        {#if m.isMe && editingSelf}
-          <div class="rename">
-            <input
-              class="input"
-              bind:this={renameInput}
-              bind:value={selfDraft}
-              maxlength="32"
-              onkeydown={(e) => {
-                if (e.key === 'Enter') void commitRename();
-                if (e.key === 'Escape') void cancelRename();
-              }}
-            />
-            <button class="btn small primary" onclick={() => void commitRename()}>OK</button>
-            <button class="mini" title="Отмена" onclick={() => void cancelRename()}>
-              <Icon name="close" size={13} />
-            </button>
-          </div>
-        {/if}
       </div>
     {/each}
 
@@ -533,8 +459,7 @@
     gap: 8px;
   }
   .name {
-    /* Shrinkable but natural width: the rename pencil sits right after
-       the name, badges are pushed to the far right below. */
+    /* Shrinkable but natural width; badges are pushed to the far right. */
     flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
@@ -622,44 +547,40 @@
     color: var(--text);
     border-color: var(--accent);
   }
-  /* Rename pencil in flow immediately right of the own name (before
-     the badges); rendered only while the rename input is closed. */
-  .member-card .edit {
+  /* Own-avatar edit badge, mirroring AvatarPicker in Settings: a small
+     pencil chip at the avatar's corner, revealed while the own card is
+     hovered/focused. Purely visual (pointer-events none) — the whole
+     card button already opens the profile settings on click. */
+  .avatar-wrap-self {
+    position: relative;
     flex: none;
-    display: inline-grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border: 1px solid var(--border);
+    line-height: 0;
+  }
+  .avatar-edit-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 19px;
+    height: 19px;
     border-radius: 50%;
-    background: var(--bg-hover);
+    display: grid;
+    place-items: center;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
     color: var(--text-dim);
-    cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
     opacity: 0;
+    transition:
+      opacity 0.15s ease,
+      border-color 0.15s ease,
+      color 0.15s ease;
   }
-  .member-card .edit:hover {
-    color: var(--text);
-    border-color: var(--accent);
-  }
-  .member-card:hover .edit,
-  .member-card .edit:focus {
+  .member-card:hover .avatar-edit-badge,
+  .m-card:focus-visible .avatar-edit-badge {
     opacity: 1;
-  }
-  .rename {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 2px 10px 8px 12px;
-  }
-  .rename .input {
-    flex: 1;
-    min-width: 0;
-    /* Compact like the neighbouring .btn.small/.mini controls instead of
-       the global .input padding (9px) which towered over them. */
-    height: 28px;
-    padding: 4px 10px;
-    font-size: 13px;
-    line-height: 18px;
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .empty-hint {
     padding: 10px 12px;
