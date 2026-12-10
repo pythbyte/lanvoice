@@ -455,13 +455,33 @@ function loadLayout(): StageLayout {
         };
       }
     }
-    return {
+    const layout: StageLayout = {
       mode,
       windows,
       snap: raw.snap !== false,
       focusKey: typeof raw.focusKey === 'string' ? raw.focusKey : null,
       toolbarCollapsed: raw.toolbarCollapsed === true
     };
+    // Pre-account guests keyed their own windows by the local clientId;
+    // after registration the stable identity is the account user_id.
+    // Fold legacy-prefixed keys over at load (idempotent: once renamed,
+    // no legacy keys remain for the next load).
+    const s = settings.get();
+    const legacyId = s.clientId;
+    const stableId = s.accountUserId || legacyId;
+    if (legacyId && stableId !== legacyId) {
+      const prefix = `${legacyId}:`;
+      for (const [key, win] of Object.entries(layout.windows)) {
+        if (!key.startsWith(prefix)) continue;
+        const renamed = stableId + key.slice(legacyId.length);
+        if (!(renamed in layout.windows)) layout.windows[renamed] = win;
+        delete layout.windows[key];
+      }
+      if (layout.focusKey?.startsWith(prefix)) {
+        layout.focusKey = stableId + layout.focusKey.slice(legacyId.length);
+      }
+    }
+    return layout;
   } catch {
     return empty;
   }

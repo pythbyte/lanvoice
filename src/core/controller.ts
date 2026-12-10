@@ -23,11 +23,20 @@ import {
   historyKeyFor,
   loadAuthors,
   loadHistory,
+  remapLegacyAuthor,
+  remapLegacyChatItems,
   saveAuthors,
   saveHistory,
   type StoredAuthor
 } from './history';
-import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
+import {
+  announceOwnAvatar,
+  closeAllHosting,
+  fetchRemoteAvatar,
+  getActiveP2pChannel,
+  getActiveRoomCode,
+  normalizeRoomCode
+} from './signaling';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -736,10 +745,36 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     const key = historyKeyFor(session.get());
     currentAuthorsKey = key;
     currentAuthors = loadAuthors(key);
+    // Identity upgrade: a guest who registered/logged in since the last
+    // session has a new stable id (account user_id), but this server's
+    // persisted history/authors are still keyed by the legacy local
+    // clientId. Fold them over once, here at load.
+    const legacyId = settings.get().clientId;
+    const stableId = stableIdentity(settings.get());
+    const authorsMigrated =
+      stableId !== legacyId ? remapLegacyAuthor(currentAuthors, legacyId, stableId) : false;
     publishAuthors(false);
-    for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
+    for (const info of p.peers) {
+      rememberAuthor(info.client_id, info.name, info.avatar);
+      maybeFetchAuthorAvatar(info.client_id, info.name, info.avatar);
+    }
     rememberAuthor(stableIdentity(settings.get()), session.get().meName, settings.get().avatar);
-    chat.set(loadHistory(key) ?? []);
+    for (const [id, author] of Object.entries(currentAuthors)) {
+      maybeFetchAuthorAvatar(id, author.name, author.avatar);
+    }
+    if (authorsMigrated) saveAuthors(key, currentAuthors);
+    const loadedHistory = loadHistory(key) ?? [];
+    if (stableId !== legacyId) {
+      const remapped = remapLegacyChatItems(loadedHistory, legacyId, stableId);
+      if (remapped.changed) {
+        saveHistory(key, session.get().serverName, remapped.items);
+        chat.set(remapped.items);
+      } else {
+        chat.set(loadedHistory);
+      }
+    } else {
+      chat.set(loadedHistory);
+    }
     transfers.set([]);
     dmTarget.set(null);
     chatView.set('channel');
@@ -803,6 +838,7 @@ function onPeerJoined(info: PeerInfo): void {
   engine?.setForcedMuted(info.id, info.server_muted);
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   rememberAuthor(info.client_id, info.name, info.avatar);
+  maybeFetchAuthorAvatar(info.client_id, info.name, info.avatar);
   if (info.channel === session.get().channel) {
     notice(`${info.name} подключился`);
     if (info.state.screen) notifyStreamStarted(info.name);
@@ -845,6 +881,7 @@ function onPeerUpdated(info: PeerInfo): void {
   const prev = peers.get()[info.id];
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   rememberAuthor(info.client_id, info.name, info.avatar);
+  maybeFetchAuthorAvatar(info.client_id, info.name, info.avatar);
   // Keep the received stream and the screen-audio attachment: tracks coming
   // from WebRTC are reused across replaceTrack() and never emit ontrack()
   // again, so clearing them here would break a repeated screen share.
@@ -921,6 +958,35 @@ function rememberAuthor(clientId: string | undefined, name: string, avatar: stri
   // write storage) when the profile actually changed.
   if (prev && prev.name === name && prev.avatar === avatar) return;
   publishAuthors();
+}
+
+/** Last signaling-relay avatar fetch attempt per stable id (throttle:
+ * PeerUpdated fires often, and a null result — offline guest, no
+ * account avatar — should not re-trigger a profile+relay round-trip
+ * every few seconds). */
+const authorAvatarFetchAt = new Map<string, number>();
+const AUTHOR_AVATAR_FETCH_COOLDOWN_MS = 5 * 60_000;
+
+/** A peer/history author arrived without avatar bytes: if they have an
+ * account avatar (e.g. set from another device — their local avatar
+ * here is empty), fetch it over the signaling relay and remember it
+ * as their author avatar. No-ops for guests/offline owners (the relay
+ * resolves null and initials stay). */
+function maybeFetchAuthorAvatar(
+  clientId: string | undefined,
+  name: string,
+  avatar: string | null | undefined
+): void {
+  if (!clientId || avatar || clientId === stableIdentity(settings.get())) return;
+  const now = Date.now();
+  const last = authorAvatarFetchAt.get(clientId);
+  if (last && now - last < AUTHOR_AVATAR_FETCH_COOLDOWN_MS) return;
+  authorAvatarFetchAt.set(clientId, now);
+  void fetchRemoteAvatar(clientId)
+    .then((url) => {
+      if (url) rememberAuthor(clientId, name, url);
+    })
+    .catch(() => undefined);
 }
 
 /** Stable client id for a message author: by session id when they are
@@ -2425,6 +2491,11 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     (prev.name !== next.name || prev.about !== next.about || prev.avatar !== next.avatar)
   ) {
     void syncAccountProfile().catch(() => undefined);
+    // Keep the epidemic holder directory pointing at the new avatar
+    // hash while a signaling socket is open.
+    if (prev.avatar !== next.avatar) {
+      void announceOwnAvatar().catch(() => undefined);
+    }
   }
   const micChanged =
     prev.micId !== next.micId ||

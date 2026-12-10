@@ -9,13 +9,8 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import {
-    applyAccountProfile,
-    loginAccount,
-    logoutAccount,
-    registerAccount,
-    syncAccountProfile
-  } from '../core/account';
+  import { logoutAccount, syncAccountProfile } from '../core/account';
+  import AccountAuth from './AccountAuth.svelte';
   import { settings, type Settings } from '../core/settings';
   import { playSound } from '../core/sounds';
   import { devices, local, meter, monitor } from '../core/state';
@@ -48,14 +43,9 @@
   // identity = local clientId) for offline/LAN-only use.
   type AuthMode = 'register' | 'login' | 'local';
   let authMode = $state<AuthMode>($settings.accountUserId ? 'local' : 'register');
-  let regUsername = $state('');
-  let regEmail = $state('');
-  let regPassword = $state('');
-  let regPasswordRepeat = $state('');
-  let loginId = $state('');
-  let loginPassword = $state('');
-  let authBusy = $state(false);
-  let authError = $state<string | null>(null);
+  // The register/login fields themselves live in AccountAuth (shared
+  // with the profile settings tab); this wizard only owns the mode,
+  // the display-name/about inputs and what happens after success.
 
   const displayName = $derived(name.trim() || 'User');
 
@@ -207,22 +197,6 @@
     return Math.max(0, Math.min(100, ((db + 80) / 80) * 100));
   }
 
-  /** Russian rendering of server auth errors (+ network failure). */
-  function humanAuthError(e: unknown): string {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes('already taken')) return 'Это имя пользователя или email уже занято';
-    if (msg.includes('invalid username'))
-      return 'Имя пользователя: 3–32 символа — латиница, цифры и нижнее подчёркивание';
-    if (msg.includes('invalid email')) return 'Проверьте адрес электронной почты';
-    if (msg.includes('at least 10')) return 'Пароль должен быть не короче 10 символов';
-    if (msg.includes('invalid credentials')) return 'Неверный логин или пароль';
-    if (msg.includes('auth not configured'))
-      return 'Сервер аккаунтов ещё не настроен. Можно продолжить без аккаунта';
-    if (msg.includes('Failed to fetch') || msg.includes('NetworkError'))
-      return 'Не удалось подключиться к серверу аккаунтов. Проверьте интернет или продолжите без аккаунта';
-    return msg;
-  }
-
   /** Common tail of register/login: persist the chosen display name and
    * typed about, sync profile metadata (incl. avatar hash) to the
    * server best-effort, then advance. `preferredName` stays empty on
@@ -238,69 +212,13 @@
     } catch {
       // Metadata sync retries on the next profile edit / startup.
     }
-    regPassword = '';
-    regPasswordRepeat = '';
-    loginPassword = '';
     step = 3;
-  }
-
-  async function submitRegister() {
-    if (authBusy) return;
-    const username = regUsername.trim().toLowerCase();
-    const email = regEmail.trim().toLowerCase();
-    if (!/^[a-z0-9_]{3,32}$/.test(username)) {
-      authError = 'Имя пользователя: 3–32 символа — латиница, цифры и нижнее подчёркивание';
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      authError = 'Проверьте адрес электронной почты';
-      return;
-    }
-    if (regPassword.length < 10) {
-      authError = 'Пароль должен быть не короче 10 символов';
-      return;
-    }
-    if (regPassword !== regPasswordRepeat) {
-      authError = 'Пароли не совпадают';
-      return;
-    }
-    authBusy = true;
-    authError = null;
-    try {
-      const data = await registerAccount(username, email, regPassword, name.trim() || undefined);
-      applyAccountProfile(data.user);
-      await afterAuthSuccess(name.trim());
-    } catch (e) {
-      authError = humanAuthError(e);
-    } finally {
-      authBusy = false;
-    }
-  }
-
-  async function submitLogin() {
-    if (authBusy) return;
-    if (!loginId.trim() || !loginPassword) {
-      authError = 'Введите логин и пароль';
-      return;
-    }
-    authBusy = true;
-    authError = null;
-    try {
-      const data = await loginAccount(loginId.trim(), loginPassword);
-      applyAccountProfile(data.user);
-      await afterAuthSuccess('');
-    } catch (e) {
-      authError = humanAuthError(e);
-    } finally {
-      authBusy = false;
-    }
   }
 
   async function logoutFromWizard() {
     await logoutAccount();
     await updateSettings({ accountUserId: '', accountUsername: '', accountEmail: '' });
     authMode = 'register';
-    authError = null;
   }
 
   async function nextFromProfile() {
@@ -454,7 +372,6 @@
                 class:primary={authMode === 'register'}
                 onclick={() => {
                   authMode = 'register';
-                  authError = null;
                 }}
               >
                 Регистрация
@@ -464,7 +381,6 @@
                 class:primary={authMode === 'login'}
                 onclick={() => {
                   authMode = 'login';
-                  authError = null;
                 }}
               >
                 Вход
@@ -474,7 +390,6 @@
                 class:primary={authMode === 'local'}
                 onclick={() => {
                   authMode = 'local';
-                  authError = null;
                 }}
               >
                 Без аккаунта
@@ -482,72 +397,37 @@
             </div>
           {/if}
 
-          {#if !$settings.accountUserId && authMode === 'register'}
-            <label>
-              <span class="dim">Имя пользователя</span>
-              <input
-                class="input"
-                bind:value={regUsername}
-                maxlength="32"
-                autocomplete="username"
-                placeholder="3–32 символа: латиница, цифры, _"
-              />
-            </label>
-            <label>
-              <span class="dim">Электронная почта</span>
-              <input
-                class="input"
-                type="email"
-                bind:value={regEmail}
-                maxlength="254"
-                autocomplete="email"
-                placeholder="you@example.com"
-              />
-            </label>
-            <label>
-              <span class="dim">Пароль (минимум 10 символов)</span>
-              <input
-                class="input"
-                type="password"
-                bind:value={regPassword}
-                autocomplete="new-password"
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') void submitRegister();
-                }}
-              />
-            </label>
-            <label>
-              <span class="dim">Повторите пароль</span>
-              <input
-                class="input"
-                type="password"
-                bind:value={regPasswordRepeat}
-                autocomplete="new-password"
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') void submitRegister();
-                }}
-              />
-            </label>
-          {:else if !$settings.accountUserId && authMode === 'login'}
-            <label>
-              <span class="dim">Имя пользователя или email</span>
-              <input class="input" bind:value={loginId} maxlength="254" autocomplete="username" />
-            </label>
-            <label>
-              <span class="dim">Пароль</span>
-              <input
-                class="input"
-                type="password"
-                bind:value={loginPassword}
-                autocomplete="current-password"
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') void submitLogin();
-                }}
-              />
-            </label>
+          {#if !$settings.accountUserId && authMode !== 'local'}
+            <!-- Shared register/login form; the display-name/about
+                 fields only exist in register mode and are passed as
+                 the component's children snippet between the auth
+                 fields and its submit button. -->
+            <AccountAuth mode={authMode} displayName={name} onSuccess={afterAuthSuccess}>
+              {#if authMode === 'register'}
+                <label>
+                  <span class="dim">Имя для отображения (необязательно)</span>
+                  <input
+                    class="input"
+                    bind:value={name}
+                    maxlength="32"
+                    placeholder="Как к вам обращаться"
+                  />
+                </label>
+                <label>
+                  <span class="dim">О себе (необязательно)</span>
+                  <input
+                    class="input"
+                    bind:value={about}
+                    maxlength="120"
+                    placeholder="Коротко о себе"
+                    onchange={(e) => updateSettings({ about: e.currentTarget.value })}
+                  />
+                </label>
+              {/if}
+            </AccountAuth>
           {/if}
 
-          {#if $settings.accountUserId || authMode !== 'login'}
+          {#if $settings.accountUserId || authMode === 'local'}
             <label>
               <span class="dim">
                 {authMode === 'register' && !$settings.accountUserId
@@ -573,12 +453,8 @@
             </label>
           {/if}
 
-          {#if authError}
-            <div class="auth-error">{authError}</div>
-          {/if}
-
-          <div class="actions">
-            {#if $settings.accountUserId || authMode === 'local'}
+          {#if $settings.accountUserId || authMode === 'local'}
+            <div class="actions">
               <button
                 class="btn primary"
                 disabled={!name.trim()}
@@ -586,20 +462,8 @@
               >
                 Продолжить
               </button>
-            {:else if authMode === 'register'}
-              <button class="btn primary" disabled={authBusy} onclick={() => void submitRegister()}>
-                {authBusy ? 'Создаём аккаунт…' : 'Создать аккаунт'}
-              </button>
-            {:else}
-              <button
-                class="btn primary"
-                disabled={authBusy || !loginId.trim() || !loginPassword}
-                onclick={() => void submitLogin()}
-              >
-                {authBusy ? 'Входим…' : 'Войти'}
-              </button>
-            {/if}
-          </div>
+            </div>
+          {/if}
         {:else}
           <label>
             <span class="dim">Микрофон</span>
@@ -857,15 +721,6 @@
   }
   .auth-tabs {
     margin-top: 0;
-  }
-  .auth-error {
-    padding: 10px 12px;
-    border: 1px solid var(--danger);
-    border-radius: var(--radius);
-    background: var(--bg-input);
-    color: var(--danger);
-    font-size: 13px;
-    overflow-wrap: anywhere;
   }
   .user-id {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

@@ -30,7 +30,10 @@ pub const MAX_MSG_BYTES: usize = 16 * 1024;
 const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
 
-type Tx = mpsc::UnboundedSender<String>;
+/// Socket sender wrapped in Arc so presence entries can tell *which*
+/// socket registered them (`Arc::ptr_eq`): a closing stale socket must
+/// not unregister a newer socket of the same account.
+type Tx = Arc<mpsc::UnboundedSender<String>>;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -38,6 +41,9 @@ pub struct Config {
     pub max_guests: usize,
     pub room_ttl: Duration,
     pub rate_per_min: u32,
+    /// Per-IP budget for the expensive `/auth/*` endpoints (register /
+    /// login only — password hashing is the costly part there).
+    pub auth_rate_per_min: u32,
     /// Accounts groundwork (ACCOUNTS.md): SQLite path for users/sessions.
     /// `None` disables `/auth/*` (503) — signaling keeps working as before.
     pub auth_db_path: Option<String>,
@@ -55,6 +61,7 @@ impl Default for Config {
             max_guests: 16,
             room_ttl: Duration::from_secs(120),
             rate_per_min: 30,
+            auth_rate_per_min: 20,
             auth_db_path: None,
             latest_version: String::new(),
             min_supported_version: String::new(),
@@ -77,6 +84,9 @@ impl Config {
         }
         if let Some(v) = env_parse::<u32>("RATE_PER_MIN") {
             c.rate_per_min = v;
+        }
+        if let Some(v) = env_parse::<u32>("AUTH_RATE_PER_MIN") {
+            c.auth_rate_per_min = v;
         }
         if let Some(v) = env_parse::<String>("AUTH_DB_PATH") {
             if !v.trim().is_empty() {
@@ -115,10 +125,17 @@ struct Room {
 pub struct AppState {
     rooms: Mutex<HashMap<String, Room>>,
     limiter: Mutex<HashMap<String, (u32, Instant)>>,
+    auth_limiter: Mutex<HashMap<String, (u32, Instant)>>,
     /// Online accounts by global user_id (presence for avatar fetch and
     /// update pushes). Values are the owner's current signaling socket;
     /// nothing about avatars themselves is ever stored here.
     online: Mutex<HashMap<String, Tx>>,
+    /// Epidemic avatar cache directory: (subject user_id, avatar_hash)
+    /// -> sockets that announced (`avatar_have`) they hold the bytes.
+    /// In-memory only, like presence; the hash is the content address,
+    /// so a lying holder can only waste a requester's time (its bytes
+    /// fail the requester's SHA-256 check), never substitute an image.
+    holders: Mutex<HashMap<(String, String), Vec<(String, Tx)>>>,
     auth: Option<Arc<AuthDb>>,
     cfg: Config,
 }
@@ -133,6 +150,20 @@ impl AppState {
         }
         e.0 += 1;
         e.0 <= self.cfg.rate_per_min
+    }
+
+    /// Same fixed-window budget as `allow`, but for auth endpoints:
+    /// separate map so login attempts don't eat the WS room budget
+    /// (and vice versa).
+    pub(crate) fn allow_auth(&self, ip: &str) -> bool {
+        let mut m = self.auth_limiter.lock().unwrap();
+        let now = Instant::now();
+        let e = m.entry(ip.to_string()).or_insert((0, now));
+        if now.duration_since(e.1) > Duration::from_secs(60) {
+            *e = (0, now);
+        }
+        e.0 += 1;
+        e.0 <= self.cfg.auth_rate_per_min
     }
 
     pub fn auth_db(&self) -> Option<Arc<AuthDb>> {
@@ -160,12 +191,93 @@ impl AppState {
         Some(user_id.to_string())
     }
 
-    fn unregister_presence(&self, user_id: &str) {
-        self.online.lock().unwrap().remove(user_id);
+    /// Drop presence only when the closing socket is the one currently
+    /// registered: with several sockets per user the newest wins the
+    /// map slot, and an older socket closing must not take the user
+    /// offline.
+    fn unregister_presence(&self, user_id: &str, tx: &Tx) {
+        let mut online = self.online.lock().unwrap();
+        if online.get(user_id).is_some_and(|cur| Arc::ptr_eq(cur, tx)) {
+            online.remove(user_id);
+        }
+    }
+
+    /// Replace whatever presence this socket held before (e.g. an
+    /// `Account` role becoming Host/Guest, possibly as a different
+    /// account or as guest) with the freshly verified one. Pass the
+    /// account the new role carries (`None` for guest/invalid token).
+    fn swap_presence(&self, tx: &Tx, previous: Option<String>, current: Option<&str>) {
+        if previous.as_deref() == current {
+            return;
+        }
+        if let Some(prev) = previous {
+            self.unregister_presence(&prev, tx);
+        }
+        // Holder announcements were made under the previous identity:
+        // they no longer describe this socket.
+        self.unregister_holders_of(tx);
     }
 
     fn online_tx(&self, user_id: &str) -> Option<Tx> {
         self.online.lock().unwrap().get(user_id).cloned()
+    }
+
+    /// Announce that this socket holds the avatar bytes for
+    /// `target_user_id`/`avatar_hash` (its own current avatar, or a
+    /// previously fetched one from the local cache). Deduped per
+    /// socket and capped per avatar so the directory stays small.
+    fn register_holder(&self, holder_user_id: &str, tx: &Tx, target_user_id: &str, hash: &str) {
+        let mut holders = self.holders.lock().unwrap();
+        let entry = holders
+            .entry((target_user_id.to_string(), hash.to_string()))
+            .or_default();
+        if entry.iter().any(|(_, t)| Arc::ptr_eq(t, tx)) {
+            return;
+        }
+        if entry.len() >= 32 {
+            return;
+        }
+        entry.push((holder_user_id.to_string(), tx.clone()));
+    }
+
+    fn unregister_holder(&self, tx: &Tx, target_user_id: &str, hash: &str) {
+        let mut holders = self.holders.lock().unwrap();
+        let key = (target_user_id.to_string(), hash.to_string());
+        if let Some(entry) = holders.get_mut(&key) {
+            entry.retain(|(_, t)| !Arc::ptr_eq(t, tx));
+            if entry.is_empty() {
+                holders.remove(&key);
+            }
+        }
+    }
+
+    /// Drop every announcement made by this socket (disconnect or
+    /// identity swap).
+    fn unregister_holders_of(&self, tx: &Tx) {
+        let mut holders = self.holders.lock().unwrap();
+        holders.retain(|_, entry| {
+            entry.retain(|(_, t)| !Arc::ptr_eq(t, tx));
+            !entry.is_empty()
+        });
+    }
+
+    /// Best socket to ask for `target_user_id`'s avatar bytes: the
+    /// owner itself if it announced holding them, else any other
+    /// holder, else the owner's presence socket (pre-epidemic clients
+    /// never announce but still answer requests), else nobody.
+    fn avatar_target_tx(&self, target_user_id: &str, hash: &str) -> Option<Tx> {
+        {
+            let holders = self.holders.lock().unwrap();
+            if let Some(entry) = holders.get(&(target_user_id.to_string(), hash.to_string())) {
+                if let Some((_, tx)) = entry.iter().find(|(holder, _)| holder == target_user_id) {
+                    return Some(tx.clone());
+                }
+                if let Some((_, tx)) = entry.first() {
+                    return Some(tx.clone());
+                }
+            }
+        }
+        self.online_tx(target_user_id)
     }
 }
 
@@ -182,7 +294,9 @@ pub fn new_state(cfg: Config) -> Arc<AppState> {
     Arc::new(AppState {
         rooms: Mutex::new(HashMap::new()),
         limiter: Mutex::new(HashMap::new()),
+        auth_limiter: Mutex::new(HashMap::new()),
         online: Mutex::new(HashMap::new()),
+        holders: Mutex::new(HashMap::new()),
         auth,
         cfg,
     })
@@ -213,6 +327,11 @@ pub fn spawn_cleaner(state: Arc<AppState>) {
             }
             state
                 .limiter
+                .lock()
+                .unwrap()
+                .retain(|_, v| now.duration_since(v.1) <= Duration::from_secs(60));
+            state
+                .auth_limiter
                 .lock()
                 .unwrap()
                 .retain(|_, v| now.duration_since(v.1) <= Duration::from_secs(60));
@@ -352,7 +471,7 @@ async fn join_page(Path(code): Path<String>) -> impl IntoResponse {
 /// saw (taking the last guards against a client-supplied spoofed prefix).
 /// The app port is only reachable through the proxy in production compose,
 /// so the header is trusted there; direct local runs just use the socket.
-fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> String {
+pub(crate) fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> String {
     let first_non_empty = |name: &str| {
         headers
             .get(name)
@@ -498,6 +617,38 @@ enum In {
         to_user_id: String,
         avatar_hash: String,
     },
+    /// "This socket holds the bytes for (user_id, avatar_hash)" —
+    /// epidemic cache directory entry (see AppState::holders).
+    #[serde(rename = "avatar_have")]
+    AvatarHave {
+        user_id: String,
+        avatar_hash: String,
+    },
+    /// Withdraw one such announcement (avatar changed/removed).
+    #[serde(rename = "avatar_have_not")]
+    AvatarHaveNot {
+        user_id: String,
+        avatar_hash: String,
+    },
+    /// Ask to establish a direct WebRTC transfer instead of the
+    /// chunk relay: the server introduces this socket to the best
+    /// holder/owner socket for the avatar and stamps `from_user_id`.
+    #[serde(rename = "avatar_direct")]
+    AvatarDirect {
+        to_user_id: String,
+        session_id: String,
+        avatar_hash: String,
+    },
+    /// One WebRTC signaling payload (SDP offer/answer or ICE
+    /// candidate, tagged by `kind`) within a direct-avatar session.
+    /// Forwarded to the peer's presence socket; the server stamps
+    /// `from_user_id` and stores nothing.
+    #[serde(rename = "avatar_signal")]
+    AvatarSignal {
+        to_user_id: String,
+        session_id: String,
+        data: Value,
+    },
     Leave,
 }
 
@@ -527,7 +678,8 @@ fn maybe_update_notice(st: &AppState, tx: &Tx, client_version: Option<&str>) {
 
 async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String) {
     let (mut sink, mut stream) = sock.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx_raw, mut rx) = mpsc::unbounded_channel::<String>();
+    let tx = Arc::new(tx_raw);
     let writer = tokio::spawn(async move {
         let mut iv = tokio::time::interval(Duration::from_secs(25));
         loop {
@@ -563,7 +715,7 @@ async fn handle_socket(sock: WebSocket, st: Arc<AppState>, ip: String) {
             _ => {}
         }
     }
-    cleanup(&st, &role);
+    cleanup(&st, &role, &tx);
     writer.abort();
 }
 
@@ -575,7 +727,7 @@ fn touch(st: &AppState, role: &Role) {
     }
 }
 
-fn cleanup(st: &AppState, role: &Role) {
+fn cleanup(st: &AppState, role: &Role, tx: &Tx) {
     // Presence is dropped after the rooms lock is released (lock order:
     // rooms -> online elsewhere, never the reverse).
     let account = account_of(role);
@@ -602,12 +754,10 @@ fn cleanup(st: &AppState, role: &Role) {
             Role::Account { .. } | Role::None => {}
         }
     }
-    // TODO: with multiple sockets per user this must only drop presence
-    // when the closing socket is the registered one (single-session
-    // presence in this groundwork).
     if let Some(user_id) = account {
-        st.unregister_presence(&user_id);
+        st.unregister_presence(&user_id, tx);
     }
+    st.unregister_holders_of(tx);
 }
 
 fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
@@ -641,16 +791,22 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "rate limited");
                 return;
             }
-            let account = st.register_presence(
-                tx,
-                account_user_id.as_deref(),
-                account_token.as_deref(),
-            );
             let mut rooms = st.rooms.lock().unwrap();
             if rooms.len() >= st.cfg.max_rooms {
                 err(tx, "server full");
                 return;
             }
+            // Presence is registered only now that room creation cannot
+            // fail: registering earlier leaked an `online` entry pointing
+            // at this socket for every rejected host/join, and cleanup
+            // (which keys off the role) never removed it.
+            let previous_account = account_of(role);
+            let account = st.register_presence(
+                tx,
+                account_user_id.as_deref(),
+                account_token.as_deref(),
+            );
+            st.swap_presence(tx, previous_account, account.as_deref());
             let mut code = generate_code();
             while rooms.contains_key(&code) {
                 code = generate_code();
@@ -726,11 +882,6 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "rate limited");
                 return;
             }
-            let account = st.register_presence(
-                tx,
-                account_user_id.as_deref(),
-                account_token.as_deref(),
-            );
             let code = match normalize_code(&room) {
                 Some(c) => c,
                 None => {
@@ -754,6 +905,15 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "peer_id taken");
                 return;
             }
+            // As in Host: presence only after every rejection path, so a
+            // failed join leaves no stale `online` entry behind.
+            let previous_account = account_of(role);
+            let account = st.register_presence(
+                tx,
+                account_user_id.as_deref(),
+                account_token.as_deref(),
+            );
+            st.swap_presence(tx, previous_account, account.as_deref());
             r.guests.insert(peer_id.clone(), tx.clone());
             let _ = tx.send(
                 json!({"type":"joined","room":code,"peers":[r.host_id]}).to_string(),
@@ -787,6 +947,10 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "invalid token");
                 return;
             };
+            // Re-presence on the same socket as another account: drop
+            // the previous identity's entry (same socket, ptr_eq match).
+            let previous_account = account_of(role);
+            st.swap_presence(tx, previous_account, Some(&account));
             *role = Role::Account {
                 user_id: account.clone(),
             };
@@ -810,16 +974,17 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "rate limited");
                 return;
             }
-            match st.online_tx(&target_user_id) {
+            // Best socket holding the bytes: announced owner, else any
+            // epidemic holder, else the owner's presence socket.
+            match st.avatar_target_tx(&target_user_id, &avatar_hash) {
                 Some(target_tx) => {
                     let _ = target_tx.send(
-                        json!({"type":"avatar_request","from_user_id":from,"avatar_hash":avatar_hash})
+                        json!({"type":"avatar_request","from_user_id":from,"target_user_id":target_user_id,"avatar_hash":avatar_hash})
                             .to_string(),
                     );
                 }
-                // Owner offline: tell the requester to keep its
-                // placeholder (initials) and retry later; fetching from
-                // other holders is a future extension (ACCOUNTS.md).
+                // Nobody online holds these bytes: tell the requester
+                // to keep its placeholder (initials) and retry later.
                 None => {
                     let _ = tx.send(
                         json!({"type":"avatar_missing","from_user_id":target_user_id,"avatar_hash":avatar_hash})
@@ -879,8 +1044,96 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 );
             }
         }
+        In::AvatarHave {
+            user_id,
+            avatar_hash,
+        } => {
+            let Some(holder) = account_of(role) else {
+                err(tx, "presence required");
+                return;
+            };
+            if !auth::is_hex64(&avatar_hash) {
+                err(tx, "invalid avatar_hash");
+                return;
+            }
+            st.register_holder(&holder, tx, &user_id, &avatar_hash);
+        }
+        In::AvatarHaveNot {
+            user_id,
+            avatar_hash,
+        } => {
+            if account_of(role).is_none() {
+                err(tx, "presence required");
+                return;
+            }
+            if !auth::is_hex64(&avatar_hash) {
+                err(tx, "invalid avatar_hash");
+                return;
+            }
+            st.unregister_holder(tx, &user_id, &avatar_hash);
+        }
+        In::AvatarDirect {
+            to_user_id,
+            session_id,
+            avatar_hash,
+        } => {
+            let Some(from) = account_of(role) else {
+                err(tx, "presence required");
+                return;
+            };
+            if !auth::is_hex64(&avatar_hash) || !valid_peer_id(&session_id) {
+                err(tx, "invalid avatar direct");
+                return;
+            }
+            if !st.allow(ip) {
+                err(tx, "rate limited");
+                return;
+            }
+            match st.avatar_target_tx(&to_user_id, &avatar_hash) {
+                Some(target_tx) => {
+                    let _ = target_tx.send(
+                        json!({"type":"avatar_direct_request","from_user_id":from,"target_user_id":to_user_id,"session_id":session_id,"avatar_hash":avatar_hash})
+                            .to_string(),
+                    );
+                }
+                None => {
+                    let _ = tx.send(
+                        json!({"type":"avatar_direct_failed","from_user_id":to_user_id,"session_id":session_id})
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        In::AvatarSignal {
+            to_user_id,
+            session_id,
+            data,
+        } => {
+            let Some(from) = account_of(role) else {
+                err(tx, "presence required");
+                return;
+            };
+            if !valid_peer_id(&session_id) {
+                err(tx, "invalid avatar session");
+                return;
+            }
+            match st.online_tx(&to_user_id) {
+                Some(target_tx) => {
+                    let _ = target_tx.send(
+                        json!({"type":"avatar_signal","from_user_id":from,"session_id":session_id,"data":data})
+                            .to_string(),
+                    );
+                }
+                None => {
+                    let _ = tx.send(
+                        json!({"type":"avatar_direct_failed","from_user_id":to_user_id,"session_id":session_id})
+                            .to_string(),
+                    );
+                }
+            }
+        }
         In::Leave => {
-            cleanup(st, role);
+            cleanup(st, role, tx);
             *role = Role::None;
         }
     }

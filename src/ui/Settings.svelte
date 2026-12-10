@@ -14,6 +14,8 @@
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
+  import { logoutAccount, syncAccountProfile } from '../core/account';
+  import AccountAuth from './AccountAuth.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
@@ -43,6 +45,36 @@
   let keysCapturing = $state(false);
   // Two-step confirmation for the destructive settings reset (debug box).
   let confirmReset = $state(false);
+  // Account section (profile tab): inline login/register form toggle
+  // and the transient "ID copied" affordance.
+  let authOpen = $state(false);
+  let authMode = $state<'register' | 'login'>('register');
+  let idCopied = $state(false);
+
+  async function logoutFromSettings() {
+    await logoutAccount();
+    await updateSettings({ accountUserId: '', accountUsername: '', accountEmail: '' });
+    authOpen = false;
+  }
+
+  async function onAccountAuthSuccess() {
+    authOpen = false;
+    try {
+      await syncAccountProfile();
+    } catch {
+      // Metadata sync retries on the next profile edit.
+    }
+  }
+
+  async function copyAccountId() {
+    try {
+      await navigator.clipboard.writeText($settings.accountUserId);
+      idCopied = true;
+      window.setTimeout(() => (idCopied = false), 1500);
+    } catch {
+      // Clipboard unavailable in this WebView: the ID stays selectable.
+    }
+  }
 
   const FOCUSABLE =
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -146,6 +178,77 @@
           <span class="dim">О себе</span>
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
+
+        <!-- Account: global user_id, logout, and the inline
+             login/register window for guests (same AccountAuth form
+             as the first-run wizard). -->
+        <div class="box">
+          <b>Аккаунт</b>
+          {#if $settings.accountUserId}
+            <div class="row">
+              <span>@{$settings.accountUsername || 'аккаунт'}</span>
+              {#if $settings.accountEmail}
+                <span class="dim small-text">{$settings.accountEmail}</span>
+              {/if}
+            </div>
+            <div class="account-id">
+              <span class="dim small-text">ID</span>
+              <code>{$settings.accountUserId}</code>
+              <button class="btn small" onclick={() => void copyAccountId()}>
+                {idCopied ? 'Скопировано' : 'Копировать'}
+              </button>
+            </div>
+            <div class="dim small-text">
+              Глобальный идентификатор один на всех устройствах: по нему вас узнают
+              в чате и на сцене в любой комнате. Имя, «о себе» и хеш аватарки
+              синхронизируются с сервером; сама аватарка хранится на этом устройстве.
+              После выхода идентификатором снова станет локальный ID этого устройства.
+            </div>
+            <div>
+              <button class="btn small" onclick={() => void logoutFromSettings()}>
+                Выйти из аккаунта
+              </button>
+            </div>
+          {:else}
+            <div class="dim small-text">
+              Без аккаунта вы гость с локальным идентификатором этого устройства:
+              профиль не переносится на другие устройства. Войдите или
+              зарегистрируйтесь, чтобы получить глобальный ID.
+            </div>
+            {#if !authOpen}
+              <div>
+                <button class="btn small" onclick={() => (authOpen = true)}>
+                  Войти или зарегистрироваться
+                </button>
+              </div>
+            {:else}
+              <div class="auth-tabs">
+                <button
+                  class="btn small"
+                  class:primary={authMode === 'register'}
+                  onclick={() => (authMode = 'register')}
+                >
+                  Регистрация
+                </button>
+                <button
+                  class="btn small"
+                  class:primary={authMode === 'login'}
+                  onclick={() => (authMode = 'login')}
+                >
+                  Вход
+                </button>
+              </div>
+              <AccountAuth
+                mode={authMode}
+                displayName={$settings.name}
+                onSuccess={onAccountAuthSuccess}
+              />
+              <div>
+                <button class="btn small" onclick={() => (authOpen = false)}>Отмена</button>
+              </div>
+            {/if}
+          {/if}
+        </div>
 
         <label class="check">
           <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
@@ -528,6 +631,23 @@
     display: flex;
     align-items: center;
     gap: 16px;
+  }
+  .account-id {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .account-id code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .auth-tabs {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .box {
     padding: 12px;

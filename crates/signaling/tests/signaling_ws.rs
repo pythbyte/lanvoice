@@ -368,6 +368,491 @@ async fn version_endpoint_and_update_push() {
     assert!(silent(&mut g).await, "up-to-date guest got a push");
 }
 
+/// Minimal raw-HTTP client for the `/auth/*` JSON endpoints: sends one
+/// `Connection: close` request and returns (status, parsed JSON body).
+async fn http_json(addr: SocketAddr, request: &str) -> (u16, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).await.unwrap();
+    let status: u16 = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("bad status line: {buf}"));
+    let body = buf.split("\r\n\r\n").nth(1).unwrap_or("");
+    let json = if body.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(body).unwrap_or(Value::Null)
+    };
+    (status, json)
+}
+
+fn req_post(path: &str, body: &Value, token: Option<&str>) -> String {
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    let payload = body.to_string();
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n{auth}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+}
+
+fn req_get(path: &str, token: Option<&str>) -> String {
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    format!("GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n")
+}
+
+fn req_patch(path: &str, body: &Value, token: &str) -> String {
+    let payload = body.to_string();
+    format!(
+        "PATCH {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+         Authorization: Bearer {token}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+}
+
+/// Server with accounts enabled on a throwaway SQLite file.
+async fn start_auth(auth_rate_per_min: u32) -> SocketAddr {
+    let unique = format!(
+        "lanvoice-auth-test-{}-{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let path = std::env::temp_dir().join(unique);
+    start_with(Config {
+        auth_db_path: Some(path.to_string_lossy().into_owned()),
+        auth_rate_per_min,
+        ..Config::default()
+    })
+    .await
+}
+
+/// Register through the real HTTP endpoint; returns (token, user_id).
+async fn register_http(addr: SocketAddr, username: &str, email: &str) -> (String, String) {
+    let (status, body) = http_json(
+        addr,
+        &req_post(
+            "/auth/register",
+            &json!({
+                "username": username,
+                "email": email,
+                "password": "correct horse battery",
+                "display_name": username,
+            }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 201, "register {username}: {body}");
+    (
+        body["token"].as_str().unwrap().to_string(),
+        body["user"]["user_id"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test]
+async fn auth_http_register_login_and_profile_flow() {
+    let addr = start_auth(20).await;
+    let (token, user_id) = register_http(addr, "alice", "alice@example.co").await;
+
+    // Duplicate username -> 409, wrong password -> 401 (same body shape).
+    let (status, _) = http_json(
+        addr,
+        &req_post(
+            "/auth/register",
+            &json!({"username":"alice","email":"other@example.co","password":"correct horse battery"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 409);
+    let (status, body) = http_json(
+        addr,
+        &req_post(
+            "/auth/login",
+            &json!({"login":"alice","password":"wrong password!"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "invalid credentials");
+
+    // Login by email works and yields a second live session.
+    let (status, body) = http_json(
+        addr,
+        &req_post(
+            "/auth/login",
+            &json!({"login":"alice@example.co","password":"correct horse battery"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let token2 = body["token"].as_str().unwrap().to_string();
+    assert_eq!(body["user"]["user_id"], user_id);
+
+    // Own profile carries the email; the public one must not.
+    let (status, me) = http_json(addr, &req_get("/auth/me", Some(&token))).await;
+    assert_eq!(status, 200);
+    assert_eq!(me["email"], "alice@example.co");
+    let (status, public) =
+        http_json(addr, &req_get(&format!("/auth/users/{user_id}"), None)).await;
+    assert_eq!(status, 200);
+    assert_eq!(public["username"], "alice");
+    assert!(public.get("email").is_none(), "public profile leaked email: {public}");
+
+    // Avatar metadata triple patches atomically; a half-cleared one is 400.
+    let hash = "a".repeat(64);
+    let (status, patched) = http_json(
+        addr,
+        &req_patch(
+            "/auth/me",
+            &json!({
+                "display_name": "Alice L",
+                "avatar_hash": hash,
+                "avatar_mime": "image/webp",
+                "avatar_size": 42000,
+            }),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{patched}");
+    assert_eq!(patched["avatar_hash"], hash);
+    let (status, _) = http_json(
+        addr,
+        &req_patch("/auth/me", &json!({"avatar_hash": Value::Null}), &token),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    // Logout kills only that session; the other token still works.
+    let (status, _) = http_json(addr, &req_post("/auth/logout", &json!({}), Some(&token2))).await;
+    assert_eq!(status, 200);
+    let (status, _) = http_json(addr, &req_get("/auth/me", Some(&token2))).await;
+    assert_eq!(status, 401);
+    let (status, _) = http_json(addr, &req_get("/auth/me", Some(&token))).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn auth_endpoints_are_rate_limited() {
+    let addr = start_auth(2).await;
+    for i in 0..2 {
+        let (status, _) = http_json(
+            addr,
+            &req_post(
+                "/auth/login",
+                &json!({"login":"nobody","password":"whatever-pass"}),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, 401, "attempt {i} should reach the handler");
+    }
+    let (status, _) = http_json(
+        addr,
+        &req_post(
+            "/auth/login",
+            &json!({"login":"nobody","password":"whatever-pass"}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 429);
+}
+
+/// Open a socket and register standalone account presence on it.
+async fn presence(addr: SocketAddr, user_id: &str, token: &str) -> Ws {
+    let mut ws = connect(addr).await;
+    send(
+        &mut ws,
+        json!({"type":"presence","user_id":user_id,"token":token}),
+    )
+    .await;
+    let m = recv(&mut ws).await;
+    assert_eq!(m["type"], "presence_ok", "{m}");
+    ws
+}
+
+#[tokio::test]
+async fn presence_avatar_relay_and_failed_join_does_not_leak() {
+    let addr = start_auth(20).await;
+    let (token_a, id_a) = register_http(addr, "alice", "alice@example.co").await;
+    let (token_b, id_b) = register_http(addr, "bob", "bob@example.co").await;
+    let hash = "b".repeat(64);
+
+    let mut a = presence(addr, &id_a, &token_a).await;
+    let mut b = presence(addr, &id_b, &token_b).await;
+
+    // A asks for B's avatar -> B gets avatar_request with A's verified id.
+    send(
+        &mut a,
+        json!({"type":"avatar_fetch","target_user_id":id_b,"avatar_hash":hash}),
+    )
+    .await;
+    let req = recv(&mut b).await;
+    assert_eq!(req["type"], "avatar_request");
+    assert_eq!(req["from_user_id"], id_a);
+    assert_eq!(req["avatar_hash"], hash);
+
+    // B streams a chunk back; A receives it stamped with B's verified id
+    // (a forged from_user_id in the chunk frame is overridden server-side
+    // simply because the client frame carries none).
+    send(
+        &mut b,
+        json!({"type":"avatar_chunk","to_user_id":id_a,"avatar_hash":hash,"seq":0,"chunks":1,"data":"data:image/webp;base64,AA=="}),
+    )
+    .await;
+    let chunk = recv(&mut a).await;
+    assert_eq!(chunk["type"], "avatar_chunk");
+    assert_eq!(chunk["from_user_id"], id_b);
+    assert_eq!(chunk["data"], "data:image/webp;base64,AA==");
+
+    // Owner reports missing -> requester is told so.
+    send(
+        &mut b,
+        json!({"type":"avatar_missing","to_user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    let missing = recv(&mut a).await;
+    assert_eq!(missing["type"], "avatar_missing");
+    assert_eq!(missing["from_user_id"], id_b);
+
+    // Offline target -> avatar_missing straight from the server.
+    send(
+        &mut a,
+        json!({"type":"avatar_fetch","target_user_id":"00000000-0000-4000-8000-000000000000","avatar_hash":hash}),
+    )
+    .await;
+    let missing = recv(&mut a).await;
+    assert_eq!(missing["type"], "avatar_missing");
+
+    // A *failed* join (room does not exist) must not register presence:
+    // otherwise the leak forwards avatar_fetch to this socket and the
+    // requester never gets avatar_missing.
+    let (token_c, id_c) = register_http(addr, "carol", "carol@example.co").await;
+    let mut c = connect(addr).await;
+    send(
+        &mut c,
+        json!({"type":"join","room":"AAAA-AAAA","peer_id":"carol-1","account_user_id":id_c,"account_token":token_c}),
+    )
+    .await;
+    let err = recv(&mut c).await;
+    assert_eq!(err["type"], "error");
+    send(
+        &mut a,
+        json!({"type":"avatar_fetch","target_user_id":id_c,"avatar_hash":hash}),
+    )
+    .await;
+    let missing = recv(&mut a).await;
+    assert_eq!(missing["type"], "avatar_missing", "failed join leaked presence");
+    assert!(silent(&mut c).await, "leaked presence forwarded a request");
+
+    // The same socket can still establish presence properly afterwards.
+    send(
+        &mut c,
+        json!({"type":"presence","user_id":id_c,"token":token_c}),
+    )
+    .await;
+    let ok = recv(&mut c).await;
+    assert_eq!(ok["type"], "presence_ok");
+    send(
+        &mut a,
+        json!({"type":"avatar_fetch","target_user_id":id_c,"avatar_hash":hash}),
+    )
+    .await;
+    let req = recv(&mut c).await;
+    assert_eq!(req["type"], "avatar_request");
+}
+
+#[tokio::test]
+async fn closing_stale_socket_keeps_newer_presence() {
+    let addr = start_auth(20).await;
+    let (token_a, id_a) = register_http(addr, "alice", "alice@example.co").await;
+    let (token_b, id_b) = register_http(addr, "bob", "bob@example.co").await;
+    let hash = "c".repeat(64);
+
+    let stale = presence(addr, &id_a, &token_a).await;
+    let mut fresh = presence(addr, &id_a, &token_a).await;
+    let mut b = presence(addr, &id_b, &token_b).await;
+
+    drop(stale);
+    // Give the server a moment to process the stale socket's close.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    send(
+        &mut b,
+        json!({"type":"avatar_fetch","target_user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    let req = recv(&mut fresh).await;
+    assert_eq!(req["type"], "avatar_request", "newer socket lost presence");
+    let _ = &mut b;
+}
+
+#[tokio::test]
+async fn epidemic_holder_serves_when_owner_offline() {
+    let addr = start_auth(20).await;
+    let (token_a, id_a) = register_http(addr, "alice", "alice@example.co").await;
+    let (token_b, id_b) = register_http(addr, "bob", "bob@example.co").await;
+    let (token_c, id_c) = register_http(addr, "carol", "carol@example.co").await;
+    let hash = "d".repeat(64);
+
+    // Only the holder (B) and the requester (C) are online; owner A is not.
+    let mut b = presence(addr, &id_b, &token_b).await;
+    let mut c = presence(addr, &id_c, &token_c).await;
+    let _ = (&token_a, &id_a);
+
+    send(
+        &mut b,
+        json!({"type":"avatar_have","user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    send(
+        &mut c,
+        json!({"type":"avatar_fetch","target_user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    let req = recv(&mut b).await;
+    assert_eq!(req["type"], "avatar_request");
+    assert_eq!(req["from_user_id"], id_c);
+    assert_eq!(req["target_user_id"], id_a);
+
+    send(
+        &mut b,
+        json!({"type":"avatar_chunk","to_user_id":id_c,"avatar_hash":hash,"seq":0,"chunks":1,"data":"data:image/webp;base64,AA=="}),
+    )
+    .await;
+    let chunk = recv(&mut c).await;
+    assert_eq!(chunk["type"], "avatar_chunk");
+    assert_eq!(chunk["from_user_id"], id_b);
+
+    // Withdrawing the announcement (and owner offline) -> missing again.
+    send(
+        &mut b,
+        json!({"type":"avatar_have_not","user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    send(
+        &mut c,
+        json!({"type":"avatar_fetch","target_user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    let missing = recv(&mut c).await;
+    assert_eq!(missing["type"], "avatar_missing");
+}
+
+#[tokio::test]
+async fn announced_owner_is_preferred_over_other_holders() {
+    let addr = start_auth(20).await;
+    let (token_a, id_a) = register_http(addr, "alice", "alice@example.co").await;
+    let (token_b, id_b) = register_http(addr, "bob", "bob@example.co").await;
+    let (token_c, id_c) = register_http(addr, "carol", "carol@example.co").await;
+    let hash = "e".repeat(64);
+
+    let mut a = presence(addr, &id_a, &token_a).await;
+    let mut b = presence(addr, &id_b, &token_b).await;
+    let mut c = presence(addr, &id_c, &token_c).await;
+
+    // Holder announces first, owner second: fetch must still go to owner.
+    send(
+        &mut b,
+        json!({"type":"avatar_have","user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    send(
+        &mut a,
+        json!({"type":"avatar_have","user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    send(
+        &mut c,
+        json!({"type":"avatar_fetch","target_user_id":id_a,"avatar_hash":hash}),
+    )
+    .await;
+    let req = recv(&mut a).await;
+    assert_eq!(req["type"], "avatar_request");
+    assert_eq!(req["from_user_id"], id_c);
+    assert!(silent(&mut b).await, "non-owner holder got the request");
+}
+
+#[tokio::test]
+async fn avatar_direct_introduces_pair_and_fails_offline() {
+    let addr = start_auth(20).await;
+    let (token_a, id_a) = register_http(addr, "alice", "alice@example.co").await;
+    let (token_b, id_b) = register_http(addr, "bob", "bob@example.co").await;
+    let hash = "f".repeat(64);
+
+    let mut a = presence(addr, &id_a, &token_a).await;
+    let mut b = presence(addr, &id_b, &token_b).await;
+
+    send(
+        &mut a,
+        json!({"type":"avatar_direct","to_user_id":id_b,"session_id":"sess-1","avatar_hash":hash}),
+    )
+    .await;
+    let req = recv(&mut b).await;
+    assert_eq!(req["type"], "avatar_direct_request");
+    assert_eq!(req["from_user_id"], id_a);
+    assert_eq!(req["target_user_id"], id_b);
+    assert_eq!(req["session_id"], "sess-1");
+
+    // SDP/ICE payloads are forwarded verbatim with the sender stamped.
+    send(
+        &mut b,
+        json!({"type":"avatar_signal","to_user_id":id_a,"session_id":"sess-1","data":{"kind":"offer","sdp":{"type":"offer","sdp":"v=0"}}}),
+    )
+    .await;
+    let offer = recv(&mut a).await;
+    assert_eq!(offer["type"], "avatar_signal");
+    assert_eq!(offer["from_user_id"], id_b);
+    assert_eq!(offer["data"]["kind"], "offer");
+
+    send(
+        &mut a,
+        json!({"type":"avatar_signal","to_user_id":id_b,"session_id":"sess-1","data":{"kind":"answer","sdp":{"type":"answer","sdp":"v=0"}}}),
+    )
+    .await;
+    let answer = recv(&mut b).await;
+    assert_eq!(answer["type"], "avatar_signal");
+    assert_eq!(answer["from_user_id"], id_a);
+    assert_eq!(answer["data"]["kind"], "answer");
+
+    // Offline peer: both the introduction and a stray signal fail back
+    // to the initiator with avatar_direct_failed.
+    let offline = "11111111-1111-4111-8111-111111111111";
+    send(
+        &mut a,
+        json!({"type":"avatar_direct","to_user_id":offline,"session_id":"sess-2","avatar_hash":hash}),
+    )
+    .await;
+    let failed = recv(&mut a).await;
+    assert_eq!(failed["type"], "avatar_direct_failed");
+    assert_eq!(failed["session_id"], "sess-2");
+
+    send(
+        &mut a,
+        json!({"type":"avatar_signal","to_user_id":offline,"session_id":"sess-3","data":{"kind":"offer"}}),
+    )
+    .await;
+    let failed = recv(&mut a).await;
+    assert_eq!(failed["type"], "avatar_direct_failed");
+    assert_eq!(failed["session_id"], "sess-3");
+}
+
 #[tokio::test]
 async fn cors_preflight_answers_options() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

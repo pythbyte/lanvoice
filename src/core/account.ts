@@ -128,6 +128,24 @@ export async function logoutAccount(): Promise<void> {
   accountToken.set(null);
 }
 
+/** Russian rendering of server auth errors (+ network failure). */
+export function humanAuthError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  if ((e as { status?: number })?.status === 429 || msg.includes('too many auth attempts'))
+    return 'Слишком много попыток входа. Подождите минуту и попробуйте снова';
+  if (msg.includes('already taken')) return 'Это имя пользователя или email уже занято';
+  if (msg.includes('invalid username'))
+    return 'Имя пользователя: 3–32 символа — латиница, цифры и нижнее подчёркивание';
+  if (msg.includes('invalid email')) return 'Проверьте адрес электронной почты';
+  if (msg.includes('at least 10')) return 'Пароль должен быть не короче 10 символов';
+  if (msg.includes('invalid credentials')) return 'Неверный логин или пароль';
+  if (msg.includes('auth not configured'))
+    return 'Сервер аккаунтов ещё не настроен. Можно продолжить без аккаунта';
+  if (msg.includes('Failed to fetch') || msg.includes('NetworkError'))
+    return 'Не удалось подключиться к серверу аккаунтов. Проверьте интернет или продолжите без аккаунта';
+  return msg;
+}
+
 export async function fetchMyProfile(): Promise<AccountProfile> {
   return (await authFetch('/auth/me')) as AccountProfile;
 }
@@ -274,6 +292,25 @@ export async function cacheAvatar(userId: string, dataUrl: string): Promise<bool
 interface PendingAvatar {
   chunks: number;
   parts: (string | null)[];
+  /** Reassembly older than this is dropped (abandoned/corrupt fetches
+   * must not accumulate in memory forever). */
+  startedAt: number;
+}
+
+/** Bounds for the reassembly buffer above: stale partial downloads
+ * expire, and the number of concurrent assemblies is capped, so a
+ * peer streaming junk chunks cannot grow client memory without limit. */
+const PENDING_AVATAR_TTL_MS = 60_000;
+const PENDING_AVATAR_MAX = 32;
+
+function prunePendingAvatars(now: number): void {
+  for (const [key, pending] of pendingAvatars) {
+    if (now - pending.startedAt > PENDING_AVATAR_TTL_MS) pendingAvatars.delete(key);
+  }
+  while (pendingAvatars.size > PENDING_AVATAR_MAX) {
+    const oldest = pendingAvatars.keys().next().value as string;
+    pendingAvatars.delete(oldest);
+  }
 }
 
 const pendingAvatars = new Map<string, PendingAvatar>();
@@ -296,10 +333,15 @@ export async function acceptAvatarChunk(chunk: {
   if (chunk.seq < 0 || chunk.seq >= chunk.chunks || chunk.chunks < 1 || chunk.chunks > 16) {
     return null;
   }
+  prunePendingAvatars(Date.now());
   const key = `${chunk.fromUserId}:${hash}`;
   let pending = pendingAvatars.get(key);
   if (!pending || pending.chunks !== chunk.chunks) {
-    pending = { chunks: chunk.chunks, parts: Array<string | null>(chunk.chunks).fill(null) };
+    pending = {
+      chunks: chunk.chunks,
+      parts: Array<string | null>(chunk.chunks).fill(null),
+      startedAt: Date.now()
+    };
     pendingAvatars.set(key, pending);
   }
   pending.parts[chunk.seq] = chunk.data;
@@ -310,16 +352,7 @@ export async function acceptAvatarChunk(chunk: {
   return (await cacheAvatar(chunk.fromUserId, dataUrl)) ? dataUrl : null;
 }
 
-/**
- * Load a remote user's avatar: local cache first, otherwise ask the
- * owner/client network for it. The signaling leg (presence socket ->
- * `avatar_fetch` -> chunk reassembly via acceptAvatarChunk) is not
- * wired in the client yet — see ACCOUNTS.md. Until then this returns
- * the cached copy or null (callers show the initials placeholder).
- */
-export async function fetchRemoteAvatar(userId: string, hash: string): Promise<string | null> {
-  const hit = cachedAvatar(userId, hash);
-  if (hit) return hit;
-  // TODO: presence socket + avatar_fetch round-trip.
-  return null;
-}
+// Loading *other* users' avatars over the signaling relay
+// (`avatar_fetch` -> owner chunks -> acceptAvatarChunk above) lives in
+// signaling.ts as `fetchRemoteAvatar`, because it needs the signaling
+// sockets; this module only owns the cache and reassembly.

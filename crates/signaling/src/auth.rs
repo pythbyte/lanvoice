@@ -5,15 +5,17 @@
 //!   if this ever becomes hot, swap the two functions below for a pool.
 //! - Passwords: Argon2id PHC strings, never stored or logged in plain text.
 //! - Sessions: one opaque bearer token per login, stored SHA-256 hashed.
-//!   TODO (production hardening): split into short-lived access token +
-//!   rotating refresh token, run hashing in `spawn_blocking`, add email
-//!   verification / password reset, per-IP auth rate limiting.
+//!   Password hashing runs in `spawn_blocking` behind a per-IP rate
+//!   limiter (see the handlers below). TODO (production hardening):
+//!   split into short-lived access token + rotating refresh token, add
+//!   email verification / password reset.
 //! - Avatars are NOT stored here: only metadata (hash/mime/size). The bytes
 //!   live on client machines and travel peer-to-peer / relayed chunk-wise
 //!   (see the avatar protocol in lib.rs and ACCOUNTS.md).
 
 use std::{
-    sync::{Arc, Mutex},
+    net::SocketAddr,
+    sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -22,7 +24,7 @@ use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -158,6 +160,18 @@ fn hash_password(password: &str) -> Result<String, ApiErr> {
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "hashing failed".into()))
 }
 
+/// Precomputed Argon2id hash used to equalize login timing when the
+/// account does not exist: without it, "no such user" answers instantly
+/// while "wrong password" costs a full Argon2 verify, leaking which
+/// accounts exist despite the identical error message.
+fn dummy_password_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| {
+        hash_password("lanvoice-timing-equalization-dummy")
+            .unwrap_or_else(|_| "not-a-valid-phc-string".to_string())
+    })
+}
+
 fn verify_password(password: &str, stored: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(stored) else {
         return false;
@@ -232,6 +246,19 @@ pub struct LoginReq {
     pub password: String,
 }
 
+/// Deserialize an `Option<Option<T>>` field: absent stays `None` (via
+/// `default`), present `null` becomes `Some(None)` (clear), present
+/// value `Some(Some(v))`. Plain derived `Option<Option<T>>` collapses
+/// an explicit JSON null into the outer `None`, making "clear"
+/// indistinguishable from "unchanged" on the wire.
+fn opt_opt<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Profile patch: absent field = unchanged, explicit null = clear
 /// (only meaningful for the avatar triple).
 #[derive(Deserialize)]
@@ -240,11 +267,11 @@ pub struct ProfilePatch {
     pub display_name: Option<String>,
     #[serde(default)]
     pub about: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_opt")]
     pub avatar_hash: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_opt")]
     pub avatar_mime: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "opt_opt")]
     pub avatar_size: Option<Option<i64>>,
 }
 
@@ -319,7 +346,9 @@ impl AuthDb {
             .map(crate::clean_name)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| username.clone());
-        // CPU-bound (~100ms): TODO production — spawn_blocking + limiter.
+        // CPU-bound (~100ms): callers in async handlers run this on a
+        // blocking thread (see `register` below); the per-IP auth
+        // limiter in the handlers bounds the total hashing work.
         let password_hash = hash_password(&req.password)?;
         let user_id = new_user_id();
         let now = now_unix();
@@ -360,6 +389,9 @@ impl AuthDb {
                 .or_else(|| Self::query_user(&conn, "email = ?1 COLLATE NOCASE", &login))
         };
         let Some(user) = found else {
+            // Burn one Argon2 verify so missing-user and wrong-password
+            // logins take the same time (no account enumeration).
+            let _ = verify_password(&req.password, dummy_password_hash());
             return Err((StatusCode::UNAUTHORIZED, "invalid credentials".into()));
         };
         // Same generic error for a wrong password (no user enumeration).
@@ -527,28 +559,56 @@ fn require_user(st: &AppState, headers: &HeaderMap) -> Result<UserRow, Response>
         .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "invalid token"))
 }
 
+/// Per-IP budget check shared by the expensive auth handlers.
+fn auth_rate_ok(st: &AppState, headers: &HeaderMap, addr: SocketAddr) -> bool {
+    st.allow_auth(&crate::client_ip(headers, addr))
+}
+
 pub async fn register(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<RegisterReq>,
 ) -> Response {
     let db = match auth_db(&st) {
         Ok(db) => db,
         Err(e) => return e,
     };
-    match db.register(&req) {
-        Ok(out) => (StatusCode::CREATED, Json(out)).into_response(),
-        Err((status, msg)) => json_err(status, &msg),
+    if !auth_rate_ok(&st, &headers, addr) {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many auth attempts, try again later",
+        );
+    }
+    // Argon2 hashing is CPU-bound (~100ms): keep it off the async
+    // worker threads.
+    match tokio::task::spawn_blocking(move || db.register(&req)).await {
+        Ok(Ok(out)) => (StatusCode::CREATED, Json(out)).into_response(),
+        Ok(Err((status, msg))) => json_err(status, &msg),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "db error"),
     }
 }
 
-pub async fn login(State(st): State<Arc<AppState>>, Json(req): Json<LoginReq>) -> Response {
+pub async fn login(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(req): Json<LoginReq>,
+) -> Response {
     let db = match auth_db(&st) {
         Ok(db) => db,
         Err(e) => return e,
     };
-    match db.login(&req) {
-        Ok(out) => Json(out).into_response(),
-        Err((status, msg)) => json_err(status, &msg),
+    if !auth_rate_ok(&st, &headers, addr) {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many auth attempts, try again later",
+        );
+    }
+    match tokio::task::spawn_blocking(move || db.login(&req)).await {
+        Ok(Ok(out)) => Json(out).into_response(),
+        Ok(Err((status, msg))) => json_err(status, &msg),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "db error"),
     }
 }
 
@@ -672,6 +732,15 @@ mod tests {
             .expect("update profile");
         assert_eq!(updated.avatar_hash.as_deref(), Some(hash.as_str()));
         assert_eq!(updated.display_name, "Alice Liddell");
+
+        // Wire shape: explicit JSON null must deserialize as "clear"
+        // (Some(None)), not as "absent" (None) — otherwise clients can
+        // never remove a server-side avatar hash.
+        let wire: ProfilePatch =
+            serde_json::from_str(r#"{"avatar_hash":null,"avatar_size":42000}"#).expect("json");
+        assert_eq!(wire.avatar_hash, Some(None));
+        assert_eq!(wire.avatar_mime, None);
+        assert_eq!(wire.avatar_size, Some(Some(42000)));
 
         // Half-cleared avatar triple is rejected, not silently stored.
         let bad = db.update_profile(

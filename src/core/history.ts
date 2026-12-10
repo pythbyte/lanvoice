@@ -118,6 +118,42 @@ export function saveAuthors(key: string, authors: Record<string, StoredAuthor>):
   }
 }
 
+/**
+ * Fold a pre-account local clientId into the global account user_id
+ * after registration/login: the legacy guest identity is the same
+ * person, so their persisted authorship should survive the switch.
+ * Returns true if an entry was moved (newer entry wins on collision).
+ */
+export function remapLegacyAuthor(
+  authors: Record<string, StoredAuthor>,
+  legacyId: string,
+  stableId: string
+): boolean {
+  const legacy = authors[legacyId];
+  if (!legacy) return false;
+  const current = authors[stableId];
+  if (!current || legacy.updatedAt > current.updatedAt) authors[stableId] = legacy;
+  delete authors[legacyId];
+  return true;
+}
+
+/** Same identity fold for persisted chat items (`clientId`/`toClientId`). */
+export function remapLegacyChatItems(
+  items: ChatItem[],
+  legacyId: string,
+  stableId: string
+): { items: ChatItem[]; changed: boolean } {
+  let changed = false;
+  const mapped = items.map((item) => {
+    let next = item;
+    if (item.clientId === legacyId) next = { ...next, clientId: stableId };
+    if (next.toClientId === legacyId) next = { ...next, toClientId: stableId };
+    if (next !== item) changed = true;
+    return next;
+  });
+  return { items: changed ? mapped : items, changed };
+}
+
 export function saveHistory(key: string, serverName: string, items: ChatItem[]): void {
   try {
     let trimmed = items.slice(-MAX_ITEMS);
