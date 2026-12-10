@@ -487,7 +487,9 @@
 
   // Stick to the bottom only while the reader is already there; otherwise
   // count unseen messages and offer a jump button instead of yanking the
-  // scroll position away from history being read.
+  // scroll position away from history being read. The button appears
+  // whenever the reader is away from the bottom — with the counter when
+  // new messages arrived below, plain ('К последним') otherwise.
   let stick = $state(true);
   let belowUnread = $state(0);
 
@@ -852,8 +854,10 @@
     {/if}
   </div>
 
-  {#if !stick && belowUnread > 0}
-    <button class="jump btn small" out:fade={{ duration: ms(140) }} onclick={jumpToBottom}>Новые сообщения ({belowUnread}) ↓</button>
+  {#if !stick}
+    <button class="jump btn small" out:fade={{ duration: ms(140) }} onclick={jumpToBottom}
+      >{belowUnread > 0 ? `Новые сообщения (${belowUnread}) ↓` : 'К последним ↓'}</button
+    >
   {/if}
 
   {#if replyTo}
