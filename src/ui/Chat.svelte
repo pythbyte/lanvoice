@@ -7,7 +7,7 @@
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
-    mentionUser,
+    openDmWith,
     openExternalLink,
     pickFilesFor,
     sendChat,
@@ -24,7 +24,6 @@
     chat,
     chatView,
     dmTarget,
-    mentionInsert,
     menu,
     peers,
     session,
@@ -129,34 +128,6 @@
     if (view === 'dm' && target) input?.focus();
   });
 
-  // Left-clicking a user (here or in the channel tree) asks for an
-  // @mention to be inserted at the composer's cursor.
-  let lastMentionNonce = 0;
-  $effect(() => {
-    const m = $mentionInsert;
-    if (!m || m.nonce === lastMentionNonce) return;
-    lastMentionNonce = m.nonce;
-    untrack(() => insertMention(m.name));
-  });
-
-  function insertMention(name: string) {
-    const token = `@${name}`;
-    const el = input;
-    const start = el?.selectionStart ?? text.length;
-    const end = el?.selectionEnd ?? start;
-    const before = text.slice(0, start);
-    const after = text.slice(end);
-    const lead = before && !/\s$/.test(before) ? ' ' : '';
-    const trail = after && !/^\s/.test(after) ? ' ' : '';
-    const insert = `${lead}${token}${trail}`;
-    text = before + insert + after;
-    const pos = start + insert.length;
-    void tick().then(() => {
-      input?.focus();
-      input?.setSelectionRange(pos, pos);
-    });
-  }
-
   $effect(() => {
     if (showSearch) searchInput?.focus();
   });
@@ -208,15 +179,21 @@
     return { avatar: null };
   }
 
+  /** A message author's CURRENT session id, or undefined when they are not
+   * in the room right now. Historical author ids are stale session ids, so
+   * fall back to the stable client id. Used by both the right-click menu
+   * and the left-click "open DM" (a DM needs a live session to address). */
+  function currentPeerId(id: string, clientId?: string): string | undefined {
+    if ($peers[id] && id !== $session.meId) return id;
+    if (clientId) {
+      return Object.values($peers).find((p) => p.clientId === clientId && p.id !== $session.meId)
+        ?.id;
+    }
+    return undefined;
+  }
+
   function openMenu(e: MouseEvent, id: string, clientId?: string) {
-    // Historical author ids are stale session ids: resolve to the
-    // author's current session via the stable client id when needed.
-    const targetId =
-      $peers[id] && id !== $session.meId
-        ? id
-        : clientId
-          ? Object.values($peers).find((p) => p.clientId === clientId && p.id !== $session.meId)?.id
-          : undefined;
+    const targetId = currentPeerId(id, clientId);
     if (!targetId) return;
     e.preventDefault();
     menu.set({ id: targetId, x: e.clientX, y: e.clientY });
@@ -602,7 +579,7 @@
       : null;
     // Route by the quoted message, not the current composer mode: a
     // reply to a DM must stay in that DM even if the view switched
-    // (e.g. by an @mention click) in between. Plain sends follow the
+    // to another conversation in between. Plain sends follow the
     // selected scope.
     const ok =
       replyTo?.direct
@@ -771,13 +748,13 @@
           <div class="system dim">{@render richText(entry.item.text)}</div>
         {:else}
           {@const w = who(entry.item.from, entry.item.clientId, entry.item.name)}
+          {@const dmId = currentPeerId(entry.item.from, entry.item.clientId)}
           <div class="msg" id={`msg-${entry.item.id}`} class:direct={entry.item.direct}>
             <span
               class="avatar-hit"
               role="presentation"
-              title={isMine(entry.item) ? '' : 'Упомянуть в чате'}
-              onclick={() =>
-                !isMine(entry.item) && mentionUser(entry.item.name)}
+              title={dmId ? 'Личное сообщение' : ''}
+              onclick={() => dmId && openDmWith(dmId)}
               oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}
             >
               <Avatar name={entry.item.name} src={w.avatar} size={34} />
@@ -787,9 +764,8 @@
                 <b
                   class="author"
                   role="presentation"
-                  title={isMine(entry.item) ? '' : 'Упомянуть в чате'}
-                  onclick={() =>
-                    !isMine(entry.item) && mentionUser(entry.item.name)}
+                  title={dmId ? 'Личное сообщение' : ''}
+                  onclick={() => dmId && openDmWith(dmId)}
                   oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(entry.item.name)}</b
                 >
                 {#if entry.item.direct}
@@ -835,8 +811,8 @@
           <span
             class="avatar-hit"
             role="presentation"
-            title="Упомянуть в чате"
-            onclick={() => mentionUser(entry.item.name)}
+            title="Личное сообщение"
+            onclick={() => openDmWith(entry.item.peerId)}
           >
             <Avatar name={entry.item.name} src={entry.item.avatar} size={34} />
           </span>
@@ -845,8 +821,8 @@
               <b
                 class="author"
                 role="presentation"
-                title="Упомянуть в чате"
-                onclick={() => mentionUser(entry.item.name)}>{@render richText(entry.item.name)}</b
+                title="Личное сообщение"
+                onclick={() => openDmWith(entry.item.peerId)}>{@render richText(entry.item.name)}</b
               >
               <span class="live-badge">
                 <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.item.kind === 'cam' ? 'камера' : 'экран'}

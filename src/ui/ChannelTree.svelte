@@ -3,7 +3,7 @@
     createChannel,
     deleteChannel,
     joinChannel,
-    mentionUser,
+    openDmWith,
     updateSettings
   } from '../core/controller';
   import { settings } from '../core/settings';
@@ -243,8 +243,8 @@
             ? m.about
               ? `${m.about} · Настройки профиля`
               : 'Настройки профиля'
-            : `Упомянуть в чате${m.about ? ` · ${m.about}` : ''}`}
-          onclick={() => (m.isMe ? onprofile?.() : mentionUser(m.name))}
+            : `Личное сообщение${m.about ? ` · ${m.about}` : ''}`}
+          onclick={() => (m.isMe ? onprofile?.() : openDmWith(m.id))}
           oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
         >
           <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />

@@ -65,7 +65,6 @@ import {
   initialSession,
   local,
   localStats,
-  mentionInsert,
   menu,
   meter,
   monitor,
@@ -1990,15 +1989,12 @@ async function toggleScreenLocked(): Promise<void> {
   await broadcastState();
 }
 
-let mentionCounter = 0;
-
-/** Left-clicking a user addresses them in the channel composer: switch
- * the chat view out of any DM (the DM counterpart selection itself is
- * kept for when the user switches back) and ask the chat input to
- * insert the @mention. */
-export function mentionUser(name: string): void {
-  chatView.set('channel');
-  mentionInsert.set({ name, nonce: ++mentionCounter });
+/** Left-clicking a user (chat author, stream-offer card or channel-tree
+ * participant) opens a DM conversation with them. */
+export function openDmWith(peerId: string): void {
+  if (!peerId) return;
+  dmTarget.set(peerId);
+  chatView.set('dm');
 }
 
 export function watch(id: string, on: boolean): void {
