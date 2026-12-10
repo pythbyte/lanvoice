@@ -51,6 +51,15 @@ export interface Settings {
    * so chat history can recognise this client's author (and show their
    * avatar) across sessions, unlike the per-connection session id. */
   clientId: string;
+  /** Global account user_id issued by the signaling server at
+   * registration/login (empty = guest mode, identity falls back to
+   * clientId). This is the cross-device stable identity: it is what
+   * peers/history/stage keying sees when logged in (see stableIdentity). */
+  accountUserId: string;
+  /** Account username as registered ('' in guest mode). */
+  accountUsername: string;
+  /** Account email as registered ('' in guest mode). */
+  accountEmail: string;
   /** Post-first-join appearance sheet already shown/dismissed. */
   themePromptSeen: boolean;
   /** Developer mode: reveals diagnostics buttons (connect screen, invite
@@ -143,7 +152,10 @@ const defaults: Settings = {
   overlayClickThrough: true,
   overlayOpacity: 0.92,
   // Placeholder: load() always replaces it with a generated/persisted id.
-  clientId: ''
+  clientId: '',
+  accountUserId: '',
+  accountUsername: '',
+  accountEmail: ''
 };
 
 const KEY = 'lanvoice.settings';
@@ -215,6 +227,9 @@ function load(): Settings {
       uiScale: Math.round(num('uiScale', 0.75, 1.25) * 20) / 20,
       onboardingDone: typeof raw.onboardingDone === 'boolean' ? raw.onboardingDone : migrated,
       clientId: validClientId(raw.clientId) ? raw.clientId : makeClientId(),
+      accountUserId: validClientId(raw.accountUserId) ? raw.accountUserId : '',
+      accountUsername: str('accountUsername').trim().slice(0, 32),
+      accountEmail: str('accountEmail').trim().slice(0, 254),
       themePromptSeen:
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
       developerMode: bool('developerMode'),
@@ -234,6 +249,15 @@ function load(): Settings {
   } catch {
     return { ...defaults, clientId: makeClientId() };
   }
+}
+
+/** Stable wire identity of this client: the global account user_id when
+ * logged in, otherwise the legacy local clientId. Sent as `client_id`
+ * in Hello/profile, so history author keys and stage window keys are
+ * the user_id across devices/rooms for logged-in peers and unchanged
+ * for guests. */
+export function stableIdentity(s: Settings): string {
+  return s.accountUserId || s.clientId;
 }
 
 export function resolveScreenQuality(s: Settings): ScreenQuality {

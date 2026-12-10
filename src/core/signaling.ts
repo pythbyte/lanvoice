@@ -1,4 +1,4 @@
-import { acceptAvatarChunk, avatarHashOf } from './account';
+import { acceptAvatarChunk, accountToken, avatarHashOf } from './account';
 import { getIceServers } from './rtc';
 import { DEFAULT_SIGNALING_URL, settings } from './settings';
 import { appUpdate, peers } from './state';
@@ -777,7 +777,11 @@ export async function startHosting(
       };
       // Older signaling servers ignore the extra fields (private room,
       // as before); newer ones record the public-listing metadata and
-      // may push an update notice for client_version.
+      // may push an update notice for client_version. When logged in,
+      // the account token registers presence server-side (user_id is
+      // verified there, never trusted as claimed).
+      const acctToken = accountToken.get();
+      const acctId = acctToken ? settings.get().accountUserId : '';
       sendSignal(ws, {
         type: 'host',
         peer_id: hostPeerId,
@@ -785,7 +789,10 @@ export async function startHosting(
         name: meta.name ?? '',
         password_protected: meta.passwordProtected ?? false,
         peers: lastReportedPeers,
-        client_version: APP_VERSION
+        client_version: APP_VERSION,
+        ...(acctToken && acctId
+          ? { account_user_id: acctId, account_token: acctToken }
+          : {})
       });
     });
   } catch (e) {
@@ -977,6 +984,14 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
   });
   guestSock = ws;
   timer = window.setTimeout(() => fail('Время ожидания соединения истекло'), 30000);
-  sendSignal(ws, { type: 'join', room: code, peer_id: myId, client_version: APP_VERSION });
+  const acctToken = accountToken.get();
+  const acctId = acctToken ? settings.get().accountUserId : '';
+  sendSignal(ws, {
+    type: 'join',
+    room: code,
+    peer_id: myId,
+    client_version: APP_VERSION,
+    ...(acctToken && acctId ? { account_user_id: acctId, account_token: acctToken } : {})
+  });
   await opened;
 }

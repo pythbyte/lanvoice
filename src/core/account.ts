@@ -1,4 +1,4 @@
-import { DEFAULT_SIGNALING_URL } from './settings';
+import { DEFAULT_SIGNALING_URL, settings } from './settings';
 import { writable } from './store';
 
 /**
@@ -89,7 +89,9 @@ async function authFetch(path: string, init?: RequestInit): Promise<unknown> {
     } catch {
       // Non-JSON error body: keep the status text.
     }
-    throw new Error(msg);
+    const err = new Error(msg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
@@ -146,6 +148,69 @@ export async function updateMyProfile(patch: {
 export async function fetchUserProfile(userId: string): Promise<AccountProfile> {
   return (await authFetch(`/auth/users/${encodeURIComponent(userId)}`)) as AccountProfile;
 }
+
+/** Fold a server profile into local settings: this is where the global
+ * user_id enters the identity system (see stableIdentity in settings).
+ * Local name/about survive when the server has none; the avatar itself
+ * is never overwritten — it stays the local data-URL and only its hash
+ * is synced to the server profile. */
+export function applyAccountProfile(user: AccountProfile): void {
+  const cur = settings.get();
+  settings.set({
+    ...cur,
+    accountUserId: user.user_id,
+    accountUsername: user.username,
+    accountEmail: user.email ?? cur.accountEmail,
+    name: user.display_name || cur.name,
+    about: user.about || cur.about
+  });
+}
+
+function clearAccountFields(): void {
+  const cur = settings.get();
+  if (!cur.accountUserId) return;
+  settings.set({ ...cur, accountUserId: '', accountUsername: '', accountEmail: '' });
+}
+
+/** Push local name/about/avatar-metadata to the server profile.
+ * Avatar bytes never leave this machine — only hash/mime/size. */
+export async function syncAccountProfile(): Promise<void> {
+  const s = settings.get();
+  if (!s.accountUserId || !accountToken.get()) return;
+  let avatarHash: string | null = null;
+  let avatarMime: string | null = null;
+  let avatarSize: number | null = null;
+  if (s.avatar) {
+    avatarHash = await avatarHashOf(s.avatar);
+    avatarMime = s.avatar.slice(5, s.avatar.indexOf(';'));
+    avatarSize = s.avatar.length;
+  }
+  await updateMyProfile({
+    display_name: s.name,
+    about: s.about,
+    avatar_hash: avatarHash,
+    avatar_mime: avatarMime,
+    avatar_size: avatarSize
+  });
+}
+
+/** Restore the account from the stored token (called once on startup).
+ * A 401 means the session is gone for good: drop token + account
+ * fields and fall back to guest identity. Network errors keep the
+ * stored session for the next launch. */
+export async function restoreAccountSession(): Promise<void> {
+  if (!accountToken.get()) return;
+  try {
+    applyAccountProfile(await fetchMyProfile());
+  } catch (e) {
+    if ((e as { status?: number }).status === 401) {
+      accountToken.set(null);
+      clearAccountFields();
+    }
+  }
+}
+
+void restoreAccountSession().catch(() => undefined);
 
 /** SHA-256 hex of the avatar data-URL string — the canonical avatar
  * identity shared with the server profile and chunk verification. */

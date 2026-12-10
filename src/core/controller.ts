@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
+import { syncAccountProfile } from './account';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
 import { ipc, setP2pTransport, type DownloadOutcome } from './ipc';
@@ -48,6 +49,7 @@ import {
   ADAPT_MAX_LEVEL,
   resolveScreenQuality,
   settings,
+  stableIdentity,
   type ScreenQuality,
   type Settings
 } from './settings';
@@ -736,7 +738,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     currentAuthors = loadAuthors(key);
     publishAuthors(false);
     for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
-    rememberAuthor(settings.get().clientId, session.get().meName, settings.get().avatar);
+    rememberAuthor(stableIdentity(settings.get()), session.get().meName, settings.get().avatar);
     chat.set(loadHistory(key) ?? []);
     transfers.set([]);
     dmTarget.set(null);
@@ -925,7 +927,7 @@ function rememberAuthor(clientId: string | undefined, name: string, avatar: stri
  * currently present, else by unique current name match (legacy history
  * written before client ids existed), else undefined. */
 function resolveClientId(fromId: string, fromName?: string): string | undefined {
-  if (fromId === session.get().meId) return settings.get().clientId || undefined;
+  if (fromId === session.get().meId) return stableIdentity(settings.get()) || undefined;
   const all = peers.get();
   if (all[fromId]?.clientId) return all[fromId].clientId;
   if (fromName) {
@@ -1610,7 +1612,7 @@ async function openSocket(o: ConnectParams, generation: number): Promise<boolean
     profile.avatar,
     profile.about,
     '',
-    profile.clientId,
+    stableIdentity(profile),
     generation
   );
   return generation === activeGeneration;
@@ -1689,7 +1691,7 @@ export async function connectP2p(nameRaw: string, password: string): Promise<voi
         avatar: profile.avatar,
         about: profile.about,
         color: '',
-        client_id: profile.clientId
+        client_id: stableIdentity(profile)
       }
     });
   } catch (e) {
@@ -2407,7 +2409,7 @@ function pushProfile(): void {
       avatar: s.avatar,
       about: s.about,
       color: '',
-      client_id: s.clientId
+      client_id: stableIdentity(s)
     }
   });
 }
@@ -2416,6 +2418,14 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
   const prev = settings.get();
   const next = { ...prev, ...patch };
   settings.set(next);
+  // Logged-in profile edits (name/about/avatar) sync their metadata to
+  // the server account; avatar bytes themselves never leave the machine.
+  if (
+    next.accountUserId &&
+    (prev.name !== next.name || prev.about !== next.about || prev.avatar !== next.avatar)
+  ) {
+    void syncAccountProfile().catch(() => undefined);
+  }
   const micChanged =
     prev.micId !== next.micId ||
     prev.echoCancellation !== next.echoCancellation ||

@@ -260,6 +260,12 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me).patch(auth::update_me))
         .route("/auth/users/:user_id", get(auth::get_user))
+        // The desktop WebView fetches /auth/* and /rooms cross-origin
+        // (tauri:// -> https://) with Authorization/Content-Type headers,
+        // which triggers CORS preflight. Permissive matches the existing
+        // public `Access-Control-Allow-Origin: *` on /rooms; auth is
+        // bearer-token based (no cookies), so a wildcard origin is safe.
+        .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(state)
 }
 

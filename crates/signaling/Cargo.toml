@@ -24,6 +24,11 @@ rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 argon2 = "0.5"
 sha2 = "0.10"
+# Browser/WebView fetches to /auth/* are cross-origin with non-simple
+# headers (Content-Type: application/json, Authorization), so they need
+# CORS preflight support — without it the WebView blocks the request
+# before it ever reaches the handlers (Node/curl don't enforce CORS).
+tower-http = { version = "0.5", features = ["cors"] }
 
 [dev-dependencies]
 tokio-tungstenite = "0.21"

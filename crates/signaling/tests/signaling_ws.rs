@@ -367,3 +367,33 @@ async fn version_endpoint_and_update_push() {
     assert_eq!(m["type"], "joined");
     assert!(silent(&mut g).await, "up-to-date guest got a push");
 }
+
+#[tokio::test]
+async fn cors_preflight_answers_options() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let addr = start().await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        "OPTIONS /auth/register HTTP/1.1\r\nHost: localhost\r\n\
+         Origin: http://tauri.localhost\r\n\
+         Access-Control-Request-Method: POST\r\n\
+         Access-Control-Request-Headers: content-type,authorization\r\n\
+         Connection: close\r\n\r\n"
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).await.unwrap();
+    let lower = buf.to_lowercase();
+    assert!(lower.contains("200"), "preflight status: {buf}");
+    assert!(
+        lower.contains("access-control-allow-origin"),
+        "missing allow-origin: {buf}"
+    );
+    assert!(
+        lower.contains("access-control-allow-headers"),
+        "missing allow-headers: {buf}"
+    );
+}

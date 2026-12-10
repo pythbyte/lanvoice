@@ -9,6 +9,13 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
+  import {
+    applyAccountProfile,
+    loginAccount,
+    logoutAccount,
+    registerAccount,
+    syncAccountProfile
+  } from '../core/account';
   import { settings, type Settings } from '../core/settings';
   import { playSound } from '../core/sounds';
   import { devices, local, meter, monitor } from '../core/state';
@@ -21,9 +28,10 @@
   // First-run wizard (Act 1): welcome screen, then one-by-one device
   // permissions (camera, then microphone — each click raises the native
   // WebView2 prompt while the app is dimmed behind a pointing arrow),
-  // then profile, then devices/audio with a live preview of how others
-  // will see you. Theme/scale come later, after the first join (see
-  // ThemeWelcome).
+  // then the account step (registration/login form replacing the old
+  // local-only profile step; guest mode keeps the old behaviour), then
+  // devices/audio with a live preview of how others will see you.
+  // Theme/scale come later, after the first join (see ThemeWelcome).
   //
   // Optional callbacks: the settings debug button mounts the wizard as an
   // overlay over an already-completed onboarding (see App.svelte), where
@@ -33,6 +41,21 @@
   let step = $state(0);
   let name = $state($settings.name);
   let about = $state($settings.about);
+
+  // Account step (step 2): registration replaces the old local-only
+  // profile creation. Logged-in users see their account instead;
+  // 'local' keeps the previous guest behaviour (name/avatar/about only,
+  // identity = local clientId) for offline/LAN-only use.
+  type AuthMode = 'register' | 'login' | 'local';
+  let authMode = $state<AuthMode>($settings.accountUserId ? 'local' : 'register');
+  let regUsername = $state('');
+  let regEmail = $state('');
+  let regPassword = $state('');
+  let regPasswordRepeat = $state('');
+  let loginId = $state('');
+  let loginPassword = $state('');
+  let authBusy = $state(false);
+  let authError = $state<string | null>(null);
 
   const displayName = $derived(name.trim() || 'User');
 
@@ -184,8 +207,111 @@
     return Math.max(0, Math.min(100, ((db + 80) / 80) * 100));
   }
 
+  /** Russian rendering of server auth errors (+ network failure). */
+  function humanAuthError(e: unknown): string {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes('already taken')) return 'Это имя пользователя или email уже занято';
+    if (msg.includes('invalid username'))
+      return 'Имя пользователя: 3–32 символа — латиница, цифры и нижнее подчёркивание';
+    if (msg.includes('invalid email')) return 'Проверьте адрес электронной почты';
+    if (msg.includes('at least 10')) return 'Пароль должен быть не короче 10 символов';
+    if (msg.includes('invalid credentials')) return 'Неверный логин или пароль';
+    if (msg.includes('auth not configured'))
+      return 'Сервер аккаунтов ещё не настроен. Можно продолжить без аккаунта';
+    if (msg.includes('Failed to fetch') || msg.includes('NetworkError'))
+      return 'Не удалось подключиться к серверу аккаунтов. Проверьте интернет или продолжите без аккаунта';
+    return msg;
+  }
+
+  /** Common tail of register/login: persist the chosen display name and
+   * typed about, sync profile metadata (incl. avatar hash) to the
+   * server best-effort, then advance. `preferredName` stays empty on
+   * login so the server profile wins. */
+  async function afterAuthSuccess(preferredName: string) {
+    const cur = settings.get();
+    await updateSettings({
+      name: preferredName.trim() || cur.name,
+      about: about.trim() || cur.about
+    });
+    try {
+      await syncAccountProfile();
+    } catch {
+      // Metadata sync retries on the next profile edit / startup.
+    }
+    regPassword = '';
+    regPasswordRepeat = '';
+    loginPassword = '';
+    step = 3;
+  }
+
+  async function submitRegister() {
+    if (authBusy) return;
+    const username = regUsername.trim().toLowerCase();
+    const email = regEmail.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,32}$/.test(username)) {
+      authError = 'Имя пользователя: 3–32 символа — латиница, цифры и нижнее подчёркивание';
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      authError = 'Проверьте адрес электронной почты';
+      return;
+    }
+    if (regPassword.length < 10) {
+      authError = 'Пароль должен быть не короче 10 символов';
+      return;
+    }
+    if (regPassword !== regPasswordRepeat) {
+      authError = 'Пароли не совпадают';
+      return;
+    }
+    authBusy = true;
+    authError = null;
+    try {
+      const data = await registerAccount(username, email, regPassword, name.trim() || undefined);
+      applyAccountProfile(data.user);
+      await afterAuthSuccess(name.trim());
+    } catch (e) {
+      authError = humanAuthError(e);
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function submitLogin() {
+    if (authBusy) return;
+    if (!loginId.trim() || !loginPassword) {
+      authError = 'Введите логин и пароль';
+      return;
+    }
+    authBusy = true;
+    authError = null;
+    try {
+      const data = await loginAccount(loginId.trim(), loginPassword);
+      applyAccountProfile(data.user);
+      await afterAuthSuccess('');
+    } catch (e) {
+      authError = humanAuthError(e);
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function logoutFromWizard() {
+    await logoutAccount();
+    await updateSettings({ accountUserId: '', accountUsername: '', accountEmail: '' });
+    authMode = 'register';
+    authError = null;
+  }
+
   async function nextFromProfile() {
     await updateSettings({ name: name.trim() || 'User', about: about.trim() });
+    if (settings.get().accountUserId) {
+      try {
+        await syncAccountProfile();
+      } catch {
+        // Best-effort: the room profile still carries name/avatar locally.
+      }
+    }
     step = 3;
   }
 
@@ -201,7 +327,7 @@
       <h1>LanVoice</h1>
       <span class="dim">
         {#if step > 0}
-          Шаг {step} из 3 — {step === 1 ? 'Разрешения' : step === 2 ? 'Профиль' : 'Устройства и звук'}
+          Шаг {step} из 3 — {step === 1 ? 'Разрешения' : step === 2 ? 'Аккаунт' : 'Устройства и звук'}
         {/if}
       </span>
       {#if onexit}
@@ -216,8 +342,9 @@
             <Logo height={72} animated />
             <h1 class="welcome-title">Добро пожаловать в LanVoice</h1>
             <p class="dim welcome-text">
-              Голос, камера, демонстрация экрана и передача файлов по локальной сети — без
-              облаков и регистрации.
+              Голос, камера, демонстрация экрана и передача файлов по локальной сети. Создайте
+              аккаунт — профиль, аватарка и ваш userID будут узнаваемы в любой комнате и с любого
+              устройства.
             </p>
             <button class="btn primary welcome-btn" onclick={() => (step = 1)}>
               Начать настройку
@@ -303,25 +430,175 @@
             />
           </div>
 
-          <label>
-            <span class="dim">Ваше имя</span>
-            <input class="input" bind:value={name} maxlength="32" placeholder="Как к вам обращаться" />
-          </label>
-          <label>
-            <span class="dim">О себе (необязательно)</span>
-            <input
-              class="input"
-              bind:value={about}
-              maxlength="120"
-              placeholder="Коротко о себе"
-              onchange={(e) => updateSettings({ about: e.currentTarget.value })}
-            />
-          </label>
+          {#if $settings.accountUserId}
+            <div class="box">
+              <div class="row">
+                <b>@{$settings.accountUsername || 'аккаунт'}</b>
+                <span class="dim small-text user-id">userID {$settings.accountUserId}</span>
+              </div>
+              {#if $settings.accountEmail}
+                <div class="dim small-text">{$settings.accountEmail}</div>
+              {/if}
+              <div class="dim small-text">
+                Вы уже вошли в аккаунт. Имя, «о себе» и хеш аватарки синхронизируются с сервером;
+                сама аватарка хранится на этом устройстве.
+              </div>
+              <button class="btn small" onclick={() => void logoutFromWizard()}>
+                Выйти из аккаунта
+              </button>
+            </div>
+          {:else}
+            <div class="actions auth-tabs">
+              <button
+                class="btn small"
+                class:primary={authMode === 'register'}
+                onclick={() => {
+                  authMode = 'register';
+                  authError = null;
+                }}
+              >
+                Регистрация
+              </button>
+              <button
+                class="btn small"
+                class:primary={authMode === 'login'}
+                onclick={() => {
+                  authMode = 'login';
+                  authError = null;
+                }}
+              >
+                Вход
+              </button>
+              <button
+                class="btn small"
+                class:primary={authMode === 'local'}
+                onclick={() => {
+                  authMode = 'local';
+                  authError = null;
+                }}
+              >
+                Без аккаунта
+              </button>
+            </div>
+          {/if}
+
+          {#if !$settings.accountUserId && authMode === 'register'}
+            <label>
+              <span class="dim">Имя пользователя</span>
+              <input
+                class="input"
+                bind:value={regUsername}
+                maxlength="32"
+                autocomplete="username"
+                placeholder="3–32 символа: латиница, цифры, _"
+              />
+            </label>
+            <label>
+              <span class="dim">Электронная почта</span>
+              <input
+                class="input"
+                type="email"
+                bind:value={regEmail}
+                maxlength="254"
+                autocomplete="email"
+                placeholder="you@example.com"
+              />
+            </label>
+            <label>
+              <span class="dim">Пароль (минимум 10 символов)</span>
+              <input
+                class="input"
+                type="password"
+                bind:value={regPassword}
+                autocomplete="new-password"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void submitRegister();
+                }}
+              />
+            </label>
+            <label>
+              <span class="dim">Повторите пароль</span>
+              <input
+                class="input"
+                type="password"
+                bind:value={regPasswordRepeat}
+                autocomplete="new-password"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void submitRegister();
+                }}
+              />
+            </label>
+          {:else if !$settings.accountUserId && authMode === 'login'}
+            <label>
+              <span class="dim">Имя пользователя или email</span>
+              <input class="input" bind:value={loginId} maxlength="254" autocomplete="username" />
+            </label>
+            <label>
+              <span class="dim">Пароль</span>
+              <input
+                class="input"
+                type="password"
+                bind:value={loginPassword}
+                autocomplete="current-password"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void submitLogin();
+                }}
+              />
+            </label>
+          {/if}
+
+          {#if $settings.accountUserId || authMode !== 'login'}
+            <label>
+              <span class="dim">
+                {authMode === 'register' && !$settings.accountUserId
+                  ? 'Имя для отображения (необязательно)'
+                  : 'Ваше имя'}
+              </span>
+              <input
+                class="input"
+                bind:value={name}
+                maxlength="32"
+                placeholder="Как к вам обращаться"
+              />
+            </label>
+            <label>
+              <span class="dim">О себе (необязательно)</span>
+              <input
+                class="input"
+                bind:value={about}
+                maxlength="120"
+                placeholder="Коротко о себе"
+                onchange={(e) => updateSettings({ about: e.currentTarget.value })}
+              />
+            </label>
+          {/if}
+
+          {#if authError}
+            <div class="auth-error">{authError}</div>
+          {/if}
 
           <div class="actions">
-            <button class="btn primary" disabled={!name.trim()} onclick={() => void nextFromProfile()}>
-              Продолжить
-            </button>
+            {#if $settings.accountUserId || authMode === 'local'}
+              <button
+                class="btn primary"
+                disabled={!name.trim()}
+                onclick={() => void nextFromProfile()}
+              >
+                Продолжить
+              </button>
+            {:else if authMode === 'register'}
+              <button class="btn primary" disabled={authBusy} onclick={() => void submitRegister()}>
+                {authBusy ? 'Создаём аккаунт…' : 'Создать аккаунт'}
+              </button>
+            {:else}
+              <button
+                class="btn primary"
+                disabled={authBusy || !loginId.trim() || !loginPassword}
+                onclick={() => void submitLogin()}
+              >
+                {authBusy ? 'Входим…' : 'Войти'}
+              </button>
+            {/if}
           </div>
         {:else}
           <label>
@@ -443,6 +720,11 @@
             <Avatar name={displayName} src={$settings.avatar} size={34} speaking={$meter.open} />
             <span class="mock-name">{displayName}</span>
           </div>
+          {#if $settings.accountUserId}
+            <div class="dim small-text">
+              @{$settings.accountUsername} · ID {$settings.accountUserId.slice(0, 8)}…
+            </div>
+          {/if}
           {#if about.trim()}
             <div class="dim small-text mock-about">{about.trim()}</div>
           {/if}
@@ -572,6 +854,23 @@
     align-items: center;
     gap: 14px;
     flex-wrap: wrap;
+  }
+  .auth-tabs {
+    margin-top: 0;
+  }
+  .auth-error {
+    padding: 10px 12px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+    color: var(--danger);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .user-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow-wrap: anywhere;
+    text-align: right;
   }
   .actions {
     display: flex;
