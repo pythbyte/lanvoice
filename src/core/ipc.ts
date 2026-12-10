@@ -23,6 +23,15 @@ export interface DownloadOutcome {
   path: string;
 }
 
+/** One YouTube video from the Rust-side search/resolve (`youtube.rs`). */
+export interface YtVideo {
+  video_id: string;
+  title: string;
+  channel: string;
+  duration_sec: number;
+  thumbnail: string;
+}
+
 export interface DiscoveredServer {
   addr: string;
   name: string;
@@ -155,6 +164,11 @@ export const ipc = {
   savePastedImage: (data: number[], ext: string) =>
     invoke<string>('save_pasted_image', { data, ext }),
   cacheImage: (path: string) => invoke<string>('cache_chat_image', { path }),
+  /** YouTube search via the Rust side (page scrape; no API key, and the
+   * WebView fetch would be CORS-blocked anyway). */
+  ytSearch: (query: string) => invoke<YtVideo[]>('yt_search', { query }),
+  /** Resolve a pasted YouTube link to its queue metadata. */
+  ytResolve: (url: string) => invoke<YtVideo>('yt_resolve', { url }),
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
   setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),

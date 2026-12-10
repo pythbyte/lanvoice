@@ -1,5 +1,5 @@
 import { writable } from './store';
-import type { ChannelInfo, MediaState, ReplyInfo } from './bindings';
+import type { ChannelInfo, MediaState, MusicState, ReplyInfo } from './bindings';
 import type { Devices } from './media';
 import type { PeerStats, TrackStats } from './rtc';
 
@@ -218,10 +218,10 @@ export const capturing = writable<boolean>(false);
  * title prefix and the tray tooltip; cleared when the window regains focus. */
 export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
-/** Which conversation the chat panel shows: the current channel, or a
- * DM with `dmTarget`. Reset to 'channel' on a fresh join / leave; kept
- * across reconnects. */
-export type ChatView = 'channel' | 'dm';
+/** Which conversation the chat panel shows: the current channel, a DM
+ * with `dmTarget`, or the shared-music queue panel. Reset to 'channel'
+ * on a fresh join / leave; kept across reconnects. */
+export type ChatView = 'channel' | 'dm' | 'music';
 export const chatView = writable<ChatView>('channel');
 /** Ephemeral typing indicators: key (`peerId` for channel, `dm:peerId`
  * for direct messages) -> expiry timestamp (ms). Entries are removed by
@@ -243,3 +243,15 @@ export const broadcastViewers = writable<{
   screen: Record<string, boolean>;
   cam: Record<string, boolean>;
 }>({ screen: {}, cam: {} });
+/** Authoritative playback state of the current channel's shared music
+ * queue (from the server's `MusicState` broadcasts / Welcome snapshot);
+ * null when no queue exists for this session. The local player in
+ * `music.ts` mirrors it; the panel renders from it. */
+export const musicState = writable<MusicState | null>(null);
+/** Local subscription to the music playback ("Слушать" toggle). Playback
+ * is synchronized-local, so this is a per-user opt-in (also the user
+ * gesture autoplay policies need); reset on every session drop. */
+export const musicListening = writable<boolean>(false);
+/** Local player problem for the current item (e.g. embed blocked), shown
+ * in the music panel. Cleared when the current item or `seq` changes. */
+export const musicError = writable<string | null>(null);

@@ -26,6 +26,13 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
+import {
+  applyMusicState,
+  setMusicHandlers,
+  setMusicListening as engineSetListening,
+  setMusicPlayerVolume,
+  stopMusicLocal
+} from './music';
 import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
 import {
   attachFileChannel,
@@ -68,6 +75,9 @@ import {
   menu,
   meter,
   monitor,
+  musicError,
+  musicListening,
+  musicState,
   peerStats,
   peers,
   pendingInvite,
@@ -333,6 +343,79 @@ function markTyping(key: string): void {
 function onTyping(p: Payload<'typing'>): void {
   if (!p.from || p.from === session.get().meId) return;
   markTyping(p.to ? `dm:${p.from}` : p.from);
+}
+
+// --- Shared music queue (synchronized local playback; see music.ts) ---
+
+let lastMusicSeq = -1;
+let lastMusicAdvanceAt = 0;
+
+function onMusicState(p: Payload<'music_state'>): void {
+  const state = p.state;
+  if (state.seq !== lastMusicSeq) {
+    lastMusicSeq = state.seq;
+    musicError.set(null);
+  }
+  musicState.set(state);
+  applyMusicState(state);
+}
+
+/** Local player reached the end: report it to the server, which advances
+ * the queue only near the expected end (so this cannot skip early) and
+ * otherwise relies on its own end-of-track timer. Throttled because an
+ * ended player left in place re-fires until the next state lands. */
+function onMusicEnded(itemId: string): void {
+  const cur = musicState.get()?.current;
+  if (!cur || cur.id !== itemId || musicState.get()?.status !== 'playing') return;
+  const now = Date.now();
+  if (now - lastMusicAdvanceAt < 5000) return;
+  lastMusicAdvanceAt = now;
+  void post({
+    type: 'music_control',
+    payload: { action: 'advance', item_id: itemId }
+  });
+}
+
+function onMusicPlayerError(code: number): void {
+  if (!musicState.get()?.current) return;
+  const detail =
+    code === 100
+      ? 'Видео не найдено или удалено'
+      : code === 101 || code === 150
+        ? 'Видео запрещено встраивать (embed)'
+        : 'Видео недоступно для воспроизведения';
+  musicError.set(`${detail} (код ${code}). Пропустить трек могут его автор или администратор.`);
+}
+
+export function enqueueMusic(video: {
+  video_id: string;
+  title: string;
+  duration_sec: number;
+}): void {
+  void post({
+    type: 'music_enqueue',
+    payload: {
+      video_id: video.video_id,
+      title: video.title,
+      duration_sec: Math.round(video.duration_sec)
+    }
+  });
+}
+
+export function musicControl(action: string, itemId = ''): void {
+  void post({ type: 'music_control', payload: { action, item_id: itemId } });
+}
+
+/** Toggle local listening ("Слушать"). The click doubles as the user
+ * gesture YouTube autoplay policies need. */
+export function setMusicListening(on: boolean): void {
+  musicListening.set(on);
+  engineSetListening(on);
+}
+
+export function setMusicVolume(pct: number): void {
+  void updateSettings({ musicVolume: pct });
+  setMusicPlayerVolume(pct);
 }
 
 /** The user's chosen screen quality. Adaptation no longer modifies this:
@@ -797,6 +880,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     }
   });
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
+  // Landing channel's music snapshot (older servers send none); listening
+  // itself stays opt-in per session, so this only seeds the panel/player.
+  if (p.music) onMusicState({ state: p.music });
+  else musicState.set(null);
   if (!returning) {
     // Fresh join: restore this server's persisted history (messages and
     // images only) from local storage instead of starting from an
@@ -1278,6 +1365,8 @@ async function handle(env: Envelope): Promise<void> {
       return onDirect(env.payload);
     case 'typing':
       return onTyping(env.payload);
+    case 'music_state':
+      return onMusicState(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1311,6 +1400,12 @@ async function stopRoomMedia(): Promise<void> {
   screenStream = null;
   menu.set(null);
   monitor.set(false);
+  // Music must not keep playing ghost-audio through a drop/teardown; the
+  // next Welcome snapshot re-seeds the state (listening stays opt-in).
+  stopMusicLocal();
+  musicListening.set(false);
+  musicState.set(null);
+  musicError.set(null);
   meter.set({ db: -100, open: false });
 }
 
@@ -1533,6 +1628,7 @@ function routeInviteCode(raw: string): void {
 export async function init(): Promise<void> {
   if (started) return;
   started = true;
+  setMusicHandlers({ onEnded: onMusicEnded, onError: onMusicPlayerError });
   void syncDownloadDir();
   await ipc.onMessage((env, generation) => {
     queue = queue
@@ -2589,5 +2685,8 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
   }
   if (prev.downloadDir !== next.downloadDir) {
     await syncDownloadDir();
+  }
+  if (prev.musicVolume !== next.musicVolume) {
+    setMusicPlayerVolume(next.musicVolume);
   }
 }

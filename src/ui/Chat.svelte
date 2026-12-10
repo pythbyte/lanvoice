@@ -25,6 +25,7 @@
     chatView,
     dmTarget,
     menu,
+    musicState,
     peers,
     session,
     transfers,
@@ -37,6 +38,7 @@
   import FileCard from './FileCard.svelte';
   import ImageMessage from './ImageMessage.svelte';
   import Icon from './Icon.svelte';
+  import MusicPanel from './MusicPanel.svelte';
   import { formatDay, formatTime } from './format';
 
   type FeedEntry =
@@ -625,6 +627,14 @@
         onclick={() => selectView('dm')}
         >ЛС{#if dmUnreadTotal > 0}<span class="scope-badge">{badgeText(dmUnreadTotal)}</span>{/if}</button
       >
+      <button
+        role="tab"
+        aria-selected={view === 'music'}
+        class:active={view === 'music'}
+        title="Общая музыка канала: очередь и прослушивание"
+        onclick={() => selectView('music')}
+        >Музыка{#if $musicState?.current}<span class="mu-dot" aria-label="играет"></span>{/if}</button
+      >
     </div>
     <button
       class="icon-btn small head-btn"
@@ -740,6 +750,9 @@
     {/each}
   {/snippet}
 
+  {#if view === 'music'}
+    <MusicPanel />
+  {:else}
   <div class="messages" bind:this={box} onscroll={onScroll}>
     {#each rows as entry (entry.key)}
       {#if entry.dayLabel}
@@ -922,6 +935,7 @@
       onclick={() => void submit()}><Icon name="send" /></button
     >
   </div>
+  {/if}
 
   {#if dragging}
     <div class="dropzone" transition:fade={{ duration: ms(160) }}>
@@ -978,6 +992,16 @@
   }
   .scope-switch button.has-unread:not(.active) {
     color: var(--accent);
+  }
+  .mu-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-left: 5px;
+    border-radius: 999px;
+    background: currentColor;
+    vertical-align: middle;
+    animation: lv-badge-pop 0.4s var(--ease-spring) backwards;
   }
   .scope-badge {
     min-width: 16px;

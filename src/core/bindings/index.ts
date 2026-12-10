@@ -3,5 +3,7 @@ export type { Envelope } from './Envelope';
 export type { FileOffer } from './FileOffer';
 export type { MediaState } from './MediaState';
 export type { Message } from './Message';
+export type { MusicItem } from './MusicItem';
+export type { MusicState } from './MusicState';
 export type { PeerInfo } from './PeerInfo';
 export type { ReplyInfo } from './ReplyInfo';

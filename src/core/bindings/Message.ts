@@ -2,6 +2,7 @@
 import type { ChannelInfo } from "./ChannelInfo";
 import type { FileOffer } from "./FileOffer";
 import type { MediaState } from "./MediaState";
+import type { MusicState } from "./MusicState";
 import type { PeerInfo } from "./PeerInfo";
 import type { ReplyInfo } from "./ReplyInfo";
 
@@ -19,7 +20,13 @@ server_name: string,
  * itself). Lets a hosting client publish an accurate flag in
  * the signaling server's public listing.
  */
-password_protected: boolean, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, 
+password_protected: boolean, 
+/**
+ * Snapshot of the landing channel's music queue/playback, so a
+ * late joiner starts from the server's position mid-track.
+ * Absent in older servers.
+ */
+music: MusicState | null, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, 
 /**
  * Stable client identity (see PeerInfo.client_id); servers keep
  * the previously-seen value when this is empty.
@@ -34,4 +41,4 @@ media: string, } } | { "type": "send_chat", "payload": { text: string, reply: Re
  * Server-assigned message id (stable across clients; enables
  * replies to jump to the original).
  */
-id: string, from: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_direct", "payload": { to: string, text: string, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } } | { "type": "typing", "payload": { to: string, from: string, } };
+id: string, from: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "send_direct", "payload": { to: string, text: string, reply: ReplyInfo | null, } } | { "type": "direct", "payload": { id: string, from: string, to: string, name: string, text: string, ts: number, reply: ReplyInfo | null, } } | { "type": "file_offer", "payload": { offer: FileOffer, to: string | null, } } | { "type": "file_offer_declined", "payload": { id: string, to: string, from: string, } } | { "type": "typing", "payload": { to: string, from: string, } } | { "type": "music_enqueue", "payload": { video_id: string, title: string, duration_sec: number, } } | { "type": "music_control", "payload": { action: string, item_id: string, } } | { "type": "music_state", "payload": { state: MusicState, } };

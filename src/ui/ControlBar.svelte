@@ -17,7 +17,7 @@
     type QualityPreset,
     type Settings
   } from '../core/settings';
-  import { local, localStats, session } from '../core/state';
+  import { chatView, local, localStats, musicState, session } from '../core/state';
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
@@ -40,6 +40,12 @@
   let showLeaveDialog = $state(false);
 
   const quality = $derived(resolveScreenQuality($settings));
+  const musicActive = $derived($chatView === 'music');
+  const musicPlaying = $derived(!!$musicState?.current);
+
+  function toggleMusicPanel(): void {
+    chatView.set(musicActive ? 'channel' : 'music');
+  }
 
   function setPreset(preset: QualityPreset) {
     if (preset === 'custom') {
@@ -219,6 +225,13 @@
     >
       <Icon name="pin" size={20} />
     </button>
+    <button
+      class="icon-btn"
+      class:active={musicActive}
+      class:live={musicPlaying}
+      aria-pressed={musicActive}
+      title="Музыка канала — очередь и прослушивание"
+      onclick={toggleMusicPanel}><Icon name="music" size={20} /></button>
     <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
     <button class="icon-btn danger" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
   </div>

@@ -84,6 +84,9 @@ export interface Settings {
    * (system Downloads/LanVoice — see the Rust `download_dir` in files.rs).
    * Synced to the Rust side (set_download_dir) on init and on change. */
   downloadDir: string;
+  /** Local volume (0..100) of the shared music player; independent of the
+   * voice/screen volumes in the audio engine. */
+  musicVolume: number;
 }
 
 export const DEFAULT_SIGNALING_URL = 'wss://lanvoice.run.place/signal';
@@ -153,6 +156,7 @@ const defaults: Settings = {
   overlayAlwaysVisible: false,
   overlayOpacity: 0.92,
   downloadDir: '',
+  musicVolume: 80,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -241,7 +245,8 @@ function load(): Settings {
       overlayClickThrough: bool('overlayClickThrough'),
       overlayAlwaysVisible: bool('overlayAlwaysVisible'),
       overlayOpacity: num('overlayOpacity', 0.4, 1),
-      downloadDir: str('downloadDir').trim().slice(0, 1024)
+      downloadDir: str('downloadDir').trim().slice(0, 1024),
+      musicVolume: Math.round(num('musicVolume', 0, 100))
     };
     return merged;
   } catch {

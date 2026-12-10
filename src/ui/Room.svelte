@@ -2,6 +2,7 @@
   import { cubicOut } from 'svelte/easing';
   import { fade, fly, slide } from 'svelte/transition';
   import { leave } from '../core/controller';
+  import { attachMusicHost } from '../core/music';
   import { settings } from '../core/settings';
   import { cinemaMode, stageVisible } from '../core/stage';
   import { session } from '../core/state';
@@ -25,6 +26,14 @@
   // an empty stage.)
   const showStage = $derived($stageVisible);
   const cinema = $derived($cinemaMode && showStage);
+
+  // The music player's iframe host lives at Room level (outside the chat
+  // panel and cinema conditionals): remounting/moving it would reload the
+  // YouTube player. It renders at 4×4, nearly invisible — audio only.
+  let musicHostEl = $state<HTMLDivElement>();
+  $effect(() => {
+    if (musicHostEl) attachMusicHost(musicHostEl);
+  });
 </script>
 
 <div class="wrap">
@@ -52,6 +61,8 @@
       <aside class="panel-col" in:fly={{ x: 28, duration: ms(320), easing: cubicOut }}><Chat /></aside>
     {/if}
   </div>
+
+  <div class="music-host" bind:this={musicHostEl} aria-hidden="true"></div>
 
   <ControlBar {onsettings} />
 
@@ -123,6 +134,16 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
+  }
+  .music-host {
+    position: fixed;
+    left: 2px;
+    bottom: 2px;
+    width: 4px;
+    height: 4px;
+    overflow: hidden;
+    opacity: 0.01;
+    pointer-events: none;
   }
   .rc-dot {
     flex: none;

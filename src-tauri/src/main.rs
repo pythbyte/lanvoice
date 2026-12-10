@@ -9,6 +9,7 @@ mod single_instance;
 mod state;
 mod tls;
 mod tray;
+mod youtube;
 
 use tauri::{Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
@@ -98,7 +99,9 @@ fn main() {
             tray::set_tray_icon_color,
             invite::take_pending_invite,
             overlay::overlay_apply,
-            overlay::overlay_resize
+            overlay::overlay_resize,
+            youtube::yt_search,
+            youtube::yt_resolve
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
