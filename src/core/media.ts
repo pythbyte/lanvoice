@@ -142,8 +142,115 @@ export function encodeAvatarCrop(bitmap: ImageBitmap, crop: AvatarCrop): string 
   throw new Error('Изображение слишком сложное, выберите другое');
 }
 
+/** Sniff an avatar candidate file's header (first chunk only — no
+ * full decode): whether it is animated, and its canvas size when the
+ * format declares it up front (GIF logical screen, WebP VP8X). Used
+ * to route animated files around the canvas re-encode (which would
+ * flatten them to the first frame) and to reject oversized canvases
+ * before decoding anything. */
+export async function sniffAvatarAnimation(
+  file: File
+): Promise<{ animated: boolean; width?: number; height?: number }> {
+  const none = { animated: false };
+  if (file.type !== 'image/gif' && file.type !== 'image/webp') return none;
+  const bytes = new Uint8Array(
+    await file.slice(0, 65_536).arrayBuffer().catch(() => new ArrayBuffer(0))
+  );
+  const ascii = (at: number, len: number): string =>
+    String.fromCharCode(...bytes.subarray(at, at + len));
+  if (file.type === 'image/gif') {
+    if (bytes.length < 10 || ascii(0, 6) !== 'GIF87a' && ascii(0, 6) !== 'GIF89a') return none;
+    const width = bytes[6] | (bytes[7] << 8);
+    const height = bytes[8] | (bytes[9] << 8);
+    // A looping GIF carries the NETSCAPE2.0 application extension;
+    // that marker is the standard "this one animates" signal.
+    let animated = false;
+    const marker = 'NETSCAPE2.0';
+    outer: for (let i = 0; i + marker.length <= bytes.length; i++) {
+      for (let j = 0; j < marker.length; j++) {
+        if (bytes[i + j] !== marker.charCodeAt(j)) continue outer;
+      }
+      animated = true;
+      break;
+    }
+    return { animated, width, height };
+  }
+  // WebP: walk RIFF chunks looking for ANIM (only animated files have
+  // it) and VP8X (declares the canvas size).
+  if (bytes.length < 12 || ascii(0, 4) !== 'RIFF' || ascii(8, 4) !== 'WEBP') return none;
+  let animated = false;
+  let width: number | undefined;
+  let height: number | undefined;
+  for (let off = 12; off + 8 <= bytes.length; ) {
+    const fourcc = ascii(off, 4);
+    const size = (bytes[off + 4] | (bytes[off + 5] << 8) | (bytes[off + 6] << 16) | (bytes[off + 7] << 24)) >>> 0;
+    const dataAt = off + 8;
+    if (fourcc === 'ANIM') animated = true;
+    if (fourcc === 'VP8X' && dataAt + 10 <= bytes.length) {
+      width = (bytes[dataAt + 4] | (bytes[dataAt + 5] << 8) | (bytes[dataAt + 6] << 16)) + 1;
+      height = (bytes[dataAt + 7] | (bytes[dataAt + 8] << 8) | (bytes[dataAt + 9] << 16)) + 1;
+    }
+    if (fourcc !== 'VP8X' && fourcc !== 'ANIM' && width !== undefined) break;
+    off = dataAt + size + (size % 2);
+  }
+  return { animated, width, height };
+}
+
+/** Whether this file should bypass the static canvas encode because
+ * re-encoding it would destroy its animation. */
+export async function isAnimatedAvatarFile(file: File): Promise<boolean> {
+  return (await sniffAvatarAnimation(file)).animated;
+}
+
+/** Take an animated GIF/WebP avatar as-is (no crop/resize in the
+ * browser: canvas re-encode flattens animation, and there is no
+ * built-in animated encoder). The file must already fit avatar
+ * limits: canvas up to 1024×1024 (checked from the header where
+ * possible, before decoding) and the resulting data-URL within the
+ * same 55K budget the static encoder targets (room server accepts
+ * up to 60K). Display-side, <img> centre-crops via object-fit, like
+ * every other avatar. */
+export async function encodeAnimatedAvatar(file: File): Promise<string> {
+  const sniffed = await sniffAvatarAnimation(file);
+  const checkDims = (width: number, height: number): void => {
+    if (width > 1024 || height > 1024) {
+      throw new Error('Анимированная аватарка слишком большая (максимум 1024×1024) — обрежьте файл заранее');
+    }
+    if (width < 16 || height < 16) {
+      throw new Error('Анимированная аватарка слишком маленькая (минимум 16×16)');
+    }
+  };
+  if (sniffed.width !== undefined && sniffed.height !== undefined) {
+    checkDims(sniffed.width, sniffed.height);
+  }
+  if (file.size > 41_500) {
+    // 55_000 data-URL chars ≈ 41.2K raw bytes; reject before decoding
+    // or reading the whole file into a data-URL.
+    throw new Error('Анимированный файл слишком большой для аватарки (нужен GIF/WebP до ~40 КБ) — сожмите его заранее');
+  }
+  // Dimensions not declared in the header (or to prove the file
+  // actually decodes): one bitmap decode, first frame only.
+  const bitmap = await loadAvatarBitmap(file);
+  try {
+    checkDims(bitmap.width, bitmap.height);
+  } finally {
+    bitmap.close();
+  }
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+    reader.readAsDataURL(file);
+  });
+  if (data.length > 55_000) {
+    throw new Error('Анимированный файл слишком большой для аватарки (нужен GIF/WebP до ~40 КБ) — сожмите его заранее');
+  }
+  return data;
+}
+
 /** Center-crop shorthand (zoom 1, no offset) kept for one-shot callers. */
 export async function prepareAvatar(file: File): Promise<string> {
+  if (await isAnimatedAvatarFile(file)) return encodeAnimatedAvatar(file);
   const bitmap = await loadAvatarBitmap(file);
   try {
     return encodeAvatarCrop(bitmap, { zoom: 1, offsetX: 0, offsetY: 0 });

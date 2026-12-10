@@ -49,10 +49,13 @@ pub const DISCOVERY_QUERY: &[u8] = b"LANVOICE_DISCOVERY_1";
 type Tx = mpsc::Sender<String>;
 
 const MAX_AVATAR: usize = 60_000;
-const AVATAR_PREFIXES: [&str; 3] = [
+const AVATAR_PREFIXES: [&str; 4] = [
     "data:image/webp;base64,",
     "data:image/jpeg;base64,",
     "data:image/png;base64,",
+    // Animated GIF avatars are taken as-is by the client (canvas
+    // re-encoding would flatten them); the body is still base64.
+    "data:image/gif;base64,",
 ];
 
 struct Peer {
@@ -958,6 +961,21 @@ mod tests {
             Some(generated.fingerprint.as_str())
         );
         assert!(generated.tls.key_pem.contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn avatar_prefixes_include_gif() {
+        // Animated GIF avatars pass through as data-URLs.
+        assert_eq!(
+            clean_avatar(Some("data:image/gif;base64,R0lGODlhAQABAAAAADs=".into())).as_deref(),
+            Some("data:image/gif;base64,R0lGODlhAQABAAAAADs=")
+        );
+        // Unknown mime and non-base64 bodies are still rejected.
+        assert_eq!(clean_avatar(Some("data:image/svg+xml;base64,PHN2Zz4=".into())), None);
+        assert_eq!(clean_avatar(Some("data:image/gif;base64,not*base64".into())), None);
+        // Oversized avatars are dropped regardless of format.
+        let big = format!("data:image/gif;base64,{}", "A".repeat(MAX_AVATAR));
+        assert_eq!(clean_avatar(Some(big)), None);
     }
 
     #[test]

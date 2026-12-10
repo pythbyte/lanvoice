@@ -427,6 +427,15 @@
               <option value="bottom-right">Снизу справа</option>
             </select>
           </label>
+          <label class="check">
+            <input type="checkbox" checked={$settings.overlayAlwaysVisible} onchange={(e) => updateSettings({ overlayAlwaysVisible: e.currentTarget.checked })} />
+            Отображать всегда
+          </label>
+          <div class="dim small-text">
+            Включено: оверлей виден постоянно, пока включён и вы в комнате.
+            Выключено: в режиме пропуска кликов оверлей плавно появляется,
+            только когда кто-то говорит, и исчезает при тишине.
+          </div>
           {#if $settings.developerMode}
             <label class="check">
               <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />

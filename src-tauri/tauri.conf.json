@@ -24,8 +24,8 @@
       {
         "label": "overlay",
         "title": "LanVoice — оверлей",
-        "width": 256,
-        "height": 160,
+        "width": 200,
+        "height": 120,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,

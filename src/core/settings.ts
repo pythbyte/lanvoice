@@ -73,6 +73,11 @@ export interface Settings {
   /** True (default): mouse events pass through the overlay into the game;
    * false: the overlay is interactive (draggable by its handle). */
   overlayClickThrough: boolean;
+  /** True: the overlay window is shown whenever it is enabled and the
+   * user is in a room/channel. False (default): in click-through mode
+   * it only appears while someone speaks (plus a short hold after the
+   * last voice activity); interactive mode always shows regardless. */
+  overlayAlwaysVisible: boolean;
   /** Overlay background/card opacity, 0.4..1. */
   overlayOpacity: number;
   /** Folder incoming files are saved into; '' = default
@@ -145,6 +150,7 @@ const defaults: Settings = {
   overlayEnabled: false,
   overlayPosition: 'top-left',
   overlayClickThrough: true,
+  overlayAlwaysVisible: false,
   overlayOpacity: 0.92,
   downloadDir: '',
   // Placeholder: load() always replaces it with a generated/persisted id.
@@ -233,6 +239,7 @@ function load(): Settings {
         ? (raw.overlayPosition as OverlayPosition)
         : defaults.overlayPosition,
       overlayClickThrough: bool('overlayClickThrough'),
+      overlayAlwaysVisible: bool('overlayAlwaysVisible'),
       overlayOpacity: num('overlayOpacity', 0.4, 1),
       downloadDir: str('downloadDir').trim().slice(0, 1024)
     };
