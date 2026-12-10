@@ -101,7 +101,9 @@ fn main() {
             overlay::overlay_apply,
             overlay::overlay_resize,
             youtube::yt_search,
-            youtube::yt_resolve
+            youtube::yt_resolve,
+            youtube::yt_audio_url,
+            youtube::yt_warmup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

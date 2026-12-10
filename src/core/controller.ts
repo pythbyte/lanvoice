@@ -77,7 +77,6 @@ import {
   monitor,
   musicError,
   musicListening,
-  musicMiniPlayer,
   musicState,
   peerStats,
   peers,
@@ -377,15 +376,9 @@ function onMusicEnded(itemId: string): void {
   });
 }
 
-function onMusicPlayerError(code: number): void {
+function onMusicPlayerError(message: string): void {
   if (!musicState.get()?.current) return;
-  const detail =
-    code === 100
-      ? 'Видео не найдено или удалено'
-      : code === 101 || code === 150
-        ? 'Видео запрещено встраивать (embed)'
-        : 'Видео недоступно для воспроизведения';
-  musicError.set(`${detail} (код ${code}). Пропустить трек могут его автор или администратор.`);
+  musicError.set(`${message} Пропустить трек могут его автор или администратор.`);
 }
 
 export function enqueueMusic(video: {
@@ -1407,7 +1400,6 @@ async function stopRoomMedia(): Promise<void> {
   musicListening.set(false);
   musicState.set(null);
   musicError.set(null);
-  musicMiniPlayer.set(false);
   meter.set({ db: -100, open: false });
 }
 
@@ -1631,6 +1623,9 @@ export async function init(): Promise<void> {
   if (started) return;
   started = true;
   setMusicHandlers({ onEnded: onMusicEnded, onError: onMusicPlayerError });
+  // Pre-download the yt-dlp extractor now (first run only; cached after),
+  // so the first track in a room never waits on an 18 MB download.
+  void ipc.ytWarmup().catch(() => undefined);
   void syncDownloadDir();
   await ipc.onMessage((env, generation) => {
     queue = queue

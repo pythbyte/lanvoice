@@ -2,10 +2,9 @@
   import { cubicOut } from 'svelte/easing';
   import { fade, fly, slide } from 'svelte/transition';
   import { leave } from '../core/controller';
-  import { attachMusicHost } from '../core/music';
   import { settings } from '../core/settings';
   import { cinemaMode, stageVisible } from '../core/stage';
-  import { musicMiniPlayer, session } from '../core/state';
+  import { session } from '../core/state';
   import Chat from './Chat.svelte';
   import ChannelTree from './ChannelTree.svelte';
   import ControlBar from './ControlBar.svelte';
@@ -26,14 +25,6 @@
   // an empty stage.)
   const showStage = $derived($stageVisible);
   const cinema = $derived($cinemaMode && showStage);
-
-  // The music player's iframe host lives at Room level (outside the chat
-  // panel and cinema conditionals): remounting/moving it would reload the
-  // YouTube player. It renders at 4×4, nearly invisible — audio only.
-  let musicHostEl = $state<HTMLDivElement>();
-  $effect(() => {
-    if (musicHostEl) attachMusicHost(musicHostEl);
-  });
 </script>
 
 <div class="wrap">
@@ -61,8 +52,6 @@
       <aside class="panel-col" in:fly={{ x: 28, duration: ms(320), easing: cubicOut }}><Chat /></aside>
     {/if}
   </div>
-
-  <div class="music-host" class:mini={$musicMiniPlayer} bind:this={musicHostEl} aria-hidden="true"></div>
 
   <ControlBar {onsettings} />
 
@@ -134,37 +123,6 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
-  }
-  .music-host {
-    position: fixed;
-    left: 2px;
-    bottom: 2px;
-    width: 4px;
-    height: 4px;
-    overflow: hidden;
-    opacity: 0.01;
-    pointer-events: none;
-    z-index: 6;
-  }
-  /* Mini-player fallback: a real visible player (same permanent iframe,
-   * only resized — never reparented) so one click inside YouTube itself
-   * can unblock autoplay-with-sound for the hidden 4×4 mode. */
-  .music-host.mini {
-    left: 10px;
-    bottom: 64px;
-    width: 192px;
-    height: 108px;
-    opacity: 1;
-    pointer-events: auto;
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    background: #000;
-  }
-  .music-host :global(iframe) {
-    width: 100%;
-    height: 100%;
-    border: 0;
-    display: block;
   }
   .rc-dot {
     flex: none;

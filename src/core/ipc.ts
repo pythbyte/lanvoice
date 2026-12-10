@@ -32,6 +32,14 @@ export interface YtVideo {
   thumbnail: string;
 }
 
+/** A direct (googlevideo) audio stream for a video, resolved Rust-side
+ * through public Piped/Invidious instances (`youtube.rs`). */
+export interface YtAudioStream {
+  url: string;
+  mime_type: string;
+  bitrate: number;
+}
+
 export interface DiscoveredServer {
   addr: string;
   name: string;
@@ -169,6 +177,11 @@ export const ipc = {
   ytSearch: (query: string) => invoke<YtVideo[]>('yt_search', { query }),
   /** Resolve a pasted YouTube link to its queue metadata. */
   ytResolve: (url: string) => invoke<YtVideo>('yt_resolve', { url }),
+  /** Resolve the direct audio stream URL for a video id (the playback
+   * path that bypasses the official player's embed restrictions). */
+  ytAudioUrl: (videoId: string) => invoke<YtAudioStream>('yt_audio_url', { videoId }),
+  /** Pre-download the yt-dlp extractor at app start (no-op when cached). */
+  ytWarmup: () => invoke<void>('yt_warmup'),
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
   setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),

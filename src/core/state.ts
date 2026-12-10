@@ -268,7 +268,3 @@ export interface MusicPlayerDiag {
   error: number | null;
 }
 export const musicPlayerDiag = writable<MusicPlayerDiag | null>(null);
-/** Show the (otherwise invisible 4×4) player as a small always-on-top-ish
- * mini player — the fallback when autoplay-with-sound is blocked for the
- * hidden iframe: one click inside the YouTube player itself unblocks it. */
-export const musicMiniPlayer = writable<boolean>(false);

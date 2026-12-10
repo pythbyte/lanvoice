@@ -10,14 +10,7 @@
   import { musicExpectedPosition } from '../core/music';
   import type { MusicItem } from '../core/bindings';
   import { settings } from '../core/settings';
-  import {
-    musicError,
-    musicListening,
-    musicMiniPlayer,
-    musicPlayerDiag,
-    musicState,
-    session
-  } from '../core/state';
+  import { musicError, musicListening, musicPlayerDiag, musicState, session } from '../core/state';
   import Icon from './Icon.svelte';
 
   let query = $state('');
@@ -181,14 +174,6 @@
               <Icon name="square" size={15} />
             </button>
           {/if}
-          <button
-            class="icon-btn"
-            class:active={$musicMiniPlayer}
-            title="Мини-плеер YouTube (если браузер блокирует автозапуск звука — нажмите ▶ в нём)"
-            onclick={() => musicMiniPlayer.set(!$musicMiniPlayer)}
-          >
-            <Icon name="pip" size={16} />
-          </button>
         </div>
         <label class="mu-vol">
           <Icon name={$settings.musicVolume === 0 ? 'volume-off' : 'volume'} size={15} />
@@ -215,7 +200,7 @@
             {#if $musicPlayerDiag.muted}· звук выключен плеером{/if}
             {#if $musicPlayerDiag.error !== null}· ошибка {$musicPlayerDiag.error}{/if}
             {#if playerBlocked}
-              <br />Похоже, автозапуск со звуком заблокирован: включите мини-плеер (кнопка выше) и нажмите ▶ прямо в нём.
+              <br />Похоже, автозапуск со звуком заблокирован: кликните в любом месте окна приложения.
             {/if}
           {/if}
         </div>
