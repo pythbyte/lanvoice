@@ -77,6 +77,7 @@ import {
   monitor,
   musicError,
   musicListening,
+  musicMiniPlayer,
   musicState,
   peerStats,
   peers,
@@ -1406,6 +1407,7 @@ async function stopRoomMedia(): Promise<void> {
   musicListening.set(false);
   musicState.set(null);
   musicError.set(null);
+  musicMiniPlayer.set(false);
   meter.set({ db: -100, open: false });
 }
 

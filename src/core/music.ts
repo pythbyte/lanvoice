@@ -1,5 +1,6 @@
 import type { MusicState } from './bindings';
 import { settings } from './settings';
+import { musicPlayerDiag, type MusicPlayerDiag } from './state';
 
 /**
  * Local synchronized playback for the shared music queue.
@@ -22,6 +23,9 @@ interface YtPlayer {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   getCurrentTime(): number;
   getPlayerState(): number;
+  getVolume(): number;
+  isMuted(): boolean;
+  unMute(): void;
   setVolume(volume: number): void;
 }
 
@@ -84,6 +88,46 @@ let lastServerNowMs = 0;
 let loadedKey = '';
 let loadedItemId = '';
 let driftTimer: number | undefined;
+/** Commands issued before `onReady` are dropped by the API, so nothing is
+ * synced (or marked loaded) until the player signals readiness. */
+let playerReady = false;
+/** True while the pause we last issued is the expected player state —
+ * distinguishes "we paused it (server pause / not listening)" from
+ * "autoplay was blocked and the player paused itself", which we retry. */
+let intentionalPause = false;
+let playRetries = 0;
+let lastPlayAttemptAt = 0;
+
+function setDiag(patch: Partial<MusicPlayerDiag>): void {
+  musicPlayerDiag.update((d) => ({
+    api: 'нет',
+    ready: false,
+    state: null,
+    volume: null,
+    muted: null,
+    error: null,
+    ...(d ?? {}),
+    ...patch
+  }));
+}
+
+function refreshDiagAudio(): void {
+  if (!player || !playerReady) return;
+  try {
+    setDiag({ volume: player.getVolume(), muted: player.isMuted() });
+  } catch {
+    /* player not ready */
+  }
+}
+
+function pausePlayer(): void {
+  intentionalPause = true;
+  try {
+    player?.pauseVideo();
+  } catch {
+    /* player not ready */
+  }
+}
 
 export function setMusicHandlers(h: MusicHandlers): void {
   handlers = h;
@@ -96,6 +140,7 @@ export function attachMusicHost(el: HTMLElement): void {
     // A fresh Room mount (rejoin) replaced the DOM node: the old player
     // died with it, so build a new one into the new host.
     player = null;
+    playerReady = false;
     loadedKey = '';
     loadedItemId = '';
   }
@@ -133,16 +178,17 @@ export function stopMusicLocal(): void {
   desired = null;
   loadedKey = '';
   loadedItemId = '';
-  try {
-    player?.pauseVideo();
-  } catch {
-    /* player not ready */
-  }
+  pausePlayer();
 }
 
 export function setMusicPlayerVolume(volumePct: number): void {
   try {
-    player?.setVolume(Math.max(0, Math.min(100, Math.round(volumePct))));
+    const pct = Math.max(0, Math.min(100, Math.round(volumePct)));
+    player?.setVolume(pct);
+    // Embeds sometimes start muted (autoplay-muted) and setVolume alone
+    // does not unmute them — that reads exactly as "timing runs, no sound".
+    if (pct > 0) player?.unMute();
+    refreshDiagAudio();
   } catch {
     /* player not ready */
   }
@@ -171,29 +217,82 @@ function loadApi(): Promise<YtApi | null> {
 async function ensurePlayer(): Promise<YtPlayer | null> {
   if (player) return player;
   if (!hostEl) return null;
+  setDiag({ api: 'загрузка' });
   const api = await loadApi();
-  if (!api || !hostEl) return null;
+  if (!api || !hostEl) {
+    setDiag({ api: 'ошибка загрузки', ready: false });
+    return null;
+  }
   // `hostEl` may have been restarted while awaiting; only build once.
   if (player) return player;
+  setDiag({ api: 'готов', ready: false });
   player = new api.Player(hostEl, {
     width: 4,
     height: 4,
+    // No `origin` player var: under Tauri's https scheme the page origin
+    // is an internal pseudo-host, which YouTube may reject command
+    // postMessages against; omitting it lets the API infer the embedder.
     playerVars: {
       playsinline: 1,
       rel: 0,
-      modestbranding: 1,
-      origin: window.location.origin
+      modestbranding: 1
     },
     events: {
       onReady: () => {
+        playerReady = true;
+        // Delegate the autoplay permissions policy to the iframe so a
+        // cross-origin embed may start with sound after the embedder's
+        // "Слушать" gesture (the API-created iframe may not carry it).
+        try {
+          hostEl?.querySelector('iframe')?.setAttribute(
+            'allow',
+            'autoplay; encrypted-media; picture-in-picture; fullscreen'
+          );
+        } catch {
+          /* host replaced mid-flight */
+        }
+        setDiag({ ready: true, state: player?.getPlayerState() ?? null });
         setMusicPlayerVolume(settings.get().musicVolume);
         startDriftTicker();
         syncDesired();
       },
       onStateChange: (e) => {
+        setDiag({ state: e.data });
+        refreshDiagAudio();
         if (e.data === PLAYER_ENDED && loadedItemId) handlers?.onEnded(loadedItemId);
+        // The player paused itself while the server wants playback (the
+        // classic blocked-autoplay outcome: load issued, no sound, and
+        // nothing re-syncs until the next broadcast). Retry a bounded
+        // number of times; a user pressing pause in the mini-player wins
+        // once the retries are exhausted, and the panel diag shows it.
+        if (
+          e.data === PLAYER_PAUSED &&
+          !intentionalPause &&
+          listening &&
+          desired?.current &&
+          desired.status === 'playing' &&
+          playRetries < 5 &&
+          Date.now() - lastPlayAttemptAt > 1000
+        ) {
+          playRetries += 1;
+          lastPlayAttemptAt = Date.now();
+          intentionalPause = false;
+          try {
+            player?.seekTo(Math.max(0, musicExpectedPosition(desired)), true);
+            player?.playVideo();
+          } catch {
+            /* player mid-teardown */
+          }
+        } else if (e.data === PLAYER_PLAYING) {
+          playRetries = 0;
+          intentionalPause = false;
+          refreshDiagAudio();
+        }
       },
-      onError: (e) => handlers?.onError(e.data)
+      onError: (e) => {
+        setDiag({ error: e.data });
+        handlers?.onError(e.data);
+      }
     }
   });
   return player;
@@ -221,14 +320,10 @@ function startDriftTicker(): void {
 
 /** Bring the local player in line with the last applied state/listening. */
 function syncDesired(): void {
-  if (!player) return;
+  if (!player || !playerReady) return;
   const st = desired;
   if (!listening || !st?.current || st.status === 'stopped') {
-    try {
-      player.pauseVideo();
-    } catch {
-      /* player not ready */
-    }
+    pausePlayer();
     loadedKey = '';
     loadedItemId = '';
     return;
@@ -239,26 +334,38 @@ function syncDesired(): void {
     if (loadedKey !== key) {
       loadedKey = key;
       loadedItemId = st.current.id;
+      intentionalPause = false;
+      playRetries = 0;
       setMusicPlayerVolume(settings.get().musicVolume);
       if (st.status === 'paused') {
         player.cueVideoById({ videoId: st.current.video_id, startSeconds: expected });
       } else {
         player.loadVideoById({ videoId: st.current.video_id, startSeconds: expected });
+        // loadVideoById autoplays, but say it explicitly: after a blocked
+        // first attempt this re-issues play on the next sync pass.
+        player.playVideo();
+        lastPlayAttemptAt = Date.now();
       }
       return;
     }
     const ps = player.getPlayerState();
     if (st.status === 'paused') {
-      if (ps === PLAYER_PLAYING) player.pauseVideo();
+      if (ps === PLAYER_PLAYING) pausePlayer();
       return;
     }
     // status === 'playing', same item loaded.
-    if (ps === PLAYER_CUED) {
-      // Was cued while paused; jump to the live anchor and play.
+    if (ps === -1 || ps === PLAYER_CUED) {
+      // Unstarted (a load issued before ready was dropped) or cued while
+      // paused: jump to the live anchor and play.
+      intentionalPause = false;
       player.loadVideoById({ videoId: st.current.video_id, startSeconds: expected });
+      player.playVideo();
+      lastPlayAttemptAt = Date.now();
     } else if (ps === PLAYER_PAUSED) {
+      intentionalPause = false;
       player.seekTo(expected, true);
       player.playVideo();
+      lastPlayAttemptAt = Date.now();
     } else if (ps === PLAYER_PLAYING) {
       const actual = player.getCurrentTime();
       if (Number.isFinite(actual) && Math.abs(actual - expected) > DRIFT_TOLERANCE_SEC + 0.5) {

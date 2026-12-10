@@ -255,3 +255,20 @@ export const musicListening = writable<boolean>(false);
 /** Local player problem for the current item (e.g. embed blocked), shown
  * in the music panel. Cleared when the current item or `seq` changes. */
 export const musicError = writable<string | null>(null);
+/** Diagnostics of the local YouTube player (API load, readiness, playback
+ * state code, volume/mute, last error) for the music panel's status line —
+ * the panel's progress bar is computed from server anchors, so this is the
+ * only place a silently-paused/blocked player becomes visible. */
+export interface MusicPlayerDiag {
+  api: string;
+  ready: boolean;
+  state: number | null;
+  volume: number | null;
+  muted: boolean | null;
+  error: number | null;
+}
+export const musicPlayerDiag = writable<MusicPlayerDiag | null>(null);
+/** Show the (otherwise invisible 4×4) player as a small always-on-top-ish
+ * mini player — the fallback when autoplay-with-sound is blocked for the
+ * hidden iframe: one click inside the YouTube player itself unblocks it. */
+export const musicMiniPlayer = writable<boolean>(false);

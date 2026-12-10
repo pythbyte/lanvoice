@@ -10,7 +10,14 @@
   import { musicExpectedPosition } from '../core/music';
   import type { MusicItem } from '../core/bindings';
   import { settings } from '../core/settings';
-  import { musicError, musicListening, musicState, session } from '../core/state';
+  import {
+    musicError,
+    musicListening,
+    musicMiniPlayer,
+    musicPlayerDiag,
+    musicState,
+    session
+  } from '../core/state';
   import Icon from './Icon.svelte';
 
   let query = $state('');
@@ -50,6 +57,28 @@
   function canSkipCurrent(): boolean {
     return !!current && (isAdmin || isAuthor(current));
   }
+
+  function playerLabel(code: number | null | undefined): string {
+    switch (code) {
+      case 1:
+        return 'играет';
+      case 2:
+        return 'пауза';
+      case 3:
+        return 'буферизация';
+      case 5:
+        return 'готов (cued)';
+      case 0:
+        return 'конец';
+      case -1:
+        return 'не начат';
+      default:
+        return '—';
+    }
+  }
+
+  const playerState = $derived($musicPlayerDiag?.state ?? null);
+  const playerBlocked = $derived(playing && playerState === 2);
 
   function fmt(sec: number): string {
     const s = Math.max(0, Math.round(sec));
@@ -152,6 +181,14 @@
               <Icon name="square" size={15} />
             </button>
           {/if}
+          <button
+            class="icon-btn"
+            class:active={$musicMiniPlayer}
+            title="Мини-плеер YouTube (если браузер блокирует автозапуск звука — нажмите ▶ в нём)"
+            onclick={() => musicMiniPlayer.set(!$musicMiniPlayer)}
+          >
+            <Icon name="pip" size={16} />
+          </button>
         </div>
         <label class="mu-vol">
           <Icon name={$settings.musicVolume === 0 ? 'volume-off' : 'volume'} size={15} />
@@ -165,6 +202,23 @@
           />
           <span class="dim small-text">{$settings.musicVolume}%</span>
         </label>
+        <div class="dim small-text mu-diag">
+          {#if !$musicListening}
+            Плеер выключен — нажмите «Слушать», чтобы включить звук.
+          {:else if $musicPlayerDiag?.api === 'ошибка загрузки'}
+            Не удалось загрузить YouTube API — проверьте интернет.
+          {:else if !$musicPlayerDiag?.ready}
+            Плеер: загрузка…
+          {:else}
+            Плеер: {playerLabel(playerState)}
+            {#if $musicPlayerDiag.volume !== null}· громкость {$musicPlayerDiag.volume}{/if}
+            {#if $musicPlayerDiag.muted}· звук выключен плеером{/if}
+            {#if $musicPlayerDiag.error !== null}· ошибка {$musicPlayerDiag.error}{/if}
+            {#if playerBlocked}
+              <br />Похоже, автозапуск со звуком заблокирован: включите мини-плеер (кнопка выше) и нажмите ▶ прямо в нём.
+            {/if}
+          {/if}
+        </div>
       </div>
     </div>
   {:else}
@@ -392,5 +446,8 @@
   }
   .mu-note {
     margin-top: auto;
+  }
+  .mu-diag {
+    line-height: 1.45;
   }
 </style>
