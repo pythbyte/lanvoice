@@ -1,6 +1,6 @@
 import type { MusicState } from './bindings';
 import { ipc } from './ipc';
-import { settings } from './settings';
+import { experimentalFeaturesEnabled, settings } from './settings';
 import { musicPlayerDiag, type MusicPlayerDiag } from './state';
 
 /**
@@ -125,8 +125,10 @@ export function applyMusicState(state: MusicState | null): void {
   }
   // Warm the resolver for what's playing now and what's next, even
   // before the user presses "Слушать" — resolving mid-track-start is
-  // what made playback begin seconds late (and off-anchor).
-  if (state?.current) {
+  // what made playback begin seconds late (and off-anchor). While
+  // experimental features are off the integration is hidden entirely,
+  // so do not resolve any YouTube streams in the background either.
+  if (state?.current && experimentalFeaturesEnabled(settings.get())) {
     prefetchVideo(state.current.video_id);
     prefetchVideo(state.queue[0]?.video_id);
   }

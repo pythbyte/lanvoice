@@ -186,6 +186,19 @@
           первичной настройки и полный сброс профиля).
         </div>
 
+        {#if $settings.developerMode}
+          <label class="check">
+            <input type="checkbox" checked={$settings.experimentalFeatures} onchange={(e) => updateSettings({ experimentalFeatures: e.currentTarget.checked })} />
+            Экспериментальные функции
+          </label>
+          <div class="dim small-text">
+            Включает недоработанные возможности, включая интеграцию YouTube-плеера
+            общей музыки канала (кнопка «Музыка» в панели управления и вкладка
+            «Музыка» в чате). Пока флаг выключен, YouTube-интеграция скрыта и не
+            запускается: плеер не играет, а yt-dlp не загружается.
+          </div>
+        {/if}
+
         {#if ondebugfirstrun && $settings.developerMode}
           <div class="box">
             <b>Отладка</b>

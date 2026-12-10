@@ -16,7 +16,7 @@
     sendPastedImage,
     sendTyping
   } from '../core/controller';
-  import { settings } from '../core/settings';
+  import { experimentalFeaturesEnabled, settings } from '../core/settings';
   import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
@@ -65,6 +65,10 @@
   // counterpart) is retained while the channel is shown so switching
   // back to ЛС returns to the same person.
   const view = $derived($chatView);
+  // YouTube music lives behind Settings → «Экспериментальные функции»
+  // (inside developer mode); without it the tab, panel and player
+  // do not exist in the UI at all.
+  const musicEnabled = $derived(experimentalFeaturesEnabled($settings));
   const currentChannelName = $derived(
     $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
   );
@@ -627,14 +631,16 @@
         onclick={() => selectView('dm')}
         >ЛС{#if dmUnreadTotal > 0}<span class="scope-badge">{badgeText(dmUnreadTotal)}</span>{/if}</button
       >
-      <button
-        role="tab"
-        aria-selected={view === 'music'}
-        class:active={view === 'music'}
-        title="Общая музыка канала: очередь и прослушивание"
-        onclick={() => selectView('music')}
-        >Музыка{#if $musicState?.current}<span class="mu-dot" aria-label="играет"></span>{/if}</button
-      >
+      {#if musicEnabled}
+        <button
+          role="tab"
+          aria-selected={view === 'music'}
+          class:active={view === 'music'}
+          title="Общая музыка канала: очередь и прослушивание"
+          onclick={() => selectView('music')}
+          >Музыка{#if $musicState?.current}<span class="mu-dot" aria-label="играет"></span>{/if}</button
+        >
+      {/if}
     </div>
     <button
       class="icon-btn small head-btn"
@@ -750,7 +756,7 @@
     {/each}
   {/snippet}
 
-  {#if view === 'music'}
+  {#if view === 'music' && musicEnabled}
     <MusicPanel />
   {:else}
   <div class="messages" bind:this={box} onscroll={onScroll}>

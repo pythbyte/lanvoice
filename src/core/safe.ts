@@ -49,6 +49,37 @@ export function extractRoomCodeInput(raw: string): string {
   return match ? match[1] : text;
 }
 
+/** Normalize a host-reported ISO 3166-1 alpha-2 country code for the
+ * public listing. 'XX' (used by lookup services for "unknown") and
+ * anything that is not exactly two ASCII letters yields '' (no flag). */
+export function normalizeCountryCode(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const code = value.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) && code !== 'XX' ? code : '';
+}
+
+/** Flag emoji for a country code ('RU' -> 🇷🇺), or '' when the code is
+ * not usable — callers render nothing then. */
+export function countryFlagEmoji(code: string): string {
+  const normalized = normalizeCountryCode(code);
+  if (!normalized) return '';
+  return String.fromCodePoint(
+    ...[...normalized].map((ch) => 127397 + ch.charCodeAt(0))
+  );
+}
+
+/** Localized country name for tooltips ('RU' -> 'Россия'); falls back
+ * to the code itself when Intl cannot localize it. */
+export function countryDisplayName(code: string): string {
+  const normalized = normalizeCountryCode(code);
+  if (!normalized) return '';
+  try {
+    return new Intl.DisplayNames(['ru'], { type: 'region' }).of(normalized) ?? normalized;
+  } catch {
+    return normalized;
+  }
+}
+
 export async function passwordProof(password: string, nonce: string): Promise<string> {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(

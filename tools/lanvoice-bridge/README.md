@@ -27,7 +27,9 @@ node bridge.mjs
 `ROOM_PUBLIC=0` registers a code-only (unlisted) room instead.
 `ROOM_PASSWORD_PROTECTED=1` only sets the listing flag — the password
 itself is configured on `lanvoice-server` (`--password`) and never sent
-to signaling.
+to signaling. `ROOM_COUNTRY_CODE=XX` sets the flag country shown in
+the listing (ISO alpha-2); when unset it is looked up once from
+ipapi.co at startup.
 
 Smoke test (joins by code through signaling, expects Welcome + chat
 echo through the bridge):

@@ -11,6 +11,7 @@
   } from '../core/controller';
   import { formatCombo } from '../core/hotkeys';
   import {
+    experimentalFeaturesEnabled,
     resolveScreenQuality,
     screenPresets,
     settings,
@@ -225,13 +226,15 @@
     >
       <Icon name="pin" size={20} />
     </button>
-    <button
-      class="icon-btn"
-      class:active={musicActive}
-      class:live={musicPlaying}
-      aria-pressed={musicActive}
-      title="Музыка канала — очередь и прослушивание"
-      onclick={toggleMusicPanel}><Icon name="music" size={20} /></button>
+    {#if experimentalFeaturesEnabled($settings)}
+      <button
+        class="icon-btn"
+        class:active={musicActive}
+        class:live={musicPlaying}
+        aria-pressed={musicActive}
+        title="Музыка канала — очередь и прослушивание"
+        onclick={toggleMusicPanel}><Icon name="music" size={20} /></button>
+    {/if}
     <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
     <button class="icon-btn danger" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
   </div>

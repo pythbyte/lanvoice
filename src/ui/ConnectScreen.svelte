@@ -8,11 +8,14 @@
   import { settings } from '../core/settings';
   import {
     LOCAL_ONLY_MESSAGE,
+    cancelRoomProbes,
     joinRoom,
     listPublicRooms,
     normalizeRoomCode,
+    probeRoomPing,
     type PublicRoom
   } from '../core/signaling';
+  import { countryDisplayName, countryFlagEmoji } from '../core/safe';
   import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
@@ -34,6 +37,9 @@
 
   let discovered = $state<DiscoveredServer[]>([]);
   let onlineRooms = $state<PublicRoom[]>([]);
+  // Measured host round-trips (ms) keyed by room code, filled in
+  // asynchronously by hidden ICE probes after the listing loads.
+  let onlinePings = $state<Record<string, number>>({});
   let serverQuery = $state('');
   let serverSearchOpen = $state(false);
   let searchInput = $state<HTMLInputElement>();
@@ -149,12 +155,46 @@
     clearPasswordPrompt();
   }
 
+  // Same thresholds/colors as the in-room ping (ChannelTree).
+  function pingClass(ms: number): string {
+    if (ms > 150) return 'bad';
+    if (ms > 80) return 'warn';
+    return 'ok';
+  }
+
+  // Measure each listed online host's round-trip with a hidden ICE
+  // probe (see probeRoomPing), at most 3 concurrently and only the
+  // first few rooms: probing the whole public listing would hammer
+  // hosts and the viewer's own connection cap. Results land in
+  // `onlinePings` as they arrive; a stale scan token (rescan / real
+  // join via cancelRoomProbes) stops the remaining probes.
+  const MAX_PING_PROBES = 10;
+  async function probeOnlinePings(rooms: PublicRoom[], token: number) {
+    const targets = rooms.slice(0, MAX_PING_PROBES);
+    let next = 0;
+    const worker = async () => {
+      while (next < targets.length) {
+        if (token !== scanToken) return;
+        const room = targets[next++];
+        const ms = await probeRoomPing(room.code);
+        if (ms !== null && token === scanToken) {
+          onlinePings = { ...onlinePings, [room.code]: ms };
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(3, targets.length) }, () => worker())
+    );
+  }
+
   async function runScan() {
     const token = ++scanToken;
+    cancelRoomProbes();
     scanning = true;
     scanDone = false;
     discovered = [];
     onlineRooms = [];
+    onlinePings = {};
     selectedAddr = '';
     selectedOnlineCode = '';
     passwordPrompt = false;
@@ -165,7 +205,10 @@
     // listPublicRooms never throws (older/unreachable signaling server
     // simply yields no rooms).
     const onlinePromise = listPublicRooms().then((rooms) => {
-      if (token === scanToken) onlineRooms = rooms;
+      if (token === scanToken) {
+        onlineRooms = rooms;
+        void probeOnlinePings(rooms, token);
+      }
     });
     try {
       const found = await scanLan((server) => {
@@ -232,6 +275,8 @@
   async function joinByCode(codeOverride?: string) {
     const code = codeOverride ?? roomCode;
     if (codeBusy || !code.trim() || busy) return;
+    // Probes to this (and other) hosts are superseded by the real join.
+    cancelRoomProbes();
     if (needsPassword && password.length === 0) return;
     codeBusy = true;
     codeError = '';
@@ -281,6 +326,7 @@
 
   async function go() {
     if (mode === 'remote' || !canGo) return;
+    cancelRoomProbes();
     // A selected public online room joins by code, not by LAN address.
     if (mode === 'join' && selectedOnlineCode) {
       await joinByCode(selectedOnlineCode);
@@ -401,9 +447,12 @@
               <span class="server-main">
                 <b>{server.name || server.addr}</b>
                 <span class="dim small-text">
-                  {server.addr} · {server.peers} участн. · {server.password_protected
-                    ? 'с паролем'
-                    : 'без пароля'}
+                  {server.addr} · {server.peers} участн.{#if typeof server.ping_ms === 'number'} · <span
+                      class="ping {pingClass(server.ping_ms)}"
+                      title="Пинг до хоста"><span class="dot"></span>{Math.round(
+                        server.ping_ms
+                      )} мс</span
+                    >{/if}
                 </span>
               </span>
               {#if server.password_protected}<Icon name="lock" size={15} />{/if}
@@ -422,11 +471,26 @@
               onclick={() => chooseOnline(room.code)}
             >
               <span class="server-main">
-                <b>{room.name || room.code}</b>
+                <span class="server-title">
+                  {#if countryFlagEmoji(room.country_code)}
+                    <span
+                      class="flag"
+                      title={countryDisplayName(room.country_code)}
+                      aria-label={countryDisplayName(room.country_code)}
+                      >{countryFlagEmoji(room.country_code)}</span
+                    >
+                  {/if}
+                  <b>{room.name || room.code}</b>
+                </span>
                 <span class="dim small-text">
-                  Онлайн · код {room.code} · {room.peers} участн. · {room.password_protected
-                    ? 'с паролем'
-                    : 'без пароля'}
+                  код {room.code} · {room.peers} участн.{#if typeof onlinePings[
+                      room.code
+                    ] === 'number'} · <span
+                      class="ping {pingClass(onlinePings[room.code])}"
+                      title="Пинг до хоста"><span class="dot"></span>{Math.round(
+                        onlinePings[room.code]
+                      )} мс</span
+                    >{/if}
                 </span>
               </span>
               <span class="server-row-icons">
@@ -736,6 +800,43 @@
     flex-direction: column;
     gap: 1px;
     min-width: 0;
+  }
+  .server-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .server-title b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .flag {
+    flex: none;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .ping {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ping .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .ping.ok {
+    color: var(--ok);
+  }
+  .ping.warn {
+    color: var(--accent);
+  }
+  .ping.bad {
+    color: var(--danger);
   }
   .server-row-icons {
     display: flex;

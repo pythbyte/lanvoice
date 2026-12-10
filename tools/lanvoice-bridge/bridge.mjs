@@ -15,6 +15,8 @@
 //   ROOM_NAME               public listing name             (default "LanVoice")
 //   ROOM_PUBLIC             "1" publish publicly (default "1"), "0" code-only
 //   ROOM_PASSWORD_PROTECTED "1" if the local server has a password (default "0")
+//   ROOM_COUNTRY_CODE       ISO country code for the listing flag (e.g. "KZ");
+//                           when unset, looked up once from ipapi.co
 
 import { RTCPeerConnection } from 'werift';
 import WebSocket from 'ws';
@@ -27,6 +29,31 @@ const LOCAL_HEALTH_URL = process.env.LOCAL_HEALTH_URL || 'http://127.0.0.1:7777/
 const ROOM_NAME = process.env.ROOM_NAME || 'LanVoice';
 const ROOM_PUBLIC = process.env.ROOM_PUBLIC !== '0';
 const PASSWORD_PROTECTED = process.env.ROOM_PASSWORD_PROTECTED === '1';
+
+// ISO alpha-2 country code for the public listing flag, validated the
+// same way as the signaling server ('XX'/junk = no flag).
+function cleanCountryCode(v) {
+  const code = String(v ?? '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) && code !== 'XX' ? code : '';
+}
+const ENV_COUNTRY = cleanCountryCode(process.env.ROOM_COUNTRY_CODE);
+let countryPromise = null;
+function resolveCountry() {
+  if (ENV_COUNTRY) return Promise.resolve(ENV_COUNTRY);
+  countryPromise ??= (async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const res = await fetch('https://ipapi.co/country/', { signal: ctrl.signal });
+      return res.ok ? cleanCountryCode(await res.text()) : '';
+    } catch {
+      return '';
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  return countryPromise;
+}
 
 // Same STUN-only set as the desktop client (src/core/rtc.ts getIceServers
 // without a user-configured TURN).
@@ -112,14 +139,14 @@ function bridgeToLocalServer(p) {
   });
 }
 
-async function hostAddGuest(peerId) {
+async function hostAddGuest(peerId, probe = false) {
   if (pairings.has(peerId)) closePairing(peerId);
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   const dc = pc.createDataChannel('lanvoice-signaling', { ordered: true });
   const p = {
     peerId, pc, dc, ws: null, wsQueue: [],
     hasRemote: false, remoteQueue: [], localQueue: [], sent: false,
-    open: false, openTimer: null, candTypesSeen: new Set()
+    open: false, openTimer: null, candTypesSeen: new Set(), probe
   };
   pairings.set(peerId, p);
   log('host', `guest ${peerId} joined, creating offer`);
@@ -147,6 +174,9 @@ async function hostAddGuest(peerId) {
     log('host', `guest ${peerId}: datachannel OPEN`);
     p.open = true;
     if (p.openTimer) clearTimeout(p.openTimer);
+    // Hidden ping probe (connect screen): connectivity is what was
+    // measured; never bridge it to the local room server.
+    if (probe) return;
     bridgeToLocalServer(p);
   };
   dc.onmessage = (e) => {
@@ -179,7 +209,7 @@ async function onSignalMessage(m) {
       break;
     }
     case 'peer_joined':
-      if (m.peer_id) await hostAddGuest(m.peer_id);
+      if (m.peer_id) await hostAddGuest(m.peer_id, m.probe === true);
       break;
     case 'peer_left': {
       // Mirror the desktop host: a guest closes its signaling socket
@@ -188,7 +218,7 @@ async function onSignalMessage(m) {
       // survive that — only pairings that never opened are closed;
       // an open DataChannel ends on its own when the guest goes away.
       const p = m.peer_id ? pairings.get(m.peer_id) : undefined;
-      if (p && !p.open) closePairing(m.peer_id);
+      if (p && (!p.open || p.probe)) closePairing(m.peer_id);
       else if (p) log('host', `guest ${m.peer_id} left signaling (datachannel open, keeping session)`);
       break;
     }
@@ -246,14 +276,16 @@ function connect() {
   log('signal', `connecting ${SIGNALING_URL} as host ${hostPeerId}`);
   const ws = new WebSocket(SIGNALING_URL);
   sock = ws;
-  ws.on('open', () => {
+  ws.on('open', async () => {
     log('signal', 'socket open, registering host');
+    const country = ROOM_PUBLIC ? await resolveCountry() : '';
     sendSignal({
       type: 'host',
       peer_id: hostPeerId,
       public: ROOM_PUBLIC,
       name: ROOM_NAME,
       password_protected: PASSWORD_PROTECTED,
+      country_code: country || undefined,
       peers: 1
     });
   });

@@ -25,6 +25,8 @@ pub const MAX_MSG_BYTES: usize = 16 * 1024;
 const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 8;
 
+/// Concurrent hidden ping probes per room (see `In::Join.probe`).
+const MAX_PROBES_PER_ROOM: usize = 8;
 const OUTBOUND_QUEUE: usize = 256;
 const MSG_BURST: f64 = 60.0;
 const MSG_RATE: f64 = 30.0;
@@ -127,6 +129,11 @@ struct Room {
     host_id: String,
     host: Tx,
     guests: HashMap<String, Tx>,
+    /// Hidden ping-probe sockets (connect-screen list): they negotiate
+    /// ICE with the host like guests, but are not guests — they do not
+    /// count as participants, do not consume guest slots, and hosts
+    /// must not show or bridge them.
+    probes: HashMap<String, Tx>,
     last_seen: Instant,
     /// Opt-in public listing (`GET /rooms`): private by default, so the
     /// room code stays a secret capability unless the host publishes it.
@@ -135,6 +142,9 @@ struct Room {
     /// may be empty — clients fall back to showing the code).
     name: String,
     password_protected: bool,
+    /// Host-reported ISO country code for the flag in the public
+    /// listing ('' = unknown; see `clean_country_code`).
+    country_code: String,
     /// Participant count reported by the host (its embedded room server
     /// sees LAN-direct peers the signaling server cannot). Falls back to
     /// host + signaling guests when the host never reported one.
@@ -150,6 +160,9 @@ struct Conns {
 pub struct AppState {
     rooms: Mutex<HashMap<String, Room>>,
     limiter: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Separate registration bucket for ping probes, so probing the
+    /// listing cannot eat the quota a real host/join needs.
+    probe_limiter: Mutex<HashMap<String, (u32, Instant)>>,
     conns: Mutex<Conns>,
     cfg: Config,
 }
@@ -219,13 +232,22 @@ impl AppState {
 
     fn allow(&self, ip: &str) -> bool {
         let mut m = self.limiter.lock().unwrap();
+        Self::allow_in(&mut m, ip, self.cfg.rate_per_min)
+    }
+
+    fn allow_probe(&self, ip: &str) -> bool {
+        let mut m = self.probe_limiter.lock().unwrap();
+        Self::allow_in(&mut m, ip, self.cfg.rate_per_min)
+    }
+
+    fn allow_in(m: &mut HashMap<String, (u32, Instant)>, ip: &str, limit: u32) -> bool {
         let now = Instant::now();
         let e = m.entry(ip.to_string()).or_insert((0, now));
         if now.duration_since(e.1) > Duration::from_secs(60) {
             *e = (0, now);
         }
         e.0 += 1;
-        e.0 <= self.cfg.rate_per_min
+        e.0 <= limit
     }
 }
 
@@ -233,6 +255,7 @@ pub fn new_state(cfg: Config) -> Arc<AppState> {
     Arc::new(AppState {
         rooms: Mutex::new(HashMap::new()),
         limiter: Mutex::new(HashMap::new()),
+        probe_limiter: Mutex::new(HashMap::new()),
         conns: Mutex::new(Conns::default()),
         cfg,
     })
@@ -263,6 +286,11 @@ pub fn spawn_cleaner(state: Arc<AppState>) {
             }
             state
                 .limiter
+                .lock()
+                .unwrap()
+                .retain(|_, v| now.duration_since(v.1) <= Duration::from_secs(60));
+            state
+                .probe_limiter
                 .lock()
                 .unwrap()
                 .retain(|_, v| now.duration_since(v.1) <= Duration::from_secs(60));
@@ -339,6 +367,7 @@ async fn public_rooms(State(st): State<Arc<AppState>>) -> impl IntoResponse {
                     "code": code,
                     "name": r.name,
                     "password_protected": r.password_protected,
+                    "country_code": r.country_code,
                     "peers": r.peers_reported.unwrap_or(r.guests.len() + 1),
                 })
             })
@@ -366,6 +395,18 @@ async fn public_rooms(State(st): State<Arc<AppState>>) -> impl IntoResponse {
 
 /// Sanitize a host-supplied room name for public display: strip control
 /// characters and cap the length (chars, so multibyte names are safe).
+/// Validate a host-reported country code for the public listing:
+/// exactly two ASCII letters, uppercased. 'XX' ("unknown" in lookup
+/// services) and anything else become '' (no flag shown).
+fn clean_country_code(code: &str) -> String {
+    let code = code.trim().to_ascii_uppercase();
+    if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) && code != "XX" {
+        code
+    } else {
+        String::new()
+    }
+}
+
 fn clean_name(name: &str) -> String {
     let cleaned: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
     cleaned.trim().to_string()
@@ -464,6 +505,11 @@ enum In {
         name: Option<String>,
         #[serde(default)]
         password_protected: bool,
+        /// Host-reported ISO country code for the listing flag.
+        /// Self-reported (the listing metadata already is); validated
+        /// by `clean_country_code`.
+        #[serde(default)]
+        country_code: Option<String>,
         #[serde(default)]
         peers: Option<usize>,
         /// App version for update notices. Absent on older clients:
@@ -481,11 +527,21 @@ enum In {
         #[serde(default)]
         password_protected: Option<bool>,
         #[serde(default)]
+        country_code: Option<String>,
+        #[serde(default)]
         peers: Option<usize>,
     },
     Join {
         room: String,
         peer_id: String,
+        /// Hidden ping probe from the connect-screen server list: the
+        /// host still negotiates ICE (so the prober measures the real
+        /// direct/TURN round-trip), but the host is told via
+        /// `peer_joined.probe` not to list or bridge this peer, and
+        /// the probe neither counts as a participant nor consumes a
+        /// guest slot.
+        #[serde(default)]
+        probe: bool,
         /// App version for update notices (see Host).
         #[serde(default)]
         client_version: Option<String>,
@@ -617,10 +673,20 @@ fn cleanup(st: &AppState, role: &Role) {
         }
         Role::Guest { room, peer_id } => {
             if let Some(r) = rooms.get_mut(room) {
-                if r.guests.remove(peer_id).is_some() {
+                // `probe` tells the host whether the departing peer was
+                // a hidden ping probe (its pairing closes either way,
+                // it was just never listed/bridged).
+                let was_probe = if r.guests.remove(peer_id).is_some() {
+                    Some(false)
+                } else if r.probes.remove(peer_id).is_some() {
+                    Some(true)
+                } else {
+                    None
+                };
+                if let Some(probe) = was_probe {
                     push(
                         &r.host,
-                        json!({"type":"peer_left","peer_id":peer_id}).to_string(),
+                        json!({"type":"peer_left","peer_id":peer_id,"probe":probe}).to_string(),
                     );
                 }
             }
@@ -643,6 +709,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             public,
             name,
             password_protected,
+            country_code,
             peers,
             client_version,
         } => {
@@ -678,10 +745,12 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                     host_id: peer_id.clone(),
                     host: tx.clone(),
                     guests: HashMap::new(),
+                    probes: HashMap::new(),
                     last_seen: Instant::now(),
                     public,
                     name: clean_name(name.as_deref().unwrap_or("")),
                     password_protected,
+                    country_code: clean_country_code(country_code.as_deref().unwrap_or("")),
                     peers_reported: peers.map(|p| p.clamp(1, 100_000)),
                 },
             );
@@ -697,6 +766,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             public,
             name,
             password_protected,
+            country_code,
             peers,
         } => {
             let room_code = match role {
@@ -717,6 +787,9 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 if let Some(password_protected) = password_protected {
                     r.password_protected = password_protected;
                 }
+                if let Some(country_code) = country_code {
+                    r.country_code = clean_country_code(&country_code);
+                }
                 if let Some(peers) = peers {
                     r.peers_reported = Some(peers.clamp(1, 100_000));
                 }
@@ -726,6 +799,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
         In::Join {
             room,
             peer_id,
+            probe,
             client_version,
         } => {
             if !matches!(role, Role::None) {
@@ -736,7 +810,14 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 err(tx, "invalid peer_id");
                 return;
             }
-            if !st.allow(ip) {
+            // Probes draw from their own bucket: measuring the listing
+            // must not lock a real join out of the shared quota.
+            let allowed = if probe {
+                st.allow_probe(ip)
+            } else {
+                st.allow(ip)
+            };
+            if !allowed {
                 err(tx, "rate limited");
                 return;
             }
@@ -755,22 +836,36 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                     return;
                 }
             };
-            if r.guests.len() >= st.cfg.max_guests {
-                err(tx, "room full");
-                return;
-            }
-            if r.host_id == peer_id || r.guests.contains_key(&peer_id) {
+            if r.host_id == peer_id
+                || r.guests.contains_key(&peer_id)
+                || r.probes.contains_key(&peer_id)
+            {
                 err(tx, "peer_id taken");
                 return;
             }
-            r.guests.insert(peer_id.clone(), tx.clone());
+            if probe {
+                if r.probes.len() >= MAX_PROBES_PER_ROOM {
+                    err(tx, "probe limit");
+                    return;
+                }
+                r.probes.insert(peer_id.clone(), tx.clone());
+            } else {
+                if r.guests.len() >= st.cfg.max_guests {
+                    err(tx, "room full");
+                    return;
+                }
+                r.guests.insert(peer_id.clone(), tx.clone());
+            }
             push(
                 tx,
-                json!({"type":"joined","room":code,"peers":[r.host_id]}).to_string(),
+                json!({"type":"joined","room":code,"peers":[r.host_id],"probe":probe}).to_string(),
             );
+            // Older hosts ignore the extra `probe` field and treat a
+            // prober as a brief ordinary guest (it closes right after
+            // measuring) — acceptable degradation, new hosts hide it.
             push(
                 &r.host,
-                json!({"type":"peer_joined","peer_id":peer_id}).to_string(),
+                json!({"type":"peer_joined","peer_id":peer_id,"probe":probe}).to_string(),
             );
             drop(rooms);
             maybe_update_notice(st, tx, client_version.as_deref());
@@ -800,7 +895,10 @@ fn forward(st: &AppState, tx: &Tx, role: &Role, kind: &str, to: String, data: Va
                     return;
                 }
             };
-            (r.guests.get(&to), peer_id.clone())
+            (
+                r.guests.get(&to).or_else(|| r.probes.get(&to)),
+                peer_id.clone(),
+            )
         }
         Role::Guest { room, peer_id } => {
             let r = match rooms.get(room) {

@@ -45,6 +45,9 @@ export interface DiscoveredServer {
   name: string;
   password_protected: boolean;
   peers: number;
+  /** Round-trip of the Rust scan's `GET /health` probe, in ms. Absent
+   * when the payload predates the field. */
+  ping_ms?: number | null;
   version: number;
   /** Per-process server instance id (empty for older servers): the same
    * server answering on several interface addresses shares one id. */
@@ -113,8 +116,13 @@ const PROTOCOL_VERSION = 2;
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
-  hostStart: (port: number, password: string | null, name: string | null) =>
-    invoke<number>('host_start', { port, password, name }),
+  hostStart: (
+    port: number,
+    password: string | null,
+    name: string | null,
+    clientId: string | null
+  ) =>
+    invoke<number>('host_start', { port, password, name, clientId }),
   hostStop: () => invoke<void>('host_stop'),
   connect: (
     addr: string,

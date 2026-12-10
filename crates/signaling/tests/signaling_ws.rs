@@ -270,7 +270,7 @@ async fn public_rooms_lists_only_published_rooms() {
     let mut h = connect(addr).await;
     send(
         &mut h,
-        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"peers":3}),
+        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"country_code":"ru","peers":3}),
     )
     .await;
     let m = recv(&mut h).await;
@@ -285,6 +285,8 @@ async fn public_rooms_lists_only_published_rooms() {
         "password flag missing: {page}"
     );
     assert!(page.contains("\"peers\":3"), "peers missing: {page}");
+    // Host-reported country is normalized to uppercase ISO alpha-2.
+    assert!(page.contains("\"country_code\":\"RU\""), "country missing: {page}");
     assert!(
         !page.contains(&private_code),
         "private room must not be listed: {page}"
@@ -325,6 +327,88 @@ async fn host_update_toggles_public_listing_and_peers() {
     send(&mut h, json!({"type":"update","public":false})).await;
     let page = eventually(addr, |p| !p.contains(&code)).await;
     assert!(!page.contains(&code), "room listed after unpublish: {page}");
+}
+
+#[tokio::test]
+async fn public_country_code_is_validated_on_update() {
+    let addr = start().await;
+    let mut h = connect(addr).await;
+    send(
+        &mut h,
+        json!({"type":"host","peer_id":"host-1","public":true,"country_code":"k1"}),
+    )
+    .await;
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "hosted");
+    // Junk codes normalize to '' (no flag), never echoed raw.
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains("\"country_code\":\"\""), "junk country kept: {page}");
+
+    send(&mut h, json!({"type":"update","country_code":" de "})).await;
+    let page = eventually(addr, |p| p.contains("\"country_code\":\"DE\"")).await;
+    assert!(page.contains("\"country_code\":\"DE\""), "country update missing: {page}");
+
+    send(&mut h, json!({"type":"update","country_code":"XX"})).await;
+    let page = eventually(addr, |p| p.contains("\"country_code\":\"\"")).await;
+    assert!(page.contains("\"country_code\":\"\""), "XX must clear country: {page}");
+}
+
+#[tokio::test]
+async fn ping_probe_is_not_a_guest() {
+    let cfg = Config {
+        max_guests: 1,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let mut h = connect(addr).await;
+    send(&mut h, json!({"type":"host","peer_id":"host-1","public":true})).await;
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "hosted");
+    let code = m["room"].as_str().unwrap().to_string();
+
+    // Hidden probe join: host is told, with probe:true, that this is
+    // not a real guest (hosts must neither list nor bridge it).
+    let mut probe = connect(addr).await;
+    send(
+        &mut probe,
+        json!({"type":"join","room":code,"peer_id":"probe-1","probe":true}),
+    )
+    .await;
+    let j = recv(&mut probe).await;
+    assert_eq!(j["type"], "joined");
+    assert_eq!(j["probe"], true);
+    let p = recv(&mut h).await;
+    assert_eq!(p["type"], "peer_joined");
+    assert_eq!(p["peer_id"], "probe-1");
+    assert_eq!(p["probe"], true);
+
+    // The probe consumes no guest slot: a real guest still fits the
+    // max_guests=1 room, and neither counts the probe as a participant.
+    let _g = guest(addr, &code, "guest-1", &mut h).await;
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains("\"peers\":2"), "probe counted as peer: {page}");
+
+    // ICE signaling forwards in both directions for the probe.
+    send(
+        &mut probe,
+        json!({"type":"candidate","to":"host-1","data":{"c":9}}),
+    )
+    .await;
+    let c = recv(&mut h).await;
+    assert_eq!(c["type"], "candidate");
+    assert_eq!(c["from"], "probe-1");
+    assert_eq!(c["data"]["c"], 9);
+    send(&mut h, json!({"type":"answer","to":"probe-1","data":{"a":1}})).await;
+    let a = recv(&mut probe).await;
+    assert_eq!(a["type"], "answer");
+    assert_eq!(a["from"], "host-1");
+
+    // Disconnecting reports the probe departure with probe:true.
+    drop(probe);
+    let left = recv(&mut h).await;
+    assert_eq!(left["type"], "peer_left");
+    assert_eq!(left["peer_id"], "probe-1");
+    assert_eq!(left["probe"], true);
 }
 
 async fn eventually<F: Fn(&str) -> bool>(addr: SocketAddr, ok: F) -> String {

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  countryDisplayName,
+  countryFlagEmoji,
   extractRoomCodeInput,
   isPlausibleFileUrl,
   isPrivateLanHost,
+  normalizeCountryCode,
   passwordProof,
   safeAvatar
 } from './safe';
@@ -77,6 +80,31 @@ describe('extractRoomCodeInput', () => {
   it('leaves plain codes untouched', () => {
     expect(extractRoomCodeInput('K7QX-9M2P')).toBe('K7QX-9M2P');
     expect(extractRoomCodeInput(' k7qx 9m2p ')).toBe('k7qx 9m2p');
+  });
+});
+
+describe('country codes and flags', () => {
+  it('normalizes case and rejects unusable codes', () => {
+    expect(normalizeCountryCode('ru')).toBe('RU');
+    expect(normalizeCountryCode(' Us ')).toBe('US');
+    for (const bad of ['', 'R', 'RUS', 'R1', 'XX', 'xx', '🚩', null, undefined, 42]) {
+      expect(normalizeCountryCode(bad), String(bad)).toBe('');
+    }
+  });
+
+  it('builds regional-indicator flag emoji', () => {
+    expect(countryFlagEmoji('RU')).toBe('🇷🇺');
+    expect(countryFlagEmoji('us')).toBe('🇺🇸');
+    expect(countryFlagEmoji('DE')).toBe('🇩🇪');
+    expect(countryFlagEmoji('')).toBe('');
+    expect(countryFlagEmoji('XX')).toBe('');
+    expect(countryFlagEmoji('RUSSIA')).toBe('');
+  });
+
+  it('resolves a localized display name with code fallback shape', () => {
+    expect(countryDisplayName('RU')).toContain('Росси');
+    expect(countryDisplayName('')).toBe('');
+    expect(countryDisplayName('nope')).toBe('');
   });
 });
 

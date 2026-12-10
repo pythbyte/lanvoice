@@ -45,6 +45,9 @@ pub struct DiscoveredServer {
     pub name: String,
     pub password_protected: bool,
     pub peers: usize,
+    /// Round-trip of the `/health` probe that verified this server, in
+    /// milliseconds — the ping shown in the connect-screen list.
+    pub ping_ms: Option<u64>,
     pub version: u64,
     /// Per-process server instance id (empty for servers too old to
     /// advertise one): one server bound to 0.0.0.0 answers on every
@@ -128,10 +131,14 @@ async fn probe_health(
     probe_timeout: Duration,
 ) -> Option<DiscoveredServer> {
     let url = format!("http://{ip}:{port}/health");
+    let started = std::time::Instant::now();
     let resp = match timeout(probe_timeout, client.get(&url).send()).await {
         Ok(Ok(resp)) if resp.status().is_success() => resp,
         _ => return None,
     };
+    // Headers arrived: TCP connect + HTTP round-trip to this host is
+    // the value the server list shows as its ping.
+    let ping_ms = Some(started.elapsed().as_millis() as u64);
     let text = match timeout(probe_timeout, resp.text()).await {
         Ok(Ok(text)) => text,
         _ => return None,
@@ -152,6 +159,7 @@ async fn probe_health(
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         peers: value.get("peers").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+        ping_ms,
         version: value.get("version").and_then(|v| v.as_u64()).unwrap_or(0),
         instance_id: value
             .get("id")
@@ -341,6 +349,7 @@ pub async fn host_start(
     port: u16,
     password: Option<String>,
     name: Option<String>,
+    client_id: Option<String>,
 ) -> Result<u16, String> {
     if state.host.lock().unwrap().is_some() {
         return Err("Сервер уже запущен".into());
@@ -353,7 +362,10 @@ pub async fn host_start(
     let id = state.host_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     *state.host.lock().unwrap() = Some(HostHandle { id, _stop: tx });
     tauri::async_runtime::spawn(async move {
-        let _ = server::serve(listener, password, name, async move {
+        // The launching client's stable id designates the room admin:
+        // only a peer whose Hello carries it gets admin — connecting
+        // first (or staying longest) confers nothing.
+        let _ = server::serve(listener, password, name, client_id, async move {
             let _ = rx.await;
         })
         .await;
@@ -560,6 +572,7 @@ mod tests {
             name: "LanVoice".to_string(),
             password_protected: false,
             peers: 0,
+            ping_ms: None,
             version: 2,
             instance_id: instance_id.to_string(),
         }

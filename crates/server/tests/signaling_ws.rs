@@ -16,12 +16,33 @@ use tokio_tungstenite::{
 type Socket = WebSocketStream<TcpStream>;
 
 async fn start(password: Option<&str>, name: Option<&str>) -> SocketAddr {
+    start_inner(password, name, None).await
+}
+
+/// Bare server with a launch-time designated admin client_id.
+async fn start_with_admin(admin_client_id: &str) -> SocketAddr {
+    start_inner(None, None, Some(admin_client_id)).await
+}
+
+async fn start_inner(
+    password: Option<&str>,
+    name: Option<&str>,
+    admin_client_id: Option<&str>,
+) -> SocketAddr {
     let listener = server::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let password = password.map(String::from);
     let name = name.map(String::from);
+    let admin_client_id = admin_client_id.map(String::from);
     tokio::spawn(async move {
-        let _ = server::serve(listener, password, name, std::future::pending::<()>()).await;
+        let _ = server::serve(
+            listener,
+            password,
+            name,
+            admin_client_id,
+            std::future::pending::<()>(),
+        )
+        .await;
     });
     addr
 }
@@ -56,6 +77,28 @@ async fn next_text(socket: &mut Socket) -> String {
         Ok(Some(Ok(Wire::Text(text)))) => text,
         other => panic!("unexpected frame: {other:?}"),
     }
+}
+
+fn hello_text_as(name: &str, client_id: &str) -> String {
+    Envelope::encode(&Message::Hello {
+        name: name.into(),
+        proof: None,
+        avatar: None,
+        about: String::new(),
+        color: String::new(),
+        client_id: client_id.into(),
+    })
+}
+
+/// Open-room handshake carrying a stable client_id (admin tests).
+async fn handshake_as(addr: SocketAddr, name: &str, client_id: &str) -> (Socket, String) {
+    let mut socket = connect(addr).await;
+    socket
+        .send(Wire::Text(hello_text_as(name, client_id)))
+        .await
+        .unwrap();
+    let reply = next_text(&mut socket).await;
+    (socket, reply)
 }
 
 async fn handshake(addr: SocketAddr, password: Option<&str>) -> (Socket, String) {
@@ -179,6 +222,53 @@ async fn state_changes_are_sent_as_lightweight_peer_state() {
     let update = next_text(&mut a).await;
     assert!(update.contains("\"type\":\"peer_state\""), "got: {update}");
     assert!(!update.contains("\"avatar\""), "got: {update}");
+}
+
+#[tokio::test]
+async fn bare_server_first_joiner_is_not_admin() {
+    // No designated admin at launch: connecting first to the empty
+    // server grants nothing, to anyone.
+    let addr = start(None, None).await;
+    let (_a, welcome_a) = handshake_as(addr, "First", "first-client-1").await;
+    assert!(welcome_a.contains("\"admin\":false"), "got: {welcome_a}");
+    let (_b, welcome_b) = handshake_as(addr, "Second", "second-client-2").await;
+    assert!(!welcome_b.contains("\"admin\":true"), "got: {welcome_b}");
+}
+
+#[tokio::test]
+async fn designated_client_is_admin_even_joining_second_and_no_promotion() {
+    let addr = start_with_admin("host-client-1").await;
+
+    // A guest arriving first is not admin for being first.
+    let (mut guest, welcome_guest) = handshake_as(addr, "Guest", "guest-client-1").await;
+    assert!(
+        welcome_guest.contains("\"admin\":false"),
+        "got: {welcome_guest}"
+    );
+
+    // The designated client is admin whenever it joins.
+    let (host, welcome_host) = handshake_as(addr, "Hosty", "host-client-1").await;
+    assert!(welcome_host.contains("\"admin\":true"), "got: {welcome_host}");
+    let joined = next_text(&mut guest).await;
+    assert!(joined.contains("\"admin\":true"), "got: {joined}");
+
+    // Host leaves: nobody is promoted in its place.
+    drop(host);
+    let left = next_text(&mut guest).await;
+    assert!(left.contains("\"type\":\"peer_left\""), "got: {left}");
+    let (_late, welcome_late) = handshake_as(addr, "Late", "late-client-2").await;
+    assert!(
+        !welcome_late.contains("\"admin\":true"),
+        "late joiner promoted or guest kept admin: {welcome_late}"
+    );
+
+    // The designated client reclaims admin on rejoin (same client_id,
+    // fresh session id).
+    let (_host2, welcome_host2) = handshake_as(addr, "Hosty", "host-client-1").await;
+    assert!(
+        welcome_host2.contains("\"admin\":true"),
+        "designated admin did not reclaim: {welcome_host2}"
+    );
 }
 
 #[tokio::test]

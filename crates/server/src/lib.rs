@@ -85,7 +85,6 @@ const AVATAR_PREFIXES: [&str; 4] = [
 struct Peer {
     info: PeerInfo,
     tx: Tx,
-    seq: u64,
     kick: Arc<Notify>,
 }
 
@@ -233,7 +232,14 @@ struct Hub {
     channels: Vec<ChannelInfo>,
     password: Option<String>,
     name: String,
-    next_seq: u64,
+    /// Stable client_id designated as admin at server launch (the
+    /// desktop host passes its own when it starts the embedded
+    /// server). None = this server has no admin: a bare/standalone
+    /// (or bridge-fronted) server never promotes whoever happens to
+    /// connect first. When the designated admin disconnects the role
+    /// stays vacant until the same client_id rejoins — it is never
+    /// handed to the longest-present peer.
+    admin_client_id: Option<String>,
     /// Music rooms by channel id; created lazily on the first enqueue.
     music: HashMap<String, MusicRoom>,
 }
@@ -250,7 +256,11 @@ struct Shared {
 }
 
 impl Hub {
-    fn new(password: Option<String>, name: Option<String>) -> Self {
+    fn new(
+        password: Option<String>,
+        name: Option<String>,
+        admin_client_id: Option<String>,
+    ) -> Self {
         let channel = |id: &str, name: &str| ChannelInfo {
             id: id.into(),
             name: name.into(),
@@ -268,9 +278,17 @@ impl Hub {
                     cleaned
                 }
             },
-            next_seq: 0,
+            admin_client_id: admin_client_id
+                .map(clean_client_id)
+                .filter(|id| !id.is_empty()),
             music: HashMap::new(),
         }
+    }
+
+    /// Admin is a launch-time designation matched against the stable
+    /// client_id from Hello — never first-come or longest-present.
+    fn is_admin_client(&self, client_id: &str) -> bool {
+        !client_id.is_empty() && self.admin_client_id.as_deref() == Some(client_id)
     }
 
     fn send_to(&self, id: &str, msg: &Message) {
@@ -791,12 +809,13 @@ pub async fn serve(
     listener: TcpListener,
     password: Option<String>,
     server_name: Option<String>,
+    admin_client_id: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let tcp_port = listener.local_addr().map(|a| a.port()).unwrap_or(7777);
     let (stop_tx, stop_rx) = watch::channel(false);
     let shared = Shared {
-        hub: Arc::new(Mutex::new(Hub::new(password, server_name))),
+        hub: Arc::new(Mutex::new(Hub::new(password, server_name, admin_client_id))),
         stop: stop_rx,
         id: uuid::Uuid::new_v4().simple().to_string(),
         failures: Arc::new(Mutex::new(HashMap::new())),
@@ -1005,20 +1024,20 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
                 avatar,
                 about,
                 color,
-                admin: hub.peers.is_empty(),
+                // Only the client designated at launch (by stable
+                // client_id) is admin — connecting first to an empty
+                // server confers nothing.
+                admin: hub.is_admin_client(&client_id),
                 server_muted: false,
                 client_id,
             };
             let peers: Vec<PeerInfo> = hub.peers.values().map(|p| p.info.clone()).collect();
             hub.broadcast(&Message::PeerJoined { peer: info.clone() }, |_| true);
-            let seq = hub.next_seq;
-            hub.next_seq += 1;
             hub.peers.insert(
                 id.clone(),
                 Peer {
                     info,
                     tx: tx.clone(),
-                    seq,
                     kick: kick.clone(),
                 },
             );
@@ -1122,27 +1141,14 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
 
 fn remove(shared: &Shared, id: &str) {
     let mut hub = shared.hub.lock().unwrap();
-    let Some(gone) = hub.peers.remove(id) else {
+    if hub.peers.remove(id).is_none() {
         return;
-    };
+    }
     hub.broadcast(&Message::PeerLeft { id: id.into() }, |_| true);
-    if !gone.info.admin {
-        return;
-    }
-    let next = hub
-        .peers
-        .values()
-        .min_by_key(|p| p.seq)
-        .map(|p| p.info.id.clone());
-    if let Some(next) = next {
-        let promoted = hub.peers.get_mut(&next).map(|p| {
-            p.info.admin = true;
-            p.info.clone()
-        });
-        if let Some(peer) = promoted {
-            hub.broadcast(&Message::PeerUpdated { peer }, |_| true);
-        }
-    }
+    // No succession: if the designated admin left, the role stays
+    // vacant until that same client_id rejoins. Promoting the
+    // longest-present peer would hand host powers to whoever merely
+    // stayed connected (or connected first to a bare server).
 }
 
 fn handle(shared: &Shared, id: &str, msg: Message) {
@@ -1424,6 +1430,7 @@ mod tests {
             hub: Arc::new(Mutex::new(Hub::new(
                 Some("secret".into()),
                 Some("Игровая".into()),
+                None,
             ))),
             stop,
             id: "test-instance".to_string(),
@@ -1549,7 +1556,7 @@ mod tests {
         // Leak the sender: the receiver must outlive the test without
         // `changed()` reporting closure (spawned timers never look).
         std::mem::forget(_stop_tx);
-        let mut hub = Hub::new(None, None);
+        let mut hub = Hub::new(None, None, None);
         let mut rxs = Vec::new();
         for (i, (id, admin, client_id)) in peers.iter().enumerate() {
             let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
@@ -1570,7 +1577,6 @@ mod tests {
                         client_id: client_id.to_string(),
                     },
                     tx,
-                    seq: i as u64,
                     kick: Arc::new(Notify::new()),
                 },
             );

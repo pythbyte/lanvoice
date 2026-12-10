@@ -54,6 +54,7 @@ import {
 } from './rtc';
 import {
   ADAPT_MAX_LEVEL,
+  experimentalFeaturesEnabled,
   resolveScreenQuality,
   settings,
   type ScreenQuality,
@@ -402,8 +403,16 @@ export function musicControl(action: string, itemId = ''): void {
 }
 
 /** Toggle local listening ("Слушать"). The click doubles as the user
- * gesture YouTube autoplay policies need. */
+ * gesture YouTube autoplay policies need. The whole YouTube/music
+ * integration is gated by Settings → «Экспериментальные функции»
+ * (inside developer mode): while disabled, listening can never turn
+ * on through any path. */
 export function setMusicListening(on: boolean): void {
+  if (on && !experimentalFeaturesEnabled(settings.get())) {
+    musicListening.set(false);
+    engineSetListening(false);
+    return;
+  }
   musicListening.set(on);
   engineSetListening(on);
 }
@@ -1655,9 +1664,32 @@ export async function init(): Promise<void> {
   if (started) return;
   started = true;
   setMusicHandlers({ onEnded: onMusicEnded, onError: onMusicPlayerError });
-  // Pre-download the yt-dlp extractor now (first run only; cached after),
-  // so the first track in a room never waits on an 18 MB download.
-  void ipc.ytWarmup().catch(() => undefined);
+  // The YouTube integration (incl. the yt-dlp download) runs only
+  // while experimental features are enabled inside developer mode.
+  // Warm the extractor when they are (first run only; cached after),
+  // so the first track in a room never waits on an 18 MB download;
+  // disabling them mid-session stops local playback and leaves the
+  // music view.
+  let ytWarmed = false;
+  let experimentalOn = experimentalFeaturesEnabled(settings.get());
+  const warmYt = () => {
+    if (ytWarmed) return;
+    ytWarmed = true;
+    void ipc.ytWarmup().catch(() => undefined);
+  };
+  if (experimentalOn) warmYt();
+  settings.subscribe((s) => {
+    const on = experimentalFeaturesEnabled(s);
+    if (on === experimentalOn) return;
+    experimentalOn = on;
+    if (on) {
+      warmYt();
+    } else {
+      musicListening.set(false);
+      engineSetListening(false);
+      if (chatView.get() === 'music') chatView.set('channel');
+    }
+  });
   void syncDownloadDir();
   await ipc.onMessage((env, generation) => {
     queue = queue
@@ -1771,7 +1803,14 @@ async function resolveConnectAddr(
     let startedHere = false;
     let port = o.port;
     try {
-      port = await ipc.hostStart(o.port, o.password || null, o.serverName || null);
+      port = await ipc.hostStart(
+        o.port,
+        o.password || null,
+        o.serverName || null,
+        // Designates this client (by stable client_id) as the room
+        // admin on the embedded server we are about to start.
+        settings.get().clientId
+      );
       startedHere = true;
     } catch (e) {
       if (!String(e).includes('Сервер уже запущен')) throw e;

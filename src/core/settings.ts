@@ -60,6 +60,10 @@ export interface Settings {
    * wizard, full profile reset). Off by default; everything debug stays
    * hidden until the user enables it in Settings. */
   developerMode: boolean;
+  /** Experimental features gate (only reachable with developerMode on):
+   * currently the YouTube shared-music player. Hidden UI and engine
+   * stay inert while this (or developerMode) is off. */
+  experimentalFeatures: boolean;
   /** Optional user-configured TURN server for relaying connections where
    * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = no relay:
    * only direct STUN/host candidates are used (see getIceServers in rtc.ts). */
@@ -152,6 +156,7 @@ const defaults: Settings = {
   onboardingDone: false,
   themePromptSeen: false,
   developerMode: false,
+  experimentalFeatures: false,
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
@@ -235,6 +240,7 @@ function load(): Settings {
       themePromptSeen:
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
       developerMode: bool('developerMode'),
+      experimentalFeatures: bool('experimentalFeatures'),
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
@@ -255,6 +261,13 @@ function load(): Settings {
   } catch {
     return { ...defaults, clientId: makeClientId() };
   }
+}
+
+/** Experimental features are available only inside developer mode:
+ * turning developer mode off hides them again even if the flag was
+ * previously enabled (the stored value itself is left untouched). */
+export function experimentalFeaturesEnabled(s: Settings): boolean {
+  return s.developerMode && s.experimentalFeatures;
 }
 
 export function resolveScreenQuality(s: Settings): ScreenQuality {
