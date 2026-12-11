@@ -58,6 +58,9 @@ fn corner_xy(mon: &Monitor, w: f64, h: f64, corner: &str) -> (i32, i32) {
     }
 }
 
+const OVERLAY_MIN: u32 = 64;
+const OVERLAY_MAX: u32 = 1600;
+
 /// Show without activating (Windows): the game keeps keyboard/mouse focus.
 #[cfg(windows)]
 fn show_no_activate(win: &WebviewWindow) -> Result<(), String> {
@@ -65,8 +68,7 @@ fn show_no_activate(win: &WebviewWindow) -> Result<(), String> {
     // Tauri hands back the `windows` crate's HWND wrapper; windows-sys
     // spells the same handle as a raw pointer.
     let hwnd = win.hwnd().map_err(|e| e.to_string())?;
-    let shown = unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE) };
-    let _ = shown;
+    unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE) };
     Ok(())
 }
 
@@ -86,8 +88,7 @@ fn hide_window(win: &WebviewWindow) -> Result<(), String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
     let _ = win.hide();
     let hwnd = win.hwnd().map_err(|e| e.to_string())?;
-    let hidden = unsafe { ShowWindow(hwnd.0, SW_HIDE) };
-    let _ = hidden;
+    unsafe { ShowWindow(hwnd.0, SW_HIDE) };
     Ok(())
 }
 
@@ -108,6 +109,8 @@ pub fn overlay_apply(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    let width = width.clamp(OVERLAY_MIN, OVERLAY_MAX);
+    let height = height.clamp(OVERLAY_MIN, OVERLAY_MAX);
     let win = window(&app)?;
     if !visible {
         let _ = win.set_ignore_cursor_events(true);
@@ -136,6 +139,8 @@ pub fn overlay_resize(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    let width = width.clamp(OVERLAY_MIN, OVERLAY_MAX);
+    let height = height.clamp(OVERLAY_MIN, OVERLAY_MAX);
     let win = window(&app)?;
     let mon = monitor(&win)?;
     let scale = mon.scale_factor();

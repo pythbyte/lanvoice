@@ -1,6 +1,8 @@
+import { getVersion } from '@tauri-apps/api/app';
 import { getIceServers } from './rtc';
-import { DEFAULT_SIGNALING_URL } from './settings';
-import { peers } from './state';
+import { DEFAULT_SIGNALING_URL, settings } from './settings';
+import { extractRoomCodeInput, normalizeCountryCode } from './safe';
+import { appUpdate, peers } from './state';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -25,6 +27,9 @@ export interface HostPublicMeta {
   public?: boolean;
   name?: string;
   passwordProtected?: boolean;
+  /** ISO country code override; when omitted and the room is public,
+   * the client's own country is looked up (see resolveHostCountryCode). */
+  countryCode?: string;
 }
 
 /** One room from the signaling server's public listing (`GET /rooms`). */
@@ -32,6 +37,8 @@ export interface PublicRoom {
   code: string;
   name: string;
   password_protected: boolean;
+  /** Host-reported ISO country code ('' = unknown, no flag shown). */
+  country_code: string;
   peers: number;
 }
 
@@ -45,6 +52,38 @@ interface SignalMsg {
   peers?: string[];
   data?: unknown;
   message?: string;
+  /** True on peer_joined/peer_left for a hidden connect-screen ping
+   * probe (see probeRoomPing): the host must not list or bridge it. */
+  probe?: boolean;
+  // update_available push fields (see crates/signaling/src/update.rs)
+  latest_version?: string;
+  min_supported_version?: string;
+  download_url?: string;
+  force?: boolean;
+}
+
+/** Bundle version reported to signaling for update notices. Resolved
+ * async at module load (authoritative under Tauri, rejects in a plain
+ * browser); sends before it lands omit the field, and the server sends
+ * no notice to version-less clients. */
+let appVersion = '';
+void getVersion()
+  .then((v) => {
+    appVersion = v;
+  })
+  .catch(() => undefined);
+
+/** Record a server `update_available` push (either socket flavour).
+ * Drives the UpdateNotice popup; dismissing it clears the store, the
+ * next host/join registration re-pushes. */
+function noteUpdateAvailable(m: SignalMsg): void {
+  if (!m.latest_version) return;
+  appUpdate.set({
+    latestVersion: m.latest_version,
+    minVersion: m.min_supported_version ?? '',
+    downloadUrl: m.download_url ?? '',
+    force: m.force === true
+  });
 }
 
 interface Link {
@@ -63,6 +102,10 @@ interface HostPairing extends Link {
   open: boolean;
   label: string;
   status: string;
+  /** Hidden connect-screen ping probe: negotiated like a guest but
+   * never listed in the invite dialog and never bridged to the local
+   * room server (the prober only reads its own ICE round-trip). */
+  probe: boolean;
 }
 
 interface DebugEntry {
@@ -236,11 +279,16 @@ function currentSignalingUrl(): string {
   return DEFAULT_SIGNALING_URL;
 }
 
-export function inviteLink(code: string): string {
-  // Deep link, not the signaling server's https landing page: opening it
-  // in a browser hands the code straight to the app (protocol handler),
-  // which joins the room by itself.
+export const LOCAL_ONLY_MESSAGE =
+  'Включён режим «только локальная сеть»: онлайн-комнаты по коду недоступны';
+
+export function deepInviteLink(code: string): string {
   return `lanvoice://join/${code}`;
+}
+
+export function inviteLink(code: string): string {
+  const base = signalingHttpBase();
+  return base ? `${base}/join/${code}` : deepInviteLink(code);
 }
 
 /** HTTP base of the signaling server derived from its WebSocket URL
@@ -263,6 +311,7 @@ function signalingHttpBase(): string | null {
  * signaling server without the endpoint (or an unreachable one) simply
  * yields no rooms, so LAN discovery is unaffected. */
 export async function listPublicRooms(): Promise<PublicRoom[]> {
+  if (settings.get().localNetworkOnly) return [];
   const base = signalingHttpBase();
   if (!base) return [];
   const ctrl = new AbortController();
@@ -286,6 +335,7 @@ export async function listPublicRooms(): Promise<PublicRoom[]> {
         code,
         name: typeof r.name === 'string' ? r.name.slice(0, 48) : '',
         password_protected: r.password_protected === true,
+        country_code: normalizeCountryCode(r.country_code),
         peers: Math.max(0, Math.min(100_000, Math.floor(peersRaw)))
       });
     }
@@ -298,16 +348,13 @@ export async function listPublicRooms(): Promise<PublicRoom[]> {
 }
 
 export function normalizeRoomCode(input: string): string | null {
-  const s = input.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const s = extractRoomCodeInput(input).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   if (s.length !== 8) return null;
   return `${s.slice(0, 4)}-${s.slice(4)}`;
 }
 
 function newId(): string {
-  const c = globalThis.crypto;
-  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
-  const part = () => Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
-  return `p-${Date.now().toString(36)}-${part()}${part()}`;
+  return crypto.randomUUID();
 }
 
 function humanError(message: string | undefined): string {
@@ -479,12 +526,56 @@ peers.subscribe((p) => {
   sendSignal(hostSock, { type: 'update', peers: count });
 });
 
-/** Publish/unpublish the hosted room in the public listing. */
+/** This host's own ISO country code, looked up once per app run from
+ * ipapi.co (`GET /country/` -> plain 'RU'). Only queried when the host
+ * publishes its room publicly — the flag is part of that listing, and
+ * the signaling server already sees this client's IP. Any failure
+ * (offline, blocked, unparseable) yields '' = no flag. */
+let hostCountryPromise: Promise<string> | null = null;
+function resolveHostCountryCode(): Promise<string> {
+  hostCountryPromise ??= (async () => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const res = await fetch('https://ipapi.co/country/', {
+        signal: ctrl.signal,
+        headers: { Accept: 'text/plain' }
+      });
+      if (!res.ok) return '';
+      return normalizeCountryCode(await res.text());
+    } catch {
+      return '';
+    } finally {
+      window.clearTimeout(timer);
+    }
+  })();
+  return hostCountryPromise;
+}
+
+let hostPublicSeq = 0;
+
+/** Publish/unpublish the hosted room in the public listing. The
+ * country lookup is async, so a generation counter keeps a slow
+ * lookup from a superseded toggle overwriting the latest state. */
 export function setHostPublic(isPublic: boolean): void {
   const cur = hostInvite.get();
   if (cur) hostInvite.set({ ...cur, public: isPublic });
   lastReportedPeers = roomPeerCount();
-  sendSignal(hostSock, { type: 'update', public: isPublic, peers: lastReportedPeers });
+  const seq = ++hostPublicSeq;
+  if (!isPublic) {
+    sendSignal(hostSock, { type: 'update', public: false, peers: lastReportedPeers });
+    return;
+  }
+  void (async () => {
+    const country_code = await resolveHostCountryCode();
+    if (seq !== hostPublicSeq) return;
+    sendSignal(hostSock, {
+      type: 'update',
+      public: true,
+      country_code: country_code || undefined,
+      peers: lastReportedPeers
+    });
+  })();
 }
 
 function publishHost(status?: string): void {
@@ -493,11 +584,13 @@ function publishHost(status?: string): void {
   hostInvite.set({
     ...cur,
     status: status ?? cur.status,
-    guests: [...hostPairings.values()].map((p) => ({
-      peerId: p.peerId,
-      label: p.label,
-      status: p.status
-    }))
+    guests: [...hostPairings.values()]
+      .filter((p) => !p.probe)
+      .map((p) => ({
+        peerId: p.peerId,
+        label: p.label,
+        status: p.status
+      }))
   });
 }
 
@@ -533,11 +626,11 @@ function bridgeToLocalServer(p: HostPairing): void {
   };
 }
 
-async function hostAddGuest(peerId: string): Promise<void> {
+async function hostAddGuest(peerId: string, probe = false): Promise<void> {
   if (hostPairings.has(peerId)) closeHostPairing(peerId);
   const pc = new RTCPeerConnection({ iceServers: getIceServers() });
   const dc = pc.createDataChannel('lanvoice-signaling', { ordered: true });
-  guestCounter += 1;
+  if (!probe) guestCounter += 1;
   const p: HostPairing = {
     ...newLink(pc),
     peerId,
@@ -545,8 +638,9 @@ async function hostAddGuest(peerId: string): Promise<void> {
     ws: null,
     wsQueue: [],
     open: false,
-    label: `Друг ${guestCounter}`,
-    status: 'Устанавливаем соединение…'
+    label: probe ? 'Проверка пинга' : `Друг ${guestCounter}`,
+    status: 'Устанавливаем соединение…',
+    probe
   };
   hostPairings.set(peerId, p);
   dbg('host', `guest ${peerId} joined, creating offer`);
@@ -577,6 +671,11 @@ async function hostAddGuest(peerId: string): Promise<void> {
   dc.onopen = () => {
     dbg('host', `${peerId}: datachannel OPEN`);
     p.open = true;
+    if (probe) {
+      // Hidden ping probe: ICE is up (that is what the prober came
+      // for); never bridge it to the room server or list it.
+      return;
+    }
     p.status = 'Подключён';
     publishHost();
     bridgeToLocalServer(p);
@@ -611,11 +710,14 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
       break;
     }
     case 'peer_joined':
-      if (m.peer_id) await hostAddGuest(m.peer_id);
+      if (m.peer_id) await hostAddGuest(m.peer_id, m.probe === true);
       break;
     case 'peer_left': {
       const p = m.peer_id ? hostPairings.get(m.peer_id) : undefined;
-      if (p && !p.open && m.peer_id) closeHostPairing(m.peer_id);
+      // A probe closes its signaling socket right after measuring —
+      // even with the DataChannel open its pairing must go away,
+      // unlike a real guest whose bridged session outlives signaling.
+      if (p && m.peer_id && (!p.open || p.probe)) closeHostPairing(m.peer_id);
       break;
     }
     case 'answer': {
@@ -628,6 +730,9 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
       if (p && m.data) await remoteCandidate(p, m.data as RTCIceCandidateInit);
       break;
     }
+    case 'update_available':
+      noteUpdateAvailable(m);
+      break;
     case 'error': {
       const text = humanError(m.message);
       dbg('host', `server error: ${m.message ?? '?'}`);
@@ -659,6 +764,7 @@ export async function startHosting(
   localWsUrl: string,
   meta: HostPublicMeta = {}
 ): Promise<string> {
+  if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
   const existing = hostInvite.get();
   if (hostSock && existing?.code) {
     hostLocalUrl = localWsUrl;
@@ -675,6 +781,14 @@ export async function startHosting(
     guests: [],
     public: meta.public ?? false
   });
+  // Start the country lookup now so it overlaps the signaling
+  // handshake; only a public room needs the flag.
+  const countryPromise =
+    meta.countryCode !== undefined
+      ? Promise.resolve(normalizeCountryCode(meta.countryCode))
+      : meta.public
+        ? resolveHostCountryCode()
+        : Promise.resolve('');
   const handler = serial(onHostMessage);
   let ws: WebSocket;
   try {
@@ -702,14 +816,19 @@ export async function startHosting(
       };
       // Older signaling servers ignore the extra fields (private room,
       // as before); newer ones record the public-listing metadata.
-      sendSignal(ws, {
-        type: 'host',
-        peer_id: hostPeerId,
-        public: meta.public ?? false,
-        name: meta.name ?? '',
-        password_protected: meta.passwordProtected ?? false,
-        peers: lastReportedPeers
-      });
+      void (async () => {
+        const countryCode = await countryPromise;
+        sendSignal(ws, {
+          type: 'host',
+          peer_id: hostPeerId,
+          public: meta.public ?? false,
+          name: meta.name ?? '',
+          password_protected: meta.passwordProtected ?? false,
+          country_code: countryCode || undefined,
+          peers: lastReportedPeers,
+          client_version: appVersion || undefined
+        });
+      })();
     });
   } catch (e) {
     closeInvite();
@@ -769,6 +888,7 @@ function closeGuest(): void {
 }
 
 export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void): Promise<void> {
+  if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
   const code = normalizeRoomCode(codeRaw);
   if (!code) throw new Error('Код должен состоять из 8 символов, например K7QX-9M2P');
   closeGuest();
@@ -866,6 +986,9 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       case 'peer_left':
         fail('Хост отключился');
         break;
+      case 'update_available':
+        noteUpdateAvailable(m);
+        break;
       case 'error':
         fail(humanError(m.message));
         break;
@@ -881,6 +1004,172 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
   });
   guestSock = ws;
   timer = window.setTimeout(() => fail('Время ожидания соединения истекло'), 30000);
-  sendSignal(ws, { type: 'join', room: code, peer_id: myId });
+  sendSignal(ws, { type: 'join', room: code, peer_id: myId, client_version: appVersion || undefined });
   await opened;
+}
+
+/** Generation counter invalidating in-flight ping probes (a rescan or
+ * an actual join supersedes them). */
+let probeGeneration = 0;
+
+export function cancelRoomProbes(): void {
+  probeGeneration += 1;
+}
+
+function probeRoundTripMs(entries: Array<Record<string, unknown>>): number | null {
+  let succeeded: number | null = null;
+  for (const s of entries) {
+    if (s.type !== 'candidate-pair' || s.state !== 'succeeded') continue;
+    const rtt = typeof s.currentRoundTripTime === 'number' ? s.currentRoundTripTime : null;
+    if (rtt === null || !Number.isFinite(rtt) || rtt < 0) continue;
+    if (s.nominated === true || s.selected === true) return rtt * 1000;
+    succeeded ??= rtt * 1000;
+  }
+  return succeeded;
+}
+
+/**
+ * Measure the round-trip to a public room's host for the connect
+ * screen list. This is a hidden ICE probe (`probe: true` join): the
+ * host negotiates connectivity checks exactly as for a real guest —
+ * so the number is the direct (or configured-TURN) path RTT a real
+ * join would get, unlike a signaling-server ping — but the host
+ * neither lists nor bridges the probe, the signaling server does not
+ * count it as a participant/guest, and nothing is sent over the
+ * DataChannel. Resolves null on any failure (unknown room, ICE
+ * failure, timeout, cancelled, older host that never opens): the
+ * list simply shows no ping. Never touches the real guest globals —
+ * a probe may run while the user joins a room for real.
+ */
+export async function probeRoomPing(codeRaw: string): Promise<number | null> {
+  if (settings.get().localNetworkOnly) return null;
+  const code = normalizeRoomCode(codeRaw);
+  if (!code) return null;
+  const generation = probeGeneration;
+  const myId = newId();
+  dbg('probe', `ping probe for room ${code}`);
+
+  return await new Promise<number | null>((resolve) => {
+    let settled = false;
+    let ws: WebSocket | null = null;
+    let pc: RTCPeerConnection | null = null;
+    let dc: RTCDataChannel | null = null;
+    let link: Link | null = null;
+    let hostId = '';
+    let overallTimer = 0;
+    let pollTimer = 0;
+
+    const finish = (ms: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(overallTimer);
+      window.clearInterval(pollTimer);
+      if (pc) stopPairWatch(pc, 'probe');
+      safeClose(dc);
+      safeClose(pc);
+      safeClose(ws);
+      pc = null;
+      dc = null;
+      ws = null;
+      link = null;
+      resolve(ms);
+    };
+    overallTimer = window.setTimeout(() => finish(null), 8000);
+
+    const cancelled = () => generation !== probeGeneration;
+
+    const startRttPoll = () => {
+      if (settled || pollTimer) return;
+      pollTimer = window.setInterval(() => {
+        if (settled) return;
+        if (cancelled() || !pc) {
+          finish(null);
+          return;
+        }
+        void (async () => {
+          try {
+            const ms = probeRoundTripMs(statEntries(await pc!.getStats()));
+            if (ms !== null) finish(ms);
+          } catch {
+            // Stats not ready yet; the overall timeout bounds this.
+          }
+        })();
+      }, 200);
+    };
+
+    const acceptOffer = async (offer: RTCSessionDescriptionInit, from: string) => {
+      const connection = new RTCPeerConnection({ iceServers: getIceServers() });
+      pc = connection;
+      const l = newLink(connection);
+      link = l;
+      hostId = from;
+      const send = (c: RTCIceCandidateInit) => {
+        sendSignal(ws, { type: 'candidate', to: hostId, data: c });
+      };
+      connection.onicecandidate = (e) => {
+        if (!e.candidate) return;
+        localCandidate(l, e.candidate.toJSON(), send);
+      };
+      connection.ondatachannel = (e) => {
+        dc = e.channel;
+        dc.onopen = () => startRttPoll();
+        dc.onclose = () => finish(null);
+      };
+      connection.onconnectionstatechange = () => {
+        if (cancelled()) finish(null);
+        else if (connection.connectionState === 'failed') finish(null);
+        else if (connection.connectionState === 'connected') startRttPoll();
+      };
+      try {
+        await applyRemote(l, offer);
+        const answer = await connection.createAnswer();
+        await connection.setLocalDescription(answer);
+        const local = connection.localDescription;
+        if (local) sendSignal(ws, { type: 'answer', to: hostId, data: local.toJSON() });
+        releaseLocal(l, send);
+      } catch {
+        finish(null);
+      }
+    };
+
+    const handler = serial(async (m) => {
+      if (settled) return;
+      if (cancelled()) {
+        finish(null);
+        return;
+      }
+      switch (m.type) {
+        case 'offer':
+          if (m.from && m.data) await acceptOffer(m.data as RTCSessionDescriptionInit, m.from);
+          break;
+        case 'candidate':
+          if (link && m.data) await remoteCandidate(link, m.data as RTCIceCandidateInit);
+          break;
+        case 'peer_left':
+        case 'error':
+          finish(null);
+          break;
+        default:
+          break;
+      }
+    });
+
+    void (async () => {
+      try {
+        ws = await openSignal(handler, () => finish(null));
+      } catch {
+        finish(null);
+        return;
+      }
+      if (settled) {
+        safeClose(ws);
+        return;
+      }
+      if (cancelled()) {
+        finish(null);
+        return;
+      }
+      sendSignal(ws, { type: 'join', room: code, peer_id: myId, probe: true });
+    })();
+  });
 }

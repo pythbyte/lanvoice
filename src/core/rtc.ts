@@ -52,6 +52,7 @@ const STUN_ONLY_SERVERS: RTCIceServer[] = [
  * time, so changing the setting applies to the next connection. */
 export function getIceServers(): RTCIceServer[] {
   const s = settings.get();
+  if (s.localNetworkOnly) return [];
   const url = s.turnUrl.trim();
   if (!url) return [...STUN_ONLY_SERVERS];
   const server: RTCIceServer = { urls: url };
@@ -422,6 +423,11 @@ class PeerLink {
       screen: emptyTrackStats()
     };
     let candidateRttMs: number | null = null;
+    // Any succeeded pair's RTT, kept as a fallback below: individual polls
+    // (notably on relay routes / around renegotiation) can report the live
+    // pair without nominated/selected flags, and dropping to null there made
+    // the channel ping badge blink out on an otherwise stable link.
+    let succeededRttMs: number | null = null;
     let remoteRttMs: number | null = null;
     let jitterMs: number | null = null;
     let inLost = 0;
@@ -452,9 +458,12 @@ class PeerLink {
       const s = raw as unknown as Record<string, unknown> & { type: string };
       const type = s.type;
       if (type === 'candidate-pair') {
-        if ((s.nominated === true || s.selected === true) && s.state === 'succeeded') {
+        if (s.state === 'succeeded') {
           const rtt = num(s.currentRoundTripTime);
-          if (rtt !== null) candidateRttMs = rtt * 1000;
+          if (rtt !== null) {
+            if (s.nominated === true || s.selected === true) candidateRttMs = rtt * 1000;
+            else if (succeededRttMs === null) succeededRttMs = rtt * 1000;
+          }
         }
         continue;
       }
@@ -526,7 +535,7 @@ class PeerLink {
     }
 
     return {
-      rttMs: candidateRttMs ?? remoteRttMs,
+      rttMs: candidateRttMs ?? succeededRttMs ?? remoteRttMs,
       jitterMs,
       lossPct: lossPct(inLost, inPackets),
       outboundLossPct: lossPct(outLost, outPackets),

@@ -646,7 +646,7 @@
   .win-meta {
     flex: none;
     color: var(--text-dim);
-    font-size: 10px;
+    font-size: 11px;
     white-space: nowrap;
   }
   .win-spacer {

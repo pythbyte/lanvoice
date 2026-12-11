@@ -7,16 +7,18 @@
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import {
-    mentionUser,
+    openDmWith,
     openExternalLink,
     pickFilesFor,
     sendChat,
     sendDirect,
     sendFiles,
     sendPastedImage,
+    sendStickerMessage,
     sendTyping
   } from '../core/controller';
-  import { settings } from '../core/settings';
+  import type { StickerInfo } from '../core/bindings';
+  import { experimentalFeaturesEnabled, settings } from '../core/settings';
   import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
@@ -24,8 +26,8 @@
     chat,
     chatView,
     dmTarget,
-    mentionInsert,
     menu,
+    musicState,
     peers,
     session,
     transfers,
@@ -38,6 +40,10 @@
   import FileCard from './FileCard.svelte';
   import ImageMessage from './ImageMessage.svelte';
   import Icon from './Icon.svelte';
+  import MusicPanel from './MusicPanel.svelte';
+  import StickerEditor from './StickerEditor.svelte';
+  import StickerMessage from './StickerMessage.svelte';
+  import StickerPicker from './StickerPicker.svelte';
   import { formatDay, formatTime } from './format';
 
   type FeedEntry =
@@ -56,6 +62,10 @@
   let searchInput = $state<HTMLInputElement>();
   let dmListOpen = $state(false);
   let dmPickerEl = $state<HTMLDivElement>();
+  let pickerOpen = $state(false);
+  let editorOpen = $state(false);
+  let pickerEl = $state<HTMLDivElement>();
+  let stickerToggleEl = $state<HTMLButtonElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
@@ -64,6 +74,10 @@
   // counterpart) is retained while the channel is shown so switching
   // back to ЛС returns to the same person.
   const view = $derived($chatView);
+  // YouTube music lives behind Settings → «Экспериментальные функции»
+  // (inside developer mode); without it the tab, panel and player
+  // do not exist in the UI at all.
+  const musicEnabled = $derived(experimentalFeaturesEnabled($settings));
   const currentChannelName = $derived(
     $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
   );
@@ -94,12 +108,25 @@
   }
 
   function closeDmListOutside(e: PointerEvent): void {
-    if (!dmListOpen || !dmPickerEl) return;
-    if (e.target instanceof Node && !dmPickerEl.contains(e.target)) dmListOpen = false;
+    if (dmListOpen && dmPickerEl && e.target instanceof Node && !dmPickerEl.contains(e.target)) {
+      dmListOpen = false;
+    }
+    if (
+      pickerOpen &&
+      pickerEl &&
+      e.target instanceof Node &&
+      !pickerEl.contains(e.target) &&
+      !stickerToggleEl?.contains(e.target)
+    ) {
+      pickerOpen = false;
+    }
   }
 
   function closeDmListOnKey(e: KeyboardEvent): void {
-    if (e.key === 'Escape') dmListOpen = false;
+    if (e.key === 'Escape') {
+      dmListOpen = false;
+      pickerOpen = false;
+    }
   }
 
   // Who is typing in the current composer context (channel or this DM)?
@@ -128,34 +155,6 @@
   $effect(() => {
     if (view === 'dm' && target) input?.focus();
   });
-
-  // Left-clicking a user (here or in the channel tree) asks for an
-  // @mention to be inserted at the composer's cursor.
-  let lastMentionNonce = 0;
-  $effect(() => {
-    const m = $mentionInsert;
-    if (!m || m.nonce === lastMentionNonce) return;
-    lastMentionNonce = m.nonce;
-    untrack(() => insertMention(m.name));
-  });
-
-  function insertMention(name: string) {
-    const token = `@${name}`;
-    const el = input;
-    const start = el?.selectionStart ?? text.length;
-    const end = el?.selectionEnd ?? start;
-    const before = text.slice(0, start);
-    const after = text.slice(end);
-    const lead = before && !/\s$/.test(before) ? ' ' : '';
-    const trail = after && !/^\s/.test(after) ? ' ' : '';
-    const insert = `${lead}${token}${trail}`;
-    text = before + insert + after;
-    const pos = start + insert.length;
-    void tick().then(() => {
-      input?.focus();
-      input?.setSelectionRange(pos, pos);
-    });
-  }
 
   $effect(() => {
     if (showSearch) searchInput?.focus();
@@ -208,15 +207,21 @@
     return { avatar: null };
   }
 
+  /** A message author's CURRENT session id, or undefined when they are not
+   * in the room right now. Historical author ids are stale session ids, so
+   * fall back to the stable client id. Used by both the right-click menu
+   * and the left-click "open DM" (a DM needs a live session to address). */
+  function currentPeerId(id: string, clientId?: string): string | undefined {
+    if ($peers[id] && id !== $session.meId) return id;
+    if (clientId) {
+      return Object.values($peers).find((p) => p.clientId === clientId && p.id !== $session.meId)
+        ?.id;
+    }
+    return undefined;
+  }
+
   function openMenu(e: MouseEvent, id: string, clientId?: string) {
-    // Historical author ids are stale session ids: resolve to the
-    // author's current session via the stable client id when needed.
-    const targetId =
-      $peers[id] && id !== $session.meId
-        ? id
-        : clientId
-          ? Object.values($peers).find((p) => p.clientId === clientId && p.id !== $session.meId)?.id
-          : undefined;
+    const targetId = currentPeerId(id, clientId);
     if (!targetId) return;
     e.preventDefault();
     menu.set({ id: targetId, x: e.clientX, y: e.clientY });
@@ -388,7 +393,7 @@
     if (!queryLower) return scopedFeed;
     return feed.filter((e) =>
       e.kind === 'chat'
-        ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.reply?.text ?? ''}`
+        ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.sticker?.name ?? ''} ${e.item.reply?.text ?? ''}`
             .toLowerCase()
             .includes(queryLower)
         : e.kind === 'offer'
@@ -470,6 +475,15 @@
     return out;
   }
 
+  /** Display text for a message in quotes/chips: sticker and image
+   * messages carry no text of their own, so their label stands in. */
+  function itemText(item: ChatItem): string {
+    if (item.text) return item.text;
+    if (item.sticker) return `Стикер «${item.sticker.name}»`;
+    if (item.image) return 'Изображение';
+    return '';
+  }
+
   function startReply(item: ChatItem) {
     replyTo = item;
     // The composer must be in the same conversation as the quoted
@@ -510,7 +524,9 @@
 
   // Stick to the bottom only while the reader is already there; otherwise
   // count unseen messages and offer a jump button instead of yanking the
-  // scroll position away from history being read.
+  // scroll position away from history being read. The button appears
+  // whenever the reader is away from the bottom — with the counter when
+  // new messages arrived below, plain ('К последним') otherwise.
   let stick = $state(true);
   let belowUnread = $state(0);
 
@@ -598,11 +614,11 @@
   async function submit(): Promise<void> {
     if (!text.trim()) return;
     const reply = replyTo
-      ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: replyTo.text }
+      ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: itemText(replyTo) }
       : null;
     // Route by the quoted message, not the current composer mode: a
     // reply to a DM must stay in that DM even if the view switched
-    // (e.g. by an @mention click) in between. Plain sends follow the
+    // to another conversation in between. Plain sends follow the
     // selected scope.
     const ok =
       replyTo?.direct
@@ -619,6 +635,26 @@
     if (ok) {
       text = '';
       replyTo = null;
+    }
+  }
+
+  /** Send a sticker into the currently shown conversation (channel or the
+   * selected DM). A pending reply rides along only when it belongs to the
+   * same scope, mirroring how the composer routes plain sends. */
+  async function sendSticker(sticker: StickerInfo): Promise<void> {
+    const sameScope = replyTo
+      ? replyTo.direct
+        ? view === 'dm'
+        : view !== 'dm'
+      : false;
+    const reply =
+      replyTo && sameScope
+        ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: itemText(replyTo) }
+        : null;
+    const ok = await sendStickerMessage(sticker, composerTarget, reply);
+    if (ok) {
+      pickerOpen = false;
+      if (reply) replyTo = null;
     }
   }
 </script>
@@ -646,6 +682,16 @@
         onclick={() => selectView('dm')}
         >ЛС{#if dmUnreadTotal > 0}<span class="scope-badge">{badgeText(dmUnreadTotal)}</span>{/if}</button
       >
+      {#if musicEnabled}
+        <button
+          role="tab"
+          aria-selected={view === 'music'}
+          class:active={view === 'music'}
+          title="Общая музыка канала: очередь и прослушивание"
+          onclick={() => selectView('music')}
+          >Музыка{#if $musicState?.current}<span class="mu-dot" aria-label="играет"></span>{/if}</button
+        >
+      {/if}
     </div>
     <button
       class="icon-btn small head-btn"
@@ -761,6 +807,9 @@
     {/each}
   {/snippet}
 
+  {#if view === 'music' && musicEnabled}
+    <MusicPanel />
+  {:else}
   <div class="messages" bind:this={box} onscroll={onScroll}>
     {#each rows as entry (entry.key)}
       {#if entry.dayLabel}
@@ -771,13 +820,13 @@
           <div class="system dim">{@render richText(entry.item.text)}</div>
         {:else}
           {@const w = who(entry.item.from, entry.item.clientId, entry.item.name)}
+          {@const dmId = currentPeerId(entry.item.from, entry.item.clientId)}
           <div class="msg" id={`msg-${entry.item.id}`} class:direct={entry.item.direct}>
             <span
               class="avatar-hit"
               role="presentation"
-              title={isMine(entry.item) ? '' : 'Упомянуть в чате'}
-              onclick={() =>
-                !isMine(entry.item) && mentionUser(entry.item.name)}
+              title={dmId ? 'Личное сообщение' : ''}
+              onclick={() => dmId && openDmWith(dmId)}
               oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}
             >
               <Avatar name={entry.item.name} src={w.avatar} size={34} />
@@ -787,9 +836,8 @@
                 <b
                   class="author"
                   role="presentation"
-                  title={isMine(entry.item) ? '' : 'Упомянуть в чате'}
-                  onclick={() =>
-                    !isMine(entry.item) && mentionUser(entry.item.name)}
+                  title={dmId ? 'Личное сообщение' : ''}
+                  onclick={() => dmId && openDmWith(dmId)}
                   oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(entry.item.name)}</b
                 >
                 {#if entry.item.direct}
@@ -822,7 +870,12 @@
                   <span>{entry.item.reply.text}</span>
                 </button>
               {/if}
-              {#if entry.item.image}
+              {#if entry.item.sticker}
+                <StickerMessage image={entry.item.sticker.image} name={entry.item.sticker.name} />
+                {#if entry.item.text}
+                  <div class="text">{@render richText(entry.item.text)}</div>
+                {/if}
+              {:else if entry.item.image}
                 <ImageMessage path={entry.item.image.path} name={entry.item.image.name} />
               {:else}
                 <div class="text">{@render richText(entry.item.text)}</div>
@@ -835,8 +888,8 @@
           <span
             class="avatar-hit"
             role="presentation"
-            title="Упомянуть в чате"
-            onclick={() => mentionUser(entry.item.name)}
+            title="Личное сообщение"
+            onclick={() => openDmWith(entry.item.peerId)}
           >
             <Avatar name={entry.item.name} src={entry.item.avatar} size={34} />
           </span>
@@ -845,8 +898,8 @@
               <b
                 class="author"
                 role="presentation"
-                title="Упомянуть в чате"
-                onclick={() => mentionUser(entry.item.name)}>{@render richText(entry.item.name)}</b
+                title="Личное сообщение"
+                onclick={() => openDmWith(entry.item.peerId)}>{@render richText(entry.item.name)}</b
               >
               <span class="live-badge">
                 <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.item.kind === 'cam' ? 'камера' : 'экран'}
@@ -876,14 +929,26 @@
     {/if}
   </div>
 
-  {#if !stick && belowUnread > 0}
-    <button class="jump btn small" out:fade={{ duration: ms(140) }} onclick={jumpToBottom}>Новые сообщения ({belowUnread}) ↓</button>
+  {#if !stick}
+    <button
+      class="jump"
+      class:has-unread={belowUnread > 0}
+      title="Перейти к последним сообщениям"
+      out:fade={{ duration: ms(140) }}
+      onclick={jumpToBottom}
+    >
+      <span>{belowUnread > 0 ? 'Новые сообщения' : 'К последним'}</span>
+      {#if belowUnread > 0}
+        {#key belowUnread}<span class="jump-count">{belowUnread}</span>{/key}
+      {/if}
+      <span class="jump-arrow" aria-hidden="true"><Icon name="chevron-down" size={14} /></span>
+    </button>
   {/if}
 
   {#if replyTo}
     <div class="reply-chip" transition:slide={{ duration: ms(200), easing: cubicOut }}>
       <Icon name="reply" size={14} />
-      <span class="reply-chip-text"><b>{replyTo.name}:</b> {replyTo.text}</span>
+      <span class="reply-chip-text"><b>{replyTo.name}:</b> {itemText(replyTo)}</span>
       <button class="x" title="Отменить ответ" onclick={() => (replyTo = null)}>
         <Icon name="close" size={13} />
       </button>
@@ -905,6 +970,16 @@
       onclick={() => pickFilesFor(composerTarget)}
     >
       <Icon name="clip" />
+    </button>
+    <button
+      bind:this={stickerToggleEl}
+      class="icon-btn sticker-toggle"
+      class:active={pickerOpen}
+      title="Стикеры"
+      disabled={view === 'dm' && !target}
+      onclick={() => (pickerOpen = !pickerOpen)}
+    >
+      <Icon name="sticker" />
     </button>
     <textarea
       class="input"
@@ -932,6 +1007,21 @@
       onclick={() => void submit()}><Icon name="send" /></button
     >
   </div>
+  {/if}
+
+  {#if pickerOpen && view !== 'music'}
+    <div bind:this={pickerEl}>
+      <StickerPicker
+        disabled={view === 'dm' && !target}
+        onSend={(sticker) => void sendSticker(sticker)}
+        onEditPacks={() => (editorOpen = true)}
+      />
+    </div>
+  {/if}
+
+  {#if editorOpen}
+    <StickerEditor onClose={() => (editorOpen = false)} />
+  {/if}
 
   {#if dragging}
     <div class="dropzone" transition:fade={{ duration: ms(160) }}>
@@ -989,6 +1079,16 @@
   .scope-switch button.has-unread:not(.active) {
     color: var(--accent);
   }
+  .mu-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-left: 5px;
+    border-radius: 999px;
+    background: currentColor;
+    vertical-align: middle;
+    animation: lv-badge-pop 0.4s var(--ease-spring) backwards;
+  }
   .scope-badge {
     min-width: 16px;
     height: 16px;
@@ -996,7 +1096,7 @@
     border-radius: 8px;
     background: var(--danger);
     color: #fff;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     line-height: 16px;
     text-align: center;
@@ -1126,7 +1226,7 @@
     border-radius: 999px;
     background: var(--accent);
     color: var(--accent-text);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 700;
     line-height: 1.5;
   }
@@ -1433,14 +1533,103 @@
     opacity: 0.4;
     cursor: default;
   }
+  /* Jump-to-latest pill: frosted glass by default, accent-filled when
+     new messages are waiting below. */
   .jump {
     position: absolute;
     right: 16px;
     bottom: 88px;
     z-index: 3;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 14px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.32),
+      0 2px 8px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(10px) saturate(1.25);
+    -webkit-backdrop-filter: blur(10px) saturate(1.25);
+    transition:
+      transform 0.18s var(--ease-out),
+      border-color 0.18s ease,
+      background-color 0.18s ease,
+      box-shadow 0.18s ease,
+      filter 0.18s ease;
+  }
+  .jump:hover {
+    transform: translateY(-1px);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+    box-shadow:
+      0 14px 32px rgba(0, 0, 0, 0.34),
+      0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .jump:active {
+    transform: translateY(0) scale(0.97);
+  }
+  .jump.has-unread {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+    box-shadow:
+      0 10px 28px color-mix(in srgb, var(--accent) 42%, transparent),
+      0 2px 8px rgba(0, 0, 0, 0.22);
+  }
+  .jump.has-unread:hover {
+    filter: brightness(1.09);
+    background: var(--accent);
+  }
+  .jump-count {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--bg-elev);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 20px;
+    text-align: center;
+    animation: lv-badge-pop 0.34s var(--ease-spring) backwards;
+  }
+  .jump-arrow {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-text);
+    animation: lv-jump-bob 1.8s ease-in-out infinite;
+  }
+  .jump.has-unread .jump-arrow {
+    background: color-mix(in srgb, var(--accent-text) 24%, transparent);
+    color: var(--accent-text);
+  }
+  @keyframes lv-jump-bob {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(2px);
+    }
   }
   .attach {
+    color: var(--accent);
+  }
+  .sticker-toggle.active {
+    background: var(--bg-hover);
     color: var(--accent);
   }
   .dropzone {

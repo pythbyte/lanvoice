@@ -3,7 +3,7 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Instant,
@@ -44,8 +44,11 @@ pub struct NetHandle {
     /// without limit when a peer stops reading.
     pub tx: mpsc::Sender<String>,
     pub _stop: oneshot::Sender<()>,
-    #[allow(dead_code)] // kept for tracing which session a handle belonged to
-    pub generation: u64,
+}
+
+pub struct HostHandle {
+    pub id: u64,
+    pub _stop: oneshot::Sender<()>,
 }
 
 /// Info about the running HTTPS file server (port + certificate fingerprint).
@@ -56,7 +59,8 @@ pub struct FileServerInfo {
 
 #[derive(Default)]
 pub struct AppState {
-    pub host: Mutex<Option<oneshot::Sender<()>>>,
+    pub host: Mutex<Option<HostHandle>>,
+    pub host_seq: AtomicU64,
     pub net: Mutex<Option<NetHandle>>,
     /// Generation of the current session. `connect()` stamps its generation
     /// here; `disconnect()` bumps it so a still-in-flight older `connect()`
@@ -73,6 +77,11 @@ pub struct AppState {
     /// via `take_pending_invite`; later arrivals come as `invite-link`
     /// events and are also stored here until consumed.
     pub pending_invite: Mutex<Option<String>>,
+    /// User-chosen folder for incoming files (Settings -> Профиль). None =
+    /// the default Downloads/LanVoice. Set from the frontend via
+    /// `set_download_dir` (synced from the persisted setting on init);
+    /// read by every download path in files.rs through `download_dir`.
+    pub download_dir: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {

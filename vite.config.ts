@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export default defineConfig({
@@ -12,5 +12,6 @@ export default defineConfig({
       ignored: ['**/.vs/**', '**/target/**', '**/src-tauri/**', '**/crates/**', '**/dist/**']
     }
   },
-  build: { target: 'chrome105', outDir: 'dist', emptyOutDir: true }
+  build: { target: 'chrome105', outDir: 'dist', emptyOutDir: true },
+  test: { include: ['src/**/*.test.ts'], environment: 'node' }
 });

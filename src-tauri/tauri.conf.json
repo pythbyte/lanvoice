@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LanVoice",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "dev.lanvoice.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -24,8 +24,8 @@
       {
         "label": "overlay",
         "title": "LanVoice — оверлей",
-        "width": 256,
-        "height": 160,
+        "width": 200,
+        "height": 120,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
@@ -38,15 +38,13 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost https://i.ytimg.com https://flagcdn.com; media-src 'self' blob: data: https://*.googlevideo.com; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost wss://lanvoice-signaling.fly.dev https://lanvoice-signaling.fly.dev wss://lanvoice.run.place https://lanvoice.run.place ws://127.0.0.1:* http://127.0.0.1:1420",
       "assetProtocol": {
         "enable": true,
         "scope": [
           "$DOWNLOAD/LanVoice/**",
           "$TEMP/lanvoice-pastes/**",
-          "$APPCACHE/chat-images/**",
-          "$PICTURE/**",
-          "$DESKTOP/**"
+          "$APPCACHE/chat-images/**"
         ]
       }
     }
@@ -54,6 +52,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
   }
 }

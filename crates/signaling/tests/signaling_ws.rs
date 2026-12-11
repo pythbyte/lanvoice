@@ -4,7 +4,11 @@ use futures_util::{SinkExt, StreamExt};
 use lanvoice_signaling::{app, new_state, normalize_code, Config};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -266,7 +270,7 @@ async fn public_rooms_lists_only_published_rooms() {
     let mut h = connect(addr).await;
     send(
         &mut h,
-        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"peers":3}),
+        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"country_code":"ru","peers":3}),
     )
     .await;
     let m = recv(&mut h).await;
@@ -281,6 +285,8 @@ async fn public_rooms_lists_only_published_rooms() {
         "password flag missing: {page}"
     );
     assert!(page.contains("\"peers\":3"), "peers missing: {page}");
+    // Host-reported country is normalized to uppercase ISO alpha-2.
+    assert!(page.contains("\"country_code\":\"RU\""), "country missing: {page}");
     assert!(
         !page.contains(&private_code),
         "private room must not be listed: {page}"
@@ -301,28 +307,312 @@ async fn host_update_toggles_public_listing_and_peers() {
     let page = http_get(addr, "/rooms").await;
     assert!(!page.contains(&code), "room listed before publishing: {page}");
 
-    // Publish: no peers reported by this host payload, so the listing
-    // falls back to host + signaling guests.
     send(
         &mut h,
         json!({"type":"update","public":true,"name":"Комната"}),
     )
     .await;
-    let page = http_get(addr, "/rooms").await;
+    let page = eventually(addr, |p| p.contains(&code)).await;
     assert!(page.contains(&code), "published code missing: {page}");
     assert!(page.contains("\"peers\":1"), "host-only peers: {page}");
 
     let _g = guest(addr, &code, "guest-1", &mut h).await;
-    let page = http_get(addr, "/rooms").await;
+    let page = eventually(addr, |p| p.contains("\"peers\":2")).await;
     assert!(page.contains("\"peers\":2"), "guest must count: {page}");
 
-    // Host-reported count (includes LAN-direct peers) wins when sent.
     send(&mut h, json!({"type":"update","peers":7})).await;
-    let page = http_get(addr, "/rooms").await;
+    let page = eventually(addr, |p| p.contains("\"peers\":7")).await;
     assert!(page.contains("\"peers\":7"), "reported peers: {page}");
 
-    // Unpublish: the room leaves the listing again.
     send(&mut h, json!({"type":"update","public":false})).await;
-    let page = http_get(addr, "/rooms").await;
+    let page = eventually(addr, |p| !p.contains(&code)).await;
     assert!(!page.contains(&code), "room listed after unpublish: {page}");
+}
+
+#[tokio::test]
+async fn public_country_code_is_validated_on_update() {
+    let addr = start().await;
+    let mut h = connect(addr).await;
+    send(
+        &mut h,
+        json!({"type":"host","peer_id":"host-1","public":true,"country_code":"k1"}),
+    )
+    .await;
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "hosted");
+    // Junk codes normalize to '' (no flag), never echoed raw.
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains("\"country_code\":\"\""), "junk country kept: {page}");
+
+    send(&mut h, json!({"type":"update","country_code":" de "})).await;
+    let page = eventually(addr, |p| p.contains("\"country_code\":\"DE\"")).await;
+    assert!(page.contains("\"country_code\":\"DE\""), "country update missing: {page}");
+
+    send(&mut h, json!({"type":"update","country_code":"XX"})).await;
+    let page = eventually(addr, |p| p.contains("\"country_code\":\"\"")).await;
+    assert!(page.contains("\"country_code\":\"\""), "XX must clear country: {page}");
+}
+
+#[tokio::test]
+async fn ping_probe_is_not_a_guest() {
+    let cfg = Config {
+        max_guests: 1,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let mut h = connect(addr).await;
+    send(&mut h, json!({"type":"host","peer_id":"host-1","public":true})).await;
+    let m = recv(&mut h).await;
+    assert_eq!(m["type"], "hosted");
+    let code = m["room"].as_str().unwrap().to_string();
+
+    // Hidden probe join: host is told, with probe:true, that this is
+    // not a real guest (hosts must neither list nor bridge it).
+    let mut probe = connect(addr).await;
+    send(
+        &mut probe,
+        json!({"type":"join","room":code,"peer_id":"probe-1","probe":true}),
+    )
+    .await;
+    let j = recv(&mut probe).await;
+    assert_eq!(j["type"], "joined");
+    assert_eq!(j["probe"], true);
+    let p = recv(&mut h).await;
+    assert_eq!(p["type"], "peer_joined");
+    assert_eq!(p["peer_id"], "probe-1");
+    assert_eq!(p["probe"], true);
+
+    // The probe consumes no guest slot: a real guest still fits the
+    // max_guests=1 room, and neither counts the probe as a participant.
+    let _g = guest(addr, &code, "guest-1", &mut h).await;
+    let page = http_get(addr, "/rooms").await;
+    assert!(page.contains("\"peers\":2"), "probe counted as peer: {page}");
+
+    // ICE signaling forwards in both directions for the probe.
+    send(
+        &mut probe,
+        json!({"type":"candidate","to":"host-1","data":{"c":9}}),
+    )
+    .await;
+    let c = recv(&mut h).await;
+    assert_eq!(c["type"], "candidate");
+    assert_eq!(c["from"], "probe-1");
+    assert_eq!(c["data"]["c"], 9);
+    send(&mut h, json!({"type":"answer","to":"probe-1","data":{"a":1}})).await;
+    let a = recv(&mut probe).await;
+    assert_eq!(a["type"], "answer");
+    assert_eq!(a["from"], "host-1");
+
+    // Disconnecting reports the probe departure with probe:true.
+    drop(probe);
+    let left = recv(&mut h).await;
+    assert_eq!(left["type"], "peer_left");
+    assert_eq!(left["peer_id"], "probe-1");
+    assert_eq!(left["probe"], true);
+}
+
+async fn eventually<F: Fn(&str) -> bool>(addr: SocketAddr, ok: F) -> String {
+    let mut last = String::new();
+    for _ in 0..60 {
+        last = http_get(addr, "/rooms").await;
+        if ok(&last) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    last
+}
+
+async fn connect_with_ip(addr: SocketAddr, ip: &str) -> Ws {
+    let mut req = format!("ws://{addr}/signal").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("fly-client-ip", ip.parse().unwrap());
+    let (ws, _) = connect_async(req).await.unwrap();
+    ws
+}
+
+async fn closed_within(ws: &mut Ws, secs: u64) -> bool {
+    tokio::time::timeout(Duration::from_secs(secs), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(_))) | Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {
+                    continue
+                }
+                _ => return,
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn forwarded_ip_header_is_ignored_unless_trusted() {
+    let cfg = Config {
+        rate_per_min: 2,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let mut last = Value::Null;
+    for i in 0..4 {
+        let mut ws = connect_with_ip(addr, &format!("203.0.113.{i}")).await;
+        send(&mut ws, json!({"type":"host","peer_id":format!("h{i}")})).await;
+        last = recv(&mut ws).await;
+    }
+    assert_eq!(last["message"], "rate limited");
+}
+
+#[tokio::test]
+async fn forwarded_ip_header_is_honoured_when_trusted() {
+    let cfg = Config {
+        rate_per_min: 2,
+        trust_fly_header: true,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    for i in 0..4 {
+        let mut ws = connect_with_ip(addr, &format!("203.0.113.{i}")).await;
+        send(&mut ws, json!({"type":"host","peer_id":format!("h{i}")})).await;
+        let m = recv(&mut ws).await;
+        assert_eq!(m["type"], "hosted");
+    }
+}
+
+#[tokio::test]
+async fn connections_per_ip_are_capped() {
+    let cfg = Config {
+        max_conns_per_ip: 2,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let _a = connect(addr).await;
+    let _b = connect(addr).await;
+    let third = connect_async(format!("ws://{addr}/signal")).await;
+    assert!(third.is_err(), "third connection must be refused");
+}
+
+#[tokio::test]
+async fn rooms_per_ip_are_capped() {
+    let cfg = Config {
+        max_rooms_per_ip: 1,
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let (_h, _) = host(addr, "host-1").await;
+    let mut second = connect(addr).await;
+    send(&mut second, json!({"type":"host","peer_id":"host-2"})).await;
+    let m = recv(&mut second).await;
+    assert_eq!(m["message"], "too many rooms");
+}
+
+#[tokio::test]
+async fn unregistered_sockets_time_out() {
+    let cfg = Config {
+        register_timeout: Duration::from_millis(300),
+        ..Config::default()
+    };
+    let addr = start_with(cfg).await;
+    let mut ws = connect(addr).await;
+    assert!(closed_within(&mut ws, 3).await, "idle socket must be closed");
+}
+
+#[tokio::test]
+async fn message_flood_closes_the_connection() {
+    let addr = start().await;
+    let mut ws = connect(addr).await;
+    for _ in 0..600 {
+        if ws
+            .send(Message::Text(json!({"type":"candidate","to":"x","data":1}).to_string()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    assert!(closed_within(&mut ws, 5).await, "flooding socket must be closed");
+}
+
+#[tokio::test]
+async fn join_page_opens_app_and_is_hardened() {
+    let addr = start().await;
+    let page = http_get(addr, "/join/k7qx9m2p").await;
+    assert!(page.contains("lanvoice://join/K7QX-9M2P"), "got: {page}");
+    assert!(page.contains("window.location.href=u"), "got: {page}");
+    let lower = page.to_lowercase();
+    assert!(lower.contains("referrer-policy: no-referrer"), "got: {page}");
+    assert!(lower.contains("content-security-policy"), "got: {page}");
+    let bad = http_get(addr, "/join/nope").await;
+    assert!(!bad.contains("lanvoice://join/"), "got: {bad}");
+}
+
+#[tokio::test]
+async fn version_endpoint_reports_configured_guidance() {
+    let addr = start_with(Config {
+        latest_version: "0.4.0".into(),
+        min_supported_version: "0.3.0".into(),
+        ..Config::default()
+    })
+    .await;
+    let body = http_get(addr, "/version").await;
+    assert!(body.contains("\"latest_version\":\"0.4.0\""), "got: {body}");
+    assert!(
+        body.contains("\"min_supported_version\":\"0.3.0\""),
+        "got: {body}"
+    );
+    assert!(
+        body.contains("github.com/pythbyte/lanvoice/releases/latest"),
+        "got: {body}"
+    );
+    // Unconfigured server: feature off, but the endpoint still answers.
+    let addr = start().await;
+    let body = http_get(addr, "/version").await;
+    assert!(body.contains("\"latest_version\":\"\""), "got: {body}");
+}
+
+#[tokio::test]
+async fn outdated_clients_get_update_notice() {
+    let addr = start_with(Config {
+        latest_version: "0.4.0".into(),
+        min_supported_version: "0.3.0".into(),
+        ..Config::default()
+    })
+    .await;
+    // Host behind latest (but at the minimum): notice without force.
+    let mut old = connect(addr).await;
+    send(
+        &mut old,
+        json!({"type":"host","peer_id":"old-host","client_version":"0.3.0"}),
+    )
+    .await;
+    let hosted = recv(&mut old).await;
+    assert_eq!(hosted["type"], "hosted");
+    let old_code = hosted["room"].as_str().unwrap().to_string();
+    let n = recv(&mut old).await;
+    assert_eq!(n["type"], "update_available");
+    assert_eq!(n["latest_version"], "0.4.0");
+    assert_eq!(n["force"], false);
+    assert!(
+        n["download_url"].as_str().unwrap().contains("releases/latest"),
+        "got: {n}"
+    );
+    // Host on the latest version: only the hosted reply, nothing else.
+    let mut cur = connect(addr).await;
+    send(
+        &mut cur,
+        json!({"type":"host","peer_id":"cur-host","client_version":"0.4.0"}),
+    )
+    .await;
+    assert_eq!(recv(&mut cur).await["type"], "hosted");
+    assert!(silent(&mut cur).await, "current client must not be notified");
+    // Guest below the minimum supported version: forced notice on join.
+    let mut g = connect(addr).await;
+    send(
+        &mut g,
+        json!({"type":"join","room":old_code,"peer_id":"g-old","client_version":"0.2.0"}),
+    )
+    .await;
+    assert_eq!(recv(&mut g).await["type"], "joined");
+    let n = recv(&mut g).await;
+    assert_eq!(n["type"], "update_available");
+    assert_eq!(n["force"], true);
 }

@@ -19,7 +19,7 @@
   );
   // Fallback for plain-browser dev; keep in sync with package.json /
   // tauri.conf.json version (getVersion() is authoritative under Tauri).
-  let appVersion = $state('0.3.0');
+  let appVersion = $state('0.4.0');
   let maximized = $state(false);
   // The X button asks first: hide to the tray (the old close behaviour)
   // or quit the app entirely.
@@ -128,7 +128,7 @@
   }
 
   .version {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 500;
     letter-spacing: 0.2px;
     color: var(--text-dim);

@@ -2,7 +2,7 @@ import { exit } from '@tauri-apps/api/app';
 import { isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openPath, openUrl } from '@tauri-apps/plugin-opener';
-import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo } from './bindings';
+import type { Envelope, FileOffer, MediaState, Message, PeerInfo, ReplyInfo, StickerInfo } from './bindings';
 import { AudioEngine, type GateConfig, type Meter } from './audio';
 import { applyBindings, clearBindings, formatCombo, type Binding } from './hotkeys';
 import { ipc, setP2pTransport, type DownloadOutcome } from './ipc';
@@ -26,7 +26,16 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
+import {
+  applyMusicState,
+  setMusicHandlers,
+  setMusicListening as engineSetListening,
+  setMusicPlayerVolume,
+  stopMusicLocal
+} from './music';
 import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
+import { isPlausibleFileUrl, passwordProof, safeAvatar, safeSticker } from './safe';
+import type { LocalStickerPack } from './stickers';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -46,6 +55,7 @@ import {
 } from './rtc';
 import {
   ADAPT_MAX_LEVEL,
+  experimentalFeaturesEnabled,
   resolveScreenQuality,
   settings,
   type ScreenQuality,
@@ -53,6 +63,7 @@ import {
 } from './settings';
 import {
   authorAvatars,
+  broadcastViewers,
   capturing,
   channels,
   chat,
@@ -64,14 +75,17 @@ import {
   initialSession,
   local,
   localStats,
-  mentionInsert,
   menu,
   meter,
   monitor,
+  musicError,
+  musicListening,
+  musicState,
   peerStats,
   peers,
   pendingInvite,
   session,
+  stickerPacks,
   transfers,
   typingPeers,
   unread,
@@ -143,6 +157,15 @@ interface PeerAdaptState {
 }
 const peerAdapt = new Map<string, PeerAdaptState>();
 const ADAPT_GRACE_MS = 6_000;
+/** Last-known ping per peer, for DISPLAY only (see mergeHeldPing): polls
+ * run every 2 s and a single poll can come back without any RTT sample
+ * (Chromium omits currentRoundTripTime on some polls/routes, or one
+ * peer's getStats hiccups) — without a holdout the channel badge blinked
+ * out on stable links. A peer that actually leaves/drops is removed
+ * immediately (dropLink / stopRoomMedia); the TTL only bounds how long a
+ * genuinely sample-less link keeps showing its last measured ping. */
+const lastPingMs = new Map<string, { ms: number; at: number }>();
+const PING_HOLD_MS = 60_000;
 // Reconnect state: parameters of the last manual connect, kept so an
 // established session can be re-opened verbatim after a network drop. The
 // token cancels the retry loop (manual leave, Denied, or a fresh connect);
@@ -272,7 +295,7 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     name: info.name,
     channel: info.channel,
     state: info.state,
-    avatar: info.avatar,
+    avatar: safeAvatar(info.avatar),
     about: info.about,
     admin: info.admin,
     serverMuted: info.server_muted,
@@ -324,6 +347,81 @@ function markTyping(key: string): void {
 function onTyping(p: Payload<'typing'>): void {
   if (!p.from || p.from === session.get().meId) return;
   markTyping(p.to ? `dm:${p.from}` : p.from);
+}
+
+// --- Shared music queue (synchronized local playback; see music.ts) ---
+
+let lastMusicSeq = -1;
+let lastMusicAdvanceAt = 0;
+
+function onMusicState(p: Payload<'music_state'>): void {
+  const state = p.state;
+  if (state.seq !== lastMusicSeq) {
+    lastMusicSeq = state.seq;
+    musicError.set(null);
+  }
+  musicState.set(state);
+  applyMusicState(state);
+}
+
+/** Local player reached the end: report it to the server, which advances
+ * the queue only near the expected end (so this cannot skip early) and
+ * otherwise relies on its own end-of-track timer. Throttled because an
+ * ended player left in place re-fires until the next state lands. */
+function onMusicEnded(itemId: string): void {
+  const cur = musicState.get()?.current;
+  if (!cur || cur.id !== itemId || musicState.get()?.status !== 'playing') return;
+  const now = Date.now();
+  if (now - lastMusicAdvanceAt < 5000) return;
+  lastMusicAdvanceAt = now;
+  void post({
+    type: 'music_control',
+    payload: { action: 'advance', item_id: itemId }
+  });
+}
+
+function onMusicPlayerError(message: string): void {
+  if (!musicState.get()?.current) return;
+  musicError.set(`${message} Пропустить трек могут его автор или администратор.`);
+}
+
+export function enqueueMusic(video: {
+  video_id: string;
+  title: string;
+  duration_sec: number;
+}): void {
+  void post({
+    type: 'music_enqueue',
+    payload: {
+      video_id: video.video_id,
+      title: video.title,
+      duration_sec: Math.round(video.duration_sec)
+    }
+  });
+}
+
+export function musicControl(action: string, itemId = ''): void {
+  void post({ type: 'music_control', payload: { action, item_id: itemId } });
+}
+
+/** Toggle local listening ("Слушать"). The click doubles as the user
+ * gesture YouTube autoplay policies need. The whole YouTube/music
+ * integration is gated by Settings → «Экспериментальные функции»
+ * (inside developer mode): while disabled, listening can never turn
+ * on through any path. */
+export function setMusicListening(on: boolean): void {
+  if (on && !experimentalFeaturesEnabled(settings.get())) {
+    musicListening.set(false);
+    engineSetListening(false);
+    return;
+  }
+  musicListening.set(on);
+  engineSetListening(on);
+}
+
+export function setMusicVolume(pct: number): void {
+  void updateSettings({ musicVolume: pct });
+  setMusicPlayerVolume(pct);
 }
 
 /** The user's chosen screen quality. Adaptation no longer modifies this:
@@ -468,8 +566,32 @@ function notifyCameraStarted(name: string): void {
   void showDesktopNotification(`${name} включил камеру`, 'Веб-камера включена');
 }
 
+/** Track one of our viewers (incoming `watch` for our own broadcast) so the
+ * local tile can show who is watching. Clearing on (re)start is done by the
+ * toggle paths; dropLink below removes a viewer whose link is gone. */
+function setBroadcastViewer(kind: 'screen' | 'cam', peerId: string, on: boolean): void {
+  if (!peerId) return;
+  broadcastViewers.update((v) => {
+    if (on === !!v[kind][peerId]) return v;
+    const nextKind = { ...v[kind] };
+    if (on) nextKind[peerId] = true;
+    else delete nextKind[peerId];
+    return { ...v, [kind]: nextKind };
+  });
+}
+
+function clearBroadcastViewers(kind?: 'screen' | 'cam'): void {
+  broadcastViewers.update((v) => {
+    if (!kind) return { screen: {}, cam: {} };
+    return Object.keys(v[kind]).length ? { ...v, [kind]: {} } : v;
+  });
+}
+
 function dropLink(id: string): void {
+  setBroadcastViewer('screen', id, false);
+  setBroadcastViewer('cam', id, false);
   peerAdapt.delete(id);
+  lastPingMs.delete(id);
   rtc?.close(id);
   peerStats.update((all) => {
     if (!(id in all)) return all;
@@ -645,6 +767,42 @@ function evaluatePeerAdaptation(stats: Record<string, PeerStats>): void {
   }
 }
 
+/** Fill in missing ping values from the last-known samples (bounded by
+ * PING_HOLD_MS) so a poll that happens to carry no RTT for a peer does not
+ * erase their ping badge. Peers whose whole stats entry is missing this
+ * poll (a failed getStats) keep their previous entry while the hold lasts.
+ * Quality adaptation must NOT use this merged view — it is evaluated on
+ * the fresh stats before merging (pollCallStats). */
+function mergeHeldPing(
+  fresh: Record<string, PeerStats>
+): Record<string, PeerStats> {
+  const now = Date.now();
+  const prev = peerStats.get();
+  const out: Record<string, PeerStats> = {};
+  for (const [id, s] of Object.entries(fresh)) {
+    if (s.rttMs !== null) {
+      lastPingMs.set(id, { ms: s.rttMs, at: now });
+      out[id] = s;
+      continue;
+    }
+    const held = lastPingMs.get(id);
+    if (held && now - held.at <= PING_HOLD_MS) {
+      out[id] = { ...s, rttMs: held.ms };
+    } else {
+      if (held) lastPingMs.delete(id);
+      out[id] = s;
+    }
+  }
+  // Whole entry missing this poll: keep the previous one under the same hold.
+  for (const [id, s] of Object.entries(prev)) {
+    if (id in out) continue;
+    const held = lastPingMs.get(id);
+    if (held && now - held.at <= PING_HOLD_MS && s.rttMs !== null) out[id] = s;
+    else if (held) lastPingMs.delete(id);
+  }
+  return out;
+}
+
 async function pollCallStats(): Promise<void> {
   if (statsPolling || !rtc) return;
   statsPolling = true;
@@ -652,10 +810,13 @@ async function pollCallStats(): Promise<void> {
     const stats = await rtc.pollStats();
     // The manager may have been torn down while awaiting.
     if (!rtc) return;
-    // Evaluate first so the aggregated adapt level reflects this poll.
+    // Evaluate first (on fresh values only, so a held ping never drives
+    // adaptation) so the aggregated adapt level reflects this poll; the
+    // store then gets the display view with last-known pings held over.
     evaluatePeerAdaptation(stats);
-    peerStats.set(stats);
-    localStats.set(aggregateLocalStats(stats));
+    const displayStats = mergeHeldPing(stats);
+    peerStats.set(displayStats);
+    localStats.set(aggregateLocalStats(displayStats));
   } catch (e) {
     console.error('stats poll failed', e);
   } finally {
@@ -725,6 +886,14 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     }
   });
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
+  // Landing channel's music snapshot (older servers send none); listening
+  // itself stays opt-in per session, so this only seeds the panel/player.
+  if (p.music) onMusicState({ state: p.music });
+  else musicState.set(null);
+  // Published sticker packs replay right behind this Welcome as per-sticker
+  // deltas (older servers simply never send any); start from empty so a
+  // reconnect never mixes the previous session's packs in.
+  stickerPacks.set([]);
   if (!returning) {
     // Fresh join: restore this server's persisted history (messages and
     // images only) from local storage instead of starting from an
@@ -733,11 +902,11 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     // their authors' avatars again.
     const key = historyKeyFor(session.get());
     currentAuthorsKey = key;
-    currentAuthors = loadAuthors(key);
+    currentAuthors = await loadAuthors(key);
     publishAuthors(false);
     for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
     rememberAuthor(settings.get().clientId, session.get().meName, settings.get().avatar);
-    chat.set(loadHistory(key) ?? []);
+    chat.set((await loadHistory(key)) ?? []);
     transfers.set([]);
     dmTarget.set(null);
     chatView.set('channel');
@@ -808,6 +977,41 @@ function onPeerJoined(info: PeerInfo): void {
     else playSound('join');
   }
   sync();
+}
+
+function onPeerState(id: string, state: MediaState): void {
+  if (id === session.get().meId) return;
+  const prev = peers.get()[id];
+  if (!prev) return;
+  onPeerUpdated({
+    id,
+    client_id: prev.clientId,
+    name: prev.name,
+    channel: prev.channel,
+    state,
+    avatar: prev.avatar,
+    about: prev.about,
+    color: '',
+    admin: prev.admin,
+    server_muted: prev.serverMuted
+  });
+}
+
+async function onChallenge(nonce: string): Promise<void> {
+  const params = lastConnectParams;
+  const profile = settings.get();
+  const proof = params?.password ? await passwordProof(params.password, nonce) : null;
+  await post({
+    type: 'hello',
+    payload: {
+      name: params?.name ?? session.get().meName,
+      proof,
+      avatar: profile.avatar,
+      about: profile.about,
+      color: '',
+      client_id: profile.clientId
+    }
+  });
 }
 
 function onPeerUpdated(info: PeerInfo): void {
@@ -908,11 +1112,12 @@ function publishAuthors(persist: boolean = true): void {
       Object.entries(currentAuthors).map(([id, a]) => [id, { name: a.name, avatar: a.avatar }])
     )
   );
-  if (persist && currentAuthorsKey) saveAuthors(currentAuthorsKey, currentAuthors);
+  if (persist && currentAuthorsKey) void saveAuthors(currentAuthorsKey, currentAuthors);
 }
 
-function rememberAuthor(clientId: string | undefined, name: string, avatar: string | null): void {
+function rememberAuthor(clientId: string | undefined, name: string, rawAvatar: string | null): void {
   if (!clientId) return;
+  const avatar = safeAvatar(rawAvatar);
   const prev = currentAuthors[clientId];
   currentAuthors[clientId] = { name, avatar, updatedAt: Date.now() };
   // PeerUpdated also fires on mute/camera toggles — only publish (and
@@ -958,7 +1163,7 @@ async function persistHistory(): Promise<void> {
       if (t.status === 'preparing' || t.status === 'error') continue;
       // Cache our own picked/pasted images so history previews keep
       // working after restarts (originals may move or be temp files).
-      let cached = cachedImagePaths.get(t.id);
+      let cached = t.preview ?? cachedImagePaths.get(t.id);
       if (!cached) {
         try {
           cached = await ipc.cacheImage(path);
@@ -987,7 +1192,7 @@ async function persistHistory(): Promise<void> {
   }
   if (historyKeyFor(session.get()) !== key) return;
   items.sort((a, b) => a.ts - b.ts);
-  saveHistory(key, ses.serverName, items);
+  void saveHistory(key, ses.serverName, items);
 }
 
 function queueHistorySave(): void {
@@ -1007,7 +1212,10 @@ function onChat(p: Payload<'chat'>): void {
     const channelId = peers.get()[p.from]?.channel ?? session.get().channel;
     const channelName = channels.get().find((c) => c.id === channelId)?.name;
     const where = channelName ? `канал «${channelName}»` : 'сообщение в канале';
-    activityAlert(`${p.name || 'Сообщение'} · ${where}`, p.text);
+    const body =
+      p.text ||
+      (p.sticker ? `Стикер${p.sticker.name ? ` «${p.sticker.name}»` : ''}` : '');
+    activityAlert(`${p.name || 'Сообщение'} · ${where}`, body);
   }
   chat.update((items) => [
     ...items,
@@ -1030,6 +1238,7 @@ function onChat(p: Payload<'chat'>): void {
           : (peers.get()[p.from]?.channel ?? session.get().channel),
       to: '',
       toName: '',
+      sticker: p.sticker ? (safeSticker(p.sticker) ?? undefined) : undefined,
       reply: p.reply ?? undefined
     }
   ]);
@@ -1041,7 +1250,10 @@ function onDirect(p: Payload<'direct'>): void {
   const mine = p.from === ses.meId;
   if (!mine) {
     playSound('direct');
-    activityAlert(`${p.name} · личное сообщение`, p.text);
+    const body =
+      p.text ||
+      (p.sticker ? `Стикер${p.sticker.name ? ` «${p.sticker.name}»` : ''}` : '');
+    activityAlert(`${p.name} · личное сообщение`, body);
   }
   const other = peers.get()[mine ? p.to : p.from];
   const authorClientId = resolveClientId(p.from, p.name);
@@ -1059,28 +1271,68 @@ function onDirect(p: Payload<'direct'>): void {
       direct: true,
       to: p.to,
       toName: mine ? (other?.name ?? '?') : ses.meName,
+      sticker: p.sticker ? (safeSticker(p.sticker) ?? undefined) : undefined,
       reply: p.reply ?? undefined
     }
   ]);
 }
 
-function isLocalIpHost(host: string): boolean {
-  if (host.includes(':')) return true; // IPv6 literal
-  const parts = host.split('.');
-  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+// --- Published sticker packs (room-global; see stickers.ts) -------------
+
+/** Apply one server delta to the published-packs store. Deltas arrive one
+ * sticker at a time (frame cap) and double as the late-joiner replay, so
+ * this is pure upsert/remove bookkeeping with no ordering assumptions. */
+function onStickerPackUpdated(p: Payload<'sticker_pack_updated'>): void {
+  if (!p.pack_id) return;
+  stickerPacks.update((packs) => {
+    const idx = packs.findIndex((x) => x.id === p.pack_id);
+    if (p.deleted) {
+      return idx < 0 ? packs : packs.filter((x) => x.id !== p.pack_id);
+    }
+    const sticker = p.sticker ? safeSticker(p.sticker) : null;
+    const pack =
+      idx >= 0
+        ? { ...packs[idx], stickers: [...packs[idx].stickers] }
+        : {
+            id: p.pack_id,
+            name: p.pack_name?.slice(0, 48) || 'Стикерпак',
+            owner_client_id: p.owner_client_id ?? '',
+            owner_name: p.owner_name ?? '',
+            stickers: [] as StickerInfo[]
+          };
+    if (p.pack_name) pack.name = p.pack_name.slice(0, 48);
+    if (p.owner_client_id) pack.owner_client_id = p.owner_client_id;
+    if (p.owner_name) pack.owner_name = p.owner_name.slice(0, 48);
+    if (p.remove_sticker_id) {
+      pack.stickers = pack.stickers.filter((s) => s.id !== p.remove_sticker_id);
+    }
+    if (sticker) {
+      const at = pack.stickers.findIndex((s) => s.id === sticker.id);
+      if (at >= 0) pack.stickers[at] = sticker;
+      else pack.stickers.push(sticker);
+    }
+    return idx >= 0 ? packs.map((x, i) => (i === idx ? pack : x)) : [...packs, pack];
+  });
 }
 
-function isPlausibleOfferUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:' || !u.port || u.username || u.password || u.search || u.hash) {
-      return false;
-    }
-    if (!isLocalIpHost(u.hostname)) return false;
-    return /^\/f\/[0-9a-f]{32}$/.test(u.pathname);
-  } catch {
+const AUTO_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+const AUTO_WINDOW_MS = 60_000;
+const AUTO_MAX_FILES = 6;
+const AUTO_MAX_BYTES = 40 * 1024 * 1024;
+const autoDownloadLog = new Map<string, Array<{ ts: number; size: number }>>();
+
+function autoDownloadAllowed(from: string, size: number): boolean {
+  if (size > AUTO_IMAGE_MAX_BYTES) return false;
+  const now = Date.now();
+  const recent = (autoDownloadLog.get(from) ?? []).filter((e) => now - e.ts < AUTO_WINDOW_MS);
+  const bytes = recent.reduce((sum, e) => sum + e.size, 0);
+  if (recent.length >= AUTO_MAX_FILES || bytes + size > AUTO_MAX_BYTES) {
+    autoDownloadLog.set(from, recent);
     return false;
   }
+  recent.push({ ts: now, size });
+  autoDownloadLog.set(from, recent);
+  return true;
 }
 
 function onFileOffer(p: Payload<'file_offer'>): void {
@@ -1090,10 +1342,10 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   const fingerprint = normalizeFingerprint(offer.fingerprint ?? '');
   const hash = normalizeFingerprint(offer.hash ?? '');
   const p2pMarker = `p2p:${offer.id}`;
-  const p2pOffered =
-    /^[0-9a-f]{32}$/.test(offer.id) &&
-    (offer.url === p2pMarker || (Array.isArray(offer.urls) && offer.urls.includes(p2pMarker)));
-  const httpsOffered = isPlausibleOfferUrl(offer.url) && /^[0-9a-f]{64}$/.test(fingerprint);
+  const offeredUrls = Array.isArray(offer.urls) ? offer.urls : [];
+  const httpsUrls = offeredUrls.filter(isPlausibleFileUrl);
+  const p2pOffered = /^[0-9a-f]{32}$/.test(offer.id) && offeredUrls.includes(p2pMarker);
+  const httpsOffered = httpsUrls.length > 0 && /^[0-9a-f]{64}$/.test(fingerprint);
   if (
     (!httpsOffered && !p2pOffered) ||
     (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
@@ -1112,19 +1364,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     toName: p.to ? session.get().meName : '',
     channel: p.to ? undefined : (from?.channel ?? session.get().channel),
     direction: 'in',
-    url: offer.url,
-    // Alternate sharer addresses (same port/token/cert): primary first,
-    // then any plausible-looking extras newer builds attach. Older offers
-    // carry none — the single `url` is all we get.
-    urls: [
-      ...new Set([
-        offer.url,
-        ...(Array.isArray(offer.urls)
-          ? offer.urls.filter((u) => u !== offer.url && isPlausibleOfferUrl(u))
-          : []),
-        ...(p2pOffered ? [p2pMarker] : [])
-      ])
-    ],
+    urls: [...new Set([...(httpsOffered ? httpsUrls : []), ...(p2pOffered ? [p2pMarker] : [])])],
     fingerprint: httpsOffered ? fingerprint : '',
     hash,
     status: 'offered',
@@ -1137,8 +1377,9 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   // Images auto-download (through the normal queue) so they can render
   // inline in chat; anything else waits for an explicit click.
   if (
+    offer.from !== session.get().meId &&
     /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(offer.name) &&
-    offer.size <= 20 * 1024 * 1024
+    autoDownloadAllowed(offer.from, offer.size)
   ) {
     download(transfer.id);
   }
@@ -1172,12 +1413,16 @@ async function handle(env: Envelope): Promise<void> {
   switch (env.type) {
     case 'welcome':
       return onWelcome(env.payload);
+    case 'challenge':
+      return onChallenge(env.payload.nonce);
     case 'denied':
       return teardown(env.payload.reason);
     case 'peer_joined':
       return onPeerJoined(env.payload.peer);
     case 'peer_updated':
       return onPeerUpdated(env.payload.peer);
+    case 'peer_state':
+      return onPeerState(env.payload.id, env.payload.state);
     case 'peer_left':
       return onPeerLeft(env.payload.id);
     case 'channel_list':
@@ -1193,8 +1438,10 @@ async function handle(env: Envelope): Promise<void> {
     }
     case 'watch':
       if (env.payload.media === 'cam') {
+        setBroadcastViewer('cam', env.payload.from, env.payload.watch);
         rtc?.setCamViewer(env.payload.from, env.payload.watch);
       } else {
+        setBroadcastViewer('screen', env.payload.from, env.payload.watch);
         rtc?.setViewer(env.payload.from, env.payload.watch);
       }
       return;
@@ -1204,6 +1451,10 @@ async function handle(env: Envelope): Promise<void> {
       return onDirect(env.payload);
     case 'typing':
       return onTyping(env.payload);
+    case 'music_state':
+      return onMusicState(env.payload);
+    case 'sticker_pack_updated':
+      return onStickerPackUpdated(env.payload);
     case 'file_offer':
       return onFileOffer(env.payload);
     case 'file_offer_declined':
@@ -1217,9 +1468,11 @@ async function handle(env: Envelope): Promise<void> {
  * describe the session (peers, chat, local flags) are reset by the caller,
  * which differs between a terminal teardown and a reconnect drop. */
 async function stopRoomMedia(): Promise<void> {
+  clearBroadcastViewers();
   stopTicker();
   stopStatsTicker();
   peerAdapt.clear();
+  lastPingMs.clear();
   peerStats.set({});
   localStats.set({ ...initialLocalStats });
   await clearBindings();
@@ -1235,6 +1488,13 @@ async function stopRoomMedia(): Promise<void> {
   screenStream = null;
   menu.set(null);
   monitor.set(false);
+  // Music must not keep playing ghost-audio through a drop/teardown; the
+  // next Welcome snapshot re-seeds the state (listening stays opt-in).
+  stopMusicLocal();
+  musicListening.set(false);
+  musicState.set(null);
+  musicError.set(null);
+  stickerPacks.set([]);
   meter.set({ db: -100, open: false });
 }
 
@@ -1439,7 +1699,8 @@ let inviteNonce = 0;
  * init, or forwarded by a second process while we run). Parking the code
  * in `pendingInvite` hands it to the connect screen, which switches to
  * the by-code tab and joins — the manual path, so password prompts and
- * errors behave exactly as if the user typed the code. Links arriving
+ * errors behave exactly as if the user typed the code. The connect screen
+ * then asks the user to confirm before anything is joined. Links arriving
  * while a session is live/busy are dropped with a notice instead of
  * queueing a surprise join after a later disconnect. */
 function routeInviteCode(raw: string): void {
@@ -1457,6 +1718,34 @@ function routeInviteCode(raw: string): void {
 export async function init(): Promise<void> {
   if (started) return;
   started = true;
+  setMusicHandlers({ onEnded: onMusicEnded, onError: onMusicPlayerError });
+  // The YouTube integration (incl. the yt-dlp download) runs only
+  // while experimental features are enabled inside developer mode.
+  // Warm the extractor when they are (first run only; cached after),
+  // so the first track in a room never waits on an 18 MB download;
+  // disabling them mid-session stops local playback and leaves the
+  // music view.
+  let ytWarmed = false;
+  let experimentalOn = experimentalFeaturesEnabled(settings.get());
+  const warmYt = () => {
+    if (ytWarmed) return;
+    ytWarmed = true;
+    void ipc.ytWarmup().catch(() => undefined);
+  };
+  if (experimentalOn) warmYt();
+  settings.subscribe((s) => {
+    const on = experimentalFeaturesEnabled(s);
+    if (on === experimentalOn) return;
+    experimentalOn = on;
+    if (on) {
+      warmYt();
+    } else {
+      musicListening.set(false);
+      engineSetListening(false);
+      if (chatView.get() === 'music') chatView.set('channel');
+    }
+  });
+  void syncDownloadDir();
   await ipc.onMessage((env, generation) => {
     queue = queue
       .then(() => {
@@ -1561,20 +1850,22 @@ async function resolveConnectAddr(
 ): Promise<{ addr: string; shareAddr: string } | null> {
   let addr = o.addr.trim();
   let shareAddr = '';
-  // A pasted ws:// or wss:// prefix and a trailing /ws are tolerated, a
-  // `#fingerprint` suffix (older builds) is stripped and ignored: room
-  // signaling is plain ws://, only file transfers are pinned HTTPS.
   addr = addr
     .replace(/^wss?:\/\//i, '')
     .replace(/\/ws\/?$/, '')
     .trim();
-  const hashIdx = addr.indexOf('#');
-  if (hashIdx >= 0) addr = addr.slice(0, hashIdx);
   if (o.host) {
     let startedHere = false;
     let port = o.port;
     try {
-      port = await ipc.hostStart(o.port, o.password || null, o.serverName || null);
+      port = await ipc.hostStart(
+        o.port,
+        o.password || null,
+        o.serverName || null,
+        // Designates this client (by stable client_id) as the room
+        // admin on the embedded server we are about to start.
+        settings.get().clientId
+      );
       startedHere = true;
     } catch (e) {
       if (!String(e).includes('Сервер уже запущен')) throw e;
@@ -1606,7 +1897,6 @@ async function openSocket(o: ConnectParams, generation: number): Promise<boolean
   await ipc.connect(
     target.addr,
     o.name,
-    o.password || null,
     profile.avatar,
     profile.about,
     '',
@@ -1685,7 +1975,7 @@ export async function connectP2p(nameRaw: string, password: string): Promise<voi
       type: 'hello',
       payload: {
         name,
-        password: password || null,
+        proof: null,
         avatar: profile.avatar,
         about: profile.about,
         color: '',
@@ -1762,6 +2052,7 @@ async function toggleCameraLocked(): Promise<void> {
     stopStream(camStream);
     camStream = null;
     local.update((l) => ({ ...l, cam: null }));
+    clearBroadcastViewers('cam');
     rtc?.setCamera(null);
     playSound('cameraStop');
   } else {
@@ -1779,6 +2070,8 @@ async function toggleCameraLocked(): Promise<void> {
     // Same permission-gated enumeration as the mic: refresh so device
     // labels/ids appear in pickers right after the grant.
     await refreshDevices();
+    // Fresh broadcast: forget anyone who watched a previous camera session.
+    clearBroadcastViewers('cam');
     rtc?.setCamera(track);
     playSound('cameraStart');
   }
@@ -1807,6 +2100,7 @@ async function stopScreenLocked(): Promise<void> {
   screenOwnAudioRestricted = false;
   engine?.stopProcessedScreenAudio();
   local.update((l) => ({ ...l, screen: null }));
+  clearBroadcastViewers('screen');
   rtc?.setScreen(null, null);
   setLocalSoundsSuppressed(false);
   playSound('streamStop');
@@ -1898,6 +2192,8 @@ async function toggleScreenLocked(): Promise<void> {
     void stopScreen();
   };
   local.update((l) => ({ ...l, screen: screenStream }));
+  // Fresh broadcast: forget anyone who watched a previous share.
+  clearBroadcastViewers('screen');
   rtc?.setScreenQuality(quality.bitrate, quality.fps, quality.height);
   rtc?.setScreenAudioEnabled(settings.get().screenAudio);
   rtc?.setScreen(video, sendAudio);
@@ -1906,15 +2202,12 @@ async function toggleScreenLocked(): Promise<void> {
   await broadcastState();
 }
 
-let mentionCounter = 0;
-
-/** Left-clicking a user addresses them in the channel composer: switch
- * the chat view out of any DM (the DM counterpart selection itself is
- * kept for when the user switches back) and ask the chat input to
- * insert the @mention. */
-export function mentionUser(name: string): void {
-  chatView.set('channel');
-  mentionInsert.set({ name, nonce: ++mentionCounter });
+/** Left-clicking a user (chat author, stream-offer card or channel-tree
+ * participant) opens a DM conversation with them. */
+export function openDmWith(peerId: string): void {
+  if (!peerId) return;
+  dmTarget.set(peerId);
+  chatView.set('dm');
 }
 
 export function watch(id: string, on: boolean): void {
@@ -1967,7 +2260,7 @@ export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<
   if (!clean) return false;
   const ok = await post({
     type: 'send_chat',
-    payload: { text: clean, reply: reply ?? null }
+    payload: { text: clean, sticker: null, reply: reply ?? null }
   });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
   return ok;
@@ -1982,9 +2275,97 @@ export async function sendDirect(
   if (!clean) return false;
   const ok = await post({
     type: 'send_direct',
-    payload: { to, text: clean, reply: reply ?? null }
+    payload: { to, text: clean, sticker: null, reply: reply ?? null }
   });
   if (!ok) notice('Сообщение не отправлено: нет соединения');
+  return ok;
+}
+
+/** Send a sticker as a chat message (channel when `to` is null, DM
+ * otherwise). The image travels inline, so every recipient renders it
+ * immediately — no file transfer, and it persists in chat history. */
+export async function sendStickerMessage(
+  sticker: StickerInfo,
+  to: string | null,
+  reply?: ReplyInfo | null
+): Promise<boolean> {
+  const cleanSticker = safeSticker(sticker);
+  if (!cleanSticker) {
+    notice('Этот стикер не помещается в одно сообщение и не может быть отправлен');
+    return false;
+  }
+  const ok = to
+    ? await post({
+        type: 'send_direct',
+        payload: { to, text: '', sticker: cleanSticker, reply: reply ?? null }
+      })
+    : await post({
+        type: 'send_chat',
+        payload: { text: '', sticker: cleanSticker, reply: reply ?? null }
+      });
+  if (!ok) notice('Стикер не отправлен: нет соединения');
+  return ok;
+}
+
+/** Publish a local sticker pack to the room, one sticker per message
+ * (a whole pack would exceed the WebSocket frame cap). The first
+ * delta replaces the server's copy, so republishing after edits is exact.
+ * The server stamps ownership itself; everyone in the room then sees the
+ * pack in their picker and receives every sent sticker inline. */
+export async function publishStickerPack(pack: LocalStickerPack): Promise<boolean> {
+  if (session.get().status !== 'online') {
+    notice('Публикация стикеров доступна после подключения к комнате');
+    return false;
+  }
+  const stickers = pack.stickers
+    .map((s) => safeSticker(s))
+    .filter((s): s is StickerInfo => s !== null);
+  const base = { pack_id: pack.id, pack_name: pack.name };
+  const first = await post({
+    type: 'sticker_pack_upsert',
+    payload: {
+      ...base,
+      sticker: stickers[0] ?? null,
+      remove_sticker_id: '',
+      replace: true,
+      deleted: false
+    }
+  });
+  if (!first) {
+    notice('Стикерпак не опубликован: нет соединения');
+    return false;
+  }
+  for (const sticker of stickers.slice(1)) {
+    const ok = await post({
+      type: 'sticker_pack_upsert',
+      payload: { ...base, sticker, remove_sticker_id: '', replace: false, deleted: false }
+    });
+    if (!ok) {
+      notice('Публикация стикерпака оборвалась — попробуйте ещё раз');
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Remove a published pack from the room (server only accepts the owner). */
+export async function unpublishStickerPack(packId: string): Promise<boolean> {
+  if (session.get().status !== 'online') {
+    notice('Снятие публикации доступно после подключения к комнате');
+    return false;
+  }
+  const ok = await post({
+    type: 'sticker_pack_upsert',
+    payload: {
+      pack_id: packId,
+      pack_name: '',
+      sticker: null,
+      remove_sticker_id: '',
+      replace: false,
+      deleted: true
+    }
+  });
+  if (!ok) notice('Не удалось снять публикацию: нет соединения');
   return ok;
 }
 
@@ -1993,7 +2374,7 @@ export async function sendDirect(
 export async function sendPastedImage(blob: Blob, to: string | null): Promise<void> {
   try {
     const ext = (blob.type.split('/')[1] ?? 'png').replace('+xml', '').toLowerCase();
-    const data = Array.from(new Uint8Array(await blob.arrayBuffer()));
+    const data = new Uint8Array(await blob.arrayBuffer());
     const path = await ipc.savePastedImage(data, ext === 'jpeg' ? 'jpg' : ext);
     await sendFiles([path], to);
   } catch (e) {
@@ -2017,7 +2398,6 @@ function pendingTransfer(path: string, to: string | null): Transfer {
     toName: to ? (peers.get()[to]?.name ?? '?') : '',
     channel: to ? undefined : ses.channel,
     direction: 'out',
-    url: '',
     urls: [],
     fingerprint: '',
     hash: '',
@@ -2047,13 +2427,18 @@ async function sharePending(pending: Transfer, to: string | null): Promise<void>
       id: offer.id,
       name: offer.name,
       size: offer.size,
-      url: offer.url,
       urls: Array.isArray(offer.urls) ? offer.urls : [],
       fingerprint: normalizeFingerprint(offer.fingerprint ?? ''),
       hash: normalizeFingerprint(offer.hash ?? ''),
       status: 'offered'
     };
     transfers.update((all) => all.map((x) => (x.id === pending.id ? transfer : x)));
+    if (/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(offer.name)) {
+      ipc
+        .cacheImage(pending.path)
+        .then((preview) => patchTransfer(offer.id, { preview }))
+        .catch(() => undefined);
+    }
     await post({ type: 'file_offer', payload: { offer, to } });
   } catch (e) {
     patchTransfer(pending.id, { status: 'error', error: String(e) });
@@ -2115,11 +2500,11 @@ function pumpDownloadQueue(): void {
 }
 
 function offeredP2p(t: Transfer): boolean {
-  return t.url.startsWith('p2p:') || t.urls.some((u) => u.startsWith('p2p:'));
+  return t.urls.some((u) => u.startsWith('p2p:'));
 }
 
 function offeredHttps(t: Transfer): boolean {
-  return [t.url, ...t.urls].some((u) => u !== '' && !u.startsWith('p2p:'));
+  return t.urls.some((u) => u !== '' && !u.startsWith('p2p:'));
 }
 
 async function runDownload(t: Transfer): Promise<DownloadOutcome> {
@@ -2127,7 +2512,7 @@ async function runDownload(t: Transfer): Promise<DownloadOutcome> {
     p2pDownload(t, (received, total) =>
       patchTransfer(t.id, { status: 'downloading', received, size: total || t.size })
     );
-  const viaHttps = () => ipc.downloadFile(t.id, t.url, t.urls, t.name, t.fingerprint, t.hash);
+  const viaHttps = () => ipc.downloadFile(t.id, t.urls, t.name, t.fingerprint, t.hash);
   const canP2p = offeredP2p(t);
   if (canP2p && (!offeredHttps(t) || session.get().addr === 'p2p')) return viaP2p();
   if (!canP2p) return viaHttps();
@@ -2398,6 +2783,35 @@ export function setMonitor(on: boolean): void {
   monitor.set(on);
 }
 
+/** Sync the persisted download folder to Rust ('' = built-in default).
+ * Best-effort: in a plain browser there is no Rust side to sync to. */
+async function syncDownloadDir(): Promise<void> {
+  const dir = settings.get().downloadDir;
+  try {
+    await ipc.setDownloadDir(dir || null);
+  } catch {
+    // No Tauri backend (browser dev) — downloads are unavailable there anyway.
+  }
+}
+
+/** Built-in download folder (Downloads/LanVoice) for display in Settings
+ * while no custom folder is chosen; '' when unavailable (browser dev). */
+export async function getDefaultDownloadDir(): Promise<string> {
+  try {
+    return await ipc.defaultDownloadDir();
+  } catch {
+    return '';
+  }
+}
+
+/** Settings -> Профиль: pick a custom download folder via the native dialog. */
+export async function pickDownloadDir(): Promise<void> {
+  const picked = await open({ directory: true, multiple: false });
+  if (typeof picked === 'string' && picked) {
+    await updateSettings({ downloadDir: picked });
+  }
+}
+
 function pushProfile(): void {
   const s = settings.get();
   void post({
@@ -2477,5 +2891,11 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
   if (prev.cameraId !== next.cameraId && local.get().cam) {
     await toggleCamera();
     await toggleCamera();
+  }
+  if (prev.downloadDir !== next.downloadDir) {
+    await syncDownloadDir();
+  }
+  if (prev.musicVolume !== next.musicVolume) {
+    setMusicPlayerVolume(next.musicVolume);
   }
 }

@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { register, unregisterAll } from '@tauri-apps/plugin-global-shortcut';
+import { ipc } from './ipc';
 
 export interface Binding {
   combo: string;
@@ -49,9 +50,28 @@ function ensureMouseListener(): void {
   });
 }
 
+let captureCount = 0;
+let hookEnabled = false;
+
+function syncMouseHook(): void {
+  const wanted = mouseBindings.size > 0 || captureCount > 0;
+  if (wanted === hookEnabled) return;
+  hookEnabled = wanted;
+  void ipc.setMouseHook(wanted).catch(() => {
+    hookEnabled = !wanted;
+  });
+}
+
 export function onMouseButton(cb: (combo: string) => void): Promise<UnlistenFn> {
-  return listen<MouseEventPayload>('mouse-button', (e) => {
+  captureCount += 1;
+  syncMouseHook();
+  const attached = listen<MouseEventPayload>('mouse-button', (e) => {
     if (e.payload.pressed) cb(`Mouse${e.payload.button}`);
+  });
+  return attached.then((unlisten) => () => {
+    unlisten();
+    captureCount = Math.max(0, captureCount - 1);
+    syncMouseHook();
   });
 }
 
@@ -97,11 +117,15 @@ async function applyBindingsLocked(list: Binding[]): Promise<string[]> {
     }
   }
   if (mouseBindings.size > 0) ensureMouseListener();
+  syncMouseHook();
   return failed;
 }
 
 export async function clearBindings(): Promise<void> {
-  return serialized(clearBindingsLocked);
+  return serialized(async () => {
+    await clearBindingsLocked();
+    syncMouseHook();
+  });
 }
 
 async function clearBindingsLocked(): Promise<void> {

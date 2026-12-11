@@ -5,47 +5,39 @@ mod invite;
 mod mouse;
 mod overlay;
 mod net;
-mod single_instance;
 mod state;
 mod tls;
 mod tray;
+mod youtube;
 
 use tauri::{Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 fn main() {
-    // A `lanvoice://join/<code>` launch (browser invite link) carries the
-    // room code in argv — capture it before either path below consumes it.
     let launch_code = invite::code_from_args(std::env::args());
-    // One running instance only: a second launch just raises the existing
-    // window (see single_instance.rs) instead of opening a rival process.
-    // A deep-link launch additionally forwards its code to that instance.
-    if !single_instance::is_first_instance() {
-        if let Some(code) = &launch_code {
-            invite::send_to_existing(code);
-        }
-        single_instance::focus_existing();
-        return;
-    }
     let app_state = state::AppState::default();
     if let Some(code) = &launch_code {
         app_state.set_pending_invite(code.clone());
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(code) = invite::code_from_args(args.into_iter()) {
+                invite::deliver(app, code);
+            } else {
+                invite::show_main_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .setup(|app| {
-            // Own the `lanvoice://` scheme (per-user registry, no installer
-            // needed) and listen for codes forwarded by later launches.
             invite::register_scheme();
-            invite::start_pipe_server(app.handle().clone());
             tray::init(app)?;
             let handle = app.handle().clone();
             mouse::start(Box::new(move |event| {
-                let _ = handle.emit("mouse-button", event);
+                let _ = handle.emit_to("main", "mouse-button", event);
             }));
             Ok(())
         })
@@ -89,6 +81,8 @@ fn main() {
             files::download_file,
             files::pause_download,
             files::cancel_download,
+            files::default_download_dir,
+            files::set_download_dir,
             files::reveal_file,
             files::save_pasted_image,
             files::cache_chat_image,
@@ -96,7 +90,12 @@ fn main() {
             tray::set_tray_icon_color,
             invite::take_pending_invite,
             overlay::overlay_apply,
-            overlay::overlay_resize
+            overlay::overlay_resize,
+            mouse::set_mouse_hook,
+            youtube::yt_search,
+            youtube::yt_resolve,
+            youtube::yt_audio_url,
+            youtube::yt_warmup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

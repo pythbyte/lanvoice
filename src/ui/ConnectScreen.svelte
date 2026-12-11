@@ -2,11 +2,20 @@
   import { cubicOut } from 'svelte/easing';
   import { fly, slide } from 'svelte/transition';
   import { ms } from './motion';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
-  import { joinRoom, listPublicRooms, normalizeRoomCode, type PublicRoom } from '../core/signaling';
+  import {
+    LOCAL_ONLY_MESSAGE,
+    cancelRoomProbes,
+    joinRoom,
+    listPublicRooms,
+    normalizeRoomCode,
+    probeRoomPing,
+    type PublicRoom
+  } from '../core/signaling';
+  import { countryDisplayName, countryFlagEmoji, countryFlagUrl } from '../core/safe';
   import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
@@ -24,12 +33,23 @@
   let codeError = $state('');
   let codeBusy = $state(false);
   let showDebug = $state(false);
+  let inviteCode = $state<string | null>(null);
 
   let discovered = $state<DiscoveredServer[]>([]);
   let onlineRooms = $state<PublicRoom[]>([]);
+  // Measured host round-trips (ms) keyed by room code, filled in
+  // asynchronously by hidden ICE probes after the listing loads.
+  let onlinePings = $state<Record<string, number>>({});
+  // Country codes whose flag image failed to load (offline/CDN down):
+  // those rows fall back to the regional-indicator emoji text.
+  let flagImgFailed = $state<Record<string, boolean>>({});
   let serverQuery = $state('');
   let serverSearchOpen = $state(false);
   let searchInput = $state<HTMLInputElement>();
+  // null = follow the empty-scan fallback; the toggle next to rescan
+  // sets an explicit true/false that wins over it.
+  let manualOverride = $state<boolean | null>(null);
+  let manualInput = $state<HTMLInputElement>();
   let scanning = $state(false);
   let scanDone = $state(false);
   let selectedAddr = $state('');
@@ -81,9 +101,13 @@
       : onlineRooms;
   });
 
-  // Manual IP entry is offered only when the scan found nothing at all.
+  // Manual IP entry: by default offered only when the scan found nothing
+  // at all, but the toggle button next to rescan can force it open/closed
+  // at any time (explicit override wins over the empty-scan fallback) —
+  // otherwise a found server would make manual entry unreachable.
   const showManual = $derived(
-    mode === 'join' && scanDone && discovered.length === 0 && onlineRooms.length === 0
+    mode === 'join' &&
+      (manualOverride ?? (scanDone && discovered.length === 0 && onlineRooms.length === 0))
   );
 
   const canGo = $derived(
@@ -112,12 +136,69 @@
     if (!serverSearchOpen) serverQuery = '';
   }
 
+  async function toggleManual() {
+    manualOverride = !showManual;
+    if (manualOverride) {
+      // Opening manual entry is a target switch: clear any LAN/online
+      // selection so it cannot shadow the typed IP (selectedAddr wins
+      // over addr in targetAddr; an online code hijacks go()). The LAN
+      // address itself stays in the field (chooseServer copied it there).
+      selectedAddr = '';
+      selectedOnlineCode = '';
+      clearPasswordPrompt();
+      await tick();
+      manualInput?.focus();
+    }
+  }
+
+  function onManualInput() {
+    // Typing a manual address deselects whatever the list had chosen.
+    selectedAddr = '';
+    selectedOnlineCode = '';
+    clearPasswordPrompt();
+  }
+
+  // Same thresholds/colors as the in-room ping (ChannelTree).
+  function pingClass(ms: number): string {
+    if (ms > 150) return 'bad';
+    if (ms > 80) return 'warn';
+    return 'ok';
+  }
+
+  // Measure each listed online host's round-trip with a hidden ICE
+  // probe (see probeRoomPing), at most 3 concurrently and only the
+  // first few rooms: probing the whole public listing would hammer
+  // hosts and the viewer's own connection cap. Results land in
+  // `onlinePings` as they arrive; a stale scan token (rescan / real
+  // join via cancelRoomProbes) stops the remaining probes.
+  const MAX_PING_PROBES = 10;
+  async function probeOnlinePings(rooms: PublicRoom[], token: number) {
+    const targets = rooms.slice(0, MAX_PING_PROBES);
+    let next = 0;
+    const worker = async () => {
+      while (next < targets.length) {
+        if (token !== scanToken) return;
+        const room = targets[next++];
+        const ms = await probeRoomPing(room.code);
+        if (ms !== null && token === scanToken) {
+          onlinePings = { ...onlinePings, [room.code]: ms };
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(3, targets.length) }, () => worker())
+    );
+  }
+
   async function runScan() {
     const token = ++scanToken;
+    cancelRoomProbes();
     scanning = true;
     scanDone = false;
     discovered = [];
     onlineRooms = [];
+    onlinePings = {};
+    flagImgFailed = {};
     selectedAddr = '';
     selectedOnlineCode = '';
     passwordPrompt = false;
@@ -128,7 +209,10 @@
     // listPublicRooms never throws (older/unreachable signaling server
     // simply yields no rooms).
     const onlinePromise = listPublicRooms().then((rooms) => {
-      if (token === scanToken) onlineRooms = rooms;
+      if (token === scanToken) {
+        onlineRooms = rooms;
+        void probeOnlinePings(rooms, token);
+      }
     });
     try {
       const found = await scanLan((server) => {
@@ -168,6 +252,7 @@
     codeStatus = '';
     serverQuery = '';
     serverSearchOpen = false;
+    manualOverride = null;
     session.update((s) => (s.error ? { ...s, error: null } : s));
   }
 
@@ -194,6 +279,8 @@
   async function joinByCode(codeOverride?: string) {
     const code = codeOverride ?? roomCode;
     if (codeBusy || !code.trim() || busy) return;
+    // Probes to this (and other) hosts are superseded by the real join.
+    cancelRoomProbes();
     if (needsPassword && password.length === 0) return;
     codeBusy = true;
     codeError = '';
@@ -211,10 +298,6 @@
     }
   }
 
-  // Invite deep link (`lanvoice://join/<code>`): switch to the by-code
-  // tab, prefill the code and join right away. The nonce guard keeps the
-  // auto-join to exactly one attempt per link; on failure (e.g. the host
-  // set a password) the code stays in the field for a manual retry.
   let consumedInviteNonce = 0;
   $effect(() => {
     const pending = $pendingInvite;
@@ -222,15 +305,32 @@
     consumedInviteNonce = pending.nonce;
     untrack(() => {
       pendingInvite.set(null);
-      mode = 'remote';
-      roomCode = pending.code;
-      clearPasswordPrompt();
-      void joinByCode(pending.code);
+      if ($settings.localNetworkOnly) {
+        mode = 'remote';
+        codeError = LOCAL_ONLY_MESSAGE;
+        return;
+      }
+      inviteCode = normalizeRoomCode(pending.code);
     });
   });
 
+  function acceptInvite() {
+    const code = inviteCode;
+    if (!code) return;
+    inviteCode = null;
+    mode = 'remote';
+    roomCode = code;
+    clearPasswordPrompt();
+    void joinByCode(code);
+  }
+
+  function declineInvite() {
+    inviteCode = null;
+  }
+
   async function go() {
     if (mode === 'remote' || !canGo) return;
+    cancelRoomProbes();
     // A selected public online room joins by code, not by LAN address.
     if (mode === 'join' && selectedOnlineCode) {
       await joinByCode(selectedOnlineCode);
@@ -262,6 +362,21 @@
         <h1>LanVoice</h1>
       </div>
     </div>
+
+    {#if inviteCode}
+      <div class="invite-confirm" role="alertdialog" aria-label="Приглашение в комнату" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+        <span class="dim small-text">Вас приглашают в онлайн-комнату</span>
+        <span class="invite-code">{inviteCode}</span>
+        <span class="dim small-text">
+          После входа включится ваш микрофон, а участники увидят ваш IP-адрес. Заходите, только если
+          доверяете тому, кто прислал ссылку.
+        </span>
+        <div class="invite-actions">
+          <button class="btn primary" disabled={codeBusy || busy} onclick={acceptInvite}>Войти</button>
+          <button class="btn" onclick={declineInvite}>Отмена</button>
+        </div>
+      </div>
+    {/if}
 
     <div class="tabs" style:--tab-i={mode === 'join' ? 0 : mode === 'host' ? 1 : 2}>
       <button class:active={mode === 'join'} onclick={() => switchMode('join')}>Подключиться</button>
@@ -300,6 +415,16 @@
           {/if}
           <button
             class="icon-btn small"
+            class:active={showManual}
+            title={showManual ? 'Скрыть ввод адреса вручную' : 'Ввести адрес вручную'}
+            aria-label={showManual ? 'Скрыть ввод адреса вручную' : 'Ввести адрес вручную'}
+            aria-expanded={showManual}
+            onclick={() => void toggleManual()}
+          >
+            <Icon name="keyboard" size={15} />
+          </button>
+          <button
+            class="icon-btn small"
             class:spinning={scanning}
             title="Повторить сканирование"
             disabled={scanning}
@@ -324,14 +449,18 @@
               onclick={() => chooseServer(server.addr)}
             >
               <span class="server-main">
-                <b>{server.name || server.addr}</b>
-                <span class="dim small-text">
-                  {server.addr} · {server.peers} участн. · {server.password_protected
-                    ? 'с паролем'
-                    : 'без пароля'}
-                </span>
+                <b title={server.name || server.addr}>{server.name || server.addr}</b>
+                <span class="dim small-text">{server.addr} · {server.peers} участн.</span>
               </span>
-              {#if server.password_protected}<Icon name="lock" size={15} />{/if}
+              <span class="server-row-icons">
+                {#if typeof server.ping_ms === 'number'}<span
+                    class="ping {pingClass(server.ping_ms)}"
+                    title="Пинг до хоста"><span class="dot"></span>{Math.round(
+                      server.ping_ms
+                    )} мс</span
+                  >{/if}
+                {#if server.password_protected}<Icon name="lock" size={15} />{/if}
+              </span>
             </button>
           {/each}
           {#each filteredOnlineRooms as room, i (`online:${room.code}`)}
@@ -347,14 +476,41 @@
               onclick={() => chooseOnline(room.code)}
             >
               <span class="server-main">
-                <b>{room.name || room.code}</b>
-                <span class="dim small-text">
-                  Онлайн · код {room.code} · {room.peers} участн. · {room.password_protected
-                    ? 'с паролем'
-                    : 'без пароля'}
+                <span class="server-title">
+                  {#if countryFlagUrl(room.country_code)}
+                    {@const flagName = countryDisplayName(room.country_code)}
+                    {#if flagImgFailed[room.country_code]}
+                      <span class="flag" title={flagName} aria-label={flagName}
+                        >{countryFlagEmoji(room.country_code)}</span
+                      >
+                    {:else}
+                      <img
+                        class="flag-img"
+                        src={countryFlagUrl(room.country_code)}
+                        alt={flagName}
+                        title={flagName}
+                        width="18"
+                        height="14"
+                        loading="lazy"
+                        onerror={() =>
+                          (flagImgFailed = {
+                            ...flagImgFailed,
+                            [room.country_code]: true
+                          })}
+                      />
+                    {/if}
+                  {/if}
+                  <b title={room.name || room.code}>{room.name || room.code}</b>
                 </span>
+                <span class="dim small-text">код {room.code} · {room.peers} участн.</span>
               </span>
               <span class="server-row-icons">
+                {#if typeof onlinePings[room.code] === 'number'}<span
+                    class="ping {pingClass(onlinePings[room.code])}"
+                    title="Пинг до хоста"><span class="dot"></span>{Math.round(
+                      onlinePings[room.code]
+                    )} мс</span
+                  >{/if}
                 <Icon name="globe" size={15} />
                 {#if room.password_protected}<Icon name="lock" size={15} />{/if}
               </span>
@@ -369,17 +525,25 @@
       {/if}
 
       {#if showManual}
-        <label>
+        <label transition:slide={{ duration: ms(200), easing: cubicOut }}>
           <span class="dim">Адрес хоста (IP или IP:порт)</span>
           <input
             class="input"
+            bind:this={manualInput}
             bind:value={addr}
             placeholder="192.168.1.10:7777"
-            oninput={clearPasswordPrompt}
+            autocomplete="off"
+            spellcheck="false"
+            oninput={onManualInput}
             onkeydown={(e) => e.key === 'Enter' && go()}
           />
         </label>
       {/if}
+    {:else if mode === 'remote' && $settings.localNetworkOnly}
+      <div class="dim small-text">
+        Включён режим «только локальная сеть»: онлайн-комнаты по коду отключены. Чтобы войти по коду,
+        выключите режим в Настройки → Сеть.
+      </div>
     {:else if mode === 'remote'}
       <label>
         <span class="dim">Код комнаты</span>
@@ -463,7 +627,9 @@
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$session.error}</div>
     {/if}
 
-    {#if mode === 'remote'}
+    {#if mode === 'remote' && $settings.localNetworkOnly}
+      <span></span>
+    {:else if mode === 'remote'}
       <button
         class="btn primary"
         disabled={codeBusy ||
@@ -652,6 +818,63 @@
     gap: 1px;
     min-width: 0;
   }
+  .server-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  /* Both rows: a long server name (or address/code line) must ellipsize
+     inside the shrinking .server-main instead of overflowing the row.
+     `min-width: 0` overrides the flex automatic minimum size. */
+  .server-main b {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .server-main .small-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .flag {
+    flex: none;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .flag-img {
+    flex: none;
+    width: 18px;
+    height: 14px;
+    object-fit: cover;
+    border-radius: 2px;
+    outline: 1px solid rgb(0 0 0 / 0.18);
+    outline-offset: -1px;
+  }
+  .ping {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ping .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .ping.ok {
+    color: var(--ok);
+  }
+  .ping.warn {
+    color: var(--accent);
+  }
+  .ping.bad {
+    color: var(--danger);
+  }
   .server-row-icons {
     display: flex;
     align-items: center;
@@ -660,6 +883,24 @@
   }
   .small-text {
     font-size: 12px;
+  }
+  .invite-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+  }
+  .invite-code {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 3px;
+  }
+  .invite-actions {
+    display: flex;
+    gap: 8px;
   }
   .pw-field {
     position: relative;

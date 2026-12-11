@@ -14,6 +14,36 @@
   let participants = $state<OverlayParticipant[]>([]);
   let opacity = $state(0.92);
   let clickThrough = $state(true);
+  let alwaysVisible = $state(false);
+  // Animated visibility of the card: the main window shows/hides the
+  // OS window itself (only while someone speaks, plus a hold), this
+  // flag fades/slides the card in on top of that. Interactive mode
+  // and the "always display" setting ignore it (always fully shown so
+  // the drag handle stays usable / the user asked for a permanent
+  // overlay).
+  let shown = $state(false);
+  const anySpeaking = $derived(participants.some((p) => p.speaking));
+  $effect(() => {
+    if (anySpeaking) {
+      // Double rAF: the OS window may have just been shown with the
+      // card already in its final state — starting the transition a
+      // frame later (from the un-shown class) lets it actually play.
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          shown = true;
+        });
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    const t = window.setTimeout(() => {
+      shown = false;
+    }, 180);
+    return () => window.clearTimeout(t);
+  });
 
   onMount(() => {
     document.documentElement.style.background = 'transparent';
@@ -23,6 +53,7 @@
       document.documentElement.dataset.theme = s.theme;
       opacity = s.opacity;
       clickThrough = s.clickThrough;
+      alwaysVisible = s.alwaysVisible;
       const prev = new Map(participants.map((p) => [p.key, p]));
       participants = s.participants.map((p) => ({
         ...p,
@@ -49,7 +80,11 @@
 <!-- `opacity` from the snapshot drives the card BACKGROUND alpha only
      (scaled to the 88% the design had before the slider existed) — applying
      it as element opacity would fade the text/avatars along with the card. -->
-<div class="overlay" style={`--overlay-bg-alpha: ${Math.round(opacity * 88)}%`}>
+<div
+  class="overlay"
+  class:shown={!clickThrough || alwaysVisible || shown}
+  style={`--overlay-bg-alpha: ${Math.round(opacity * 88)}%`}
+>
   {#if !clickThrough}
     <div
       class="handle"
@@ -64,7 +99,7 @@
   <div class="list">
     {#each participants as p (p.key)}
       <div class="row">
-        <Avatar name={p.name} src={p.avatar ?? null} size={26} speaking={p.speaking} />
+        <Avatar name={p.name} src={p.avatar ?? null} size={20} speaking={p.speaking} />
         <span class="name">{p.name}</span>
         <span class="badges">
           {#if p.screen}<span title="Трансляция экрана"><Icon name="monitor" size={13} /></span>{/if}
@@ -118,8 +153,8 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 6px;
-    border-radius: 12px;
+    padding: 4px;
+    border-radius: 10px;
     border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
     background: color-mix(in srgb, var(--bg-elev) var(--overlay-bg-alpha, 81%), transparent);
     backdrop-filter: blur(12px);
@@ -127,19 +162,40 @@
     font-family: var(--font);
     overflow: hidden;
     user-select: none;
+    /* Speaking-only appearance: fade/slide in when the card gains
+       .shown (someone started talking), reverse when they stop. The
+       OS window is hidden by the main side shortly after, by which
+       time this card is already transparent, so the hide doesn't pop.
+       pointer-events:none while hidden keeps an invisible interactive
+       card from being a dead spot, as far as the webview knows. */
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+    pointer-events: none;
+    transition:
+      opacity 0.22s ease,
+      transform 0.24s var(--ease-out);
+  }
+  .overlay.shown {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .overlay {
+      transition: none;
+    }
   }
   .handle {
-    height: 22px;
+    height: 18px;
     flex: none;
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-bottom: 2px;
     padding: 0 6px;
-    border-radius: 7px;
+    border-radius: 6px;
     background: var(--bg-input);
     color: var(--text-dim);
-    font-size: 11px;
+    font-size: 10px;
     cursor: grab;
   }
   .handle:active {
@@ -150,7 +206,7 @@
     flex-direction: column;
     gap: 2px;
     /* Breathing room for the speaking ring's pulse halo (8px spread
-       around the avatar, only 5px of slack inside a 36px row):
+       around the avatar, only 5px of slack inside a 30px row):
        without it overflow:hidden clips the halo on the first/last row.
        The block padding is counted in PAD in core/overlay.ts. */
     padding: 4px;
@@ -159,13 +215,13 @@
   /* Row height/gap must match ROW_H/ROW_GAP in core/overlay.ts — the Rust
      window is sized from those constants. */
   .row {
-    height: 36px;
+    height: 30px;
     flex: none;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 8px 0 6px;
-    border-radius: 9px;
+    gap: 6px;
+    padding: 0 6px 0 4px;
+    border-radius: 7px;
     background: transparent;
     /* No speaking background on the row: the whole window lighting up
        read as the overlay itself flashing. The speaking indicator is the
@@ -183,7 +239,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
   }
   .badges {
@@ -202,16 +258,16 @@
   }
   .ping {
     flex: none;
-    min-width: 34px;
+    min-width: 30px;
     text-align: right;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     transition: color 0.3s ease;
   }
   .ping small {
     margin-left: 2px;
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 500;
     opacity: 0.7;
   }

@@ -1,3 +1,5 @@
+import { clearAllHistory } from './history';
+import { safeAvatar } from './safe';
 import { isThemeId, type ThemeId } from '../theme/themes';
 import { writable } from './store';
 
@@ -58,12 +60,19 @@ export interface Settings {
    * wizard, full profile reset). Off by default; everything debug stays
    * hidden until the user enables it in Settings. */
   developerMode: boolean;
+  /** Experimental features gate (only reachable with developerMode on):
+   * currently the YouTube shared-music player. Hidden UI and engine
+   * stay inert while this (or developerMode) is off. */
+  experimentalFeatures: boolean;
   /** Optional user-configured TURN server for relaying connections where
    * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = no relay:
    * only direct STUN/host candidates are used (see getIceServers in rtc.ts). */
   turnUrl: string;
   turnUsername: string;
   turnPassword: string;
+  /** Local-network-only mode: no STUN/TURN servers, no signaling server,
+   * no online room codes. Nothing leaves the LAN/VPN the user is on. */
+  localNetworkOnly: boolean;
   /** Participants overlay: a separate always-on-top transparent window
    * (avatars + status of the current channel) shown over other apps,
    * including borderless-fullscreen games. Avatar/status only — a live
@@ -73,11 +82,23 @@ export interface Settings {
   /** True (default): mouse events pass through the overlay into the game;
    * false: the overlay is interactive (draggable by its handle). */
   overlayClickThrough: boolean;
+  /** True: the overlay window is shown whenever it is enabled and the
+   * user is in a room/channel. False (default): in click-through mode
+   * it only appears while someone speaks (plus a short hold after the
+   * last voice activity); interactive mode always shows regardless. */
+  overlayAlwaysVisible: boolean;
   /** Overlay background/card opacity, 0.4..1. */
   overlayOpacity: number;
+  /** Folder incoming files are saved into; '' = default
+   * (system Downloads/LanVoice — see the Rust `download_dir` in files.rs).
+   * Synced to the Rust side (set_download_dir) on init and on change. */
+  downloadDir: string;
+  /** Local volume (0..100) of the shared music player; independent of the
+   * voice/screen volumes in the audio engine. */
+  musicVolume: number;
 }
 
-export const DEFAULT_SIGNALING_URL = 'wss://lanvoice-signaling.fly.dev/signal';
+export const DEFAULT_SIGNALING_URL = 'wss://lanvoice.run.place/signal';
 
 export interface ScreenQuality {
   height: number;
@@ -135,13 +156,18 @@ const defaults: Settings = {
   onboardingDone: false,
   themePromptSeen: false,
   developerMode: false,
+  experimentalFeatures: false,
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
+  localNetworkOnly: false,
   overlayEnabled: false,
   overlayPosition: 'top-left',
   overlayClickThrough: true,
+  overlayAlwaysVisible: false,
   overlayOpacity: 0.92,
+  downloadDir: '',
+  musicVolume: 80,
   // Placeholder: load() always replaces it with a generated/persisted id.
   clientId: ''
 };
@@ -149,10 +175,7 @@ const defaults: Settings = {
 const KEY = 'lanvoice.settings';
 
 function makeClientId(): string {
-  const c = globalThis.crypto;
-  if (c && 'randomUUID' in c && typeof c.randomUUID === 'function') return c.randomUUID();
-  const part = () => Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
-  return `c-${Date.now().toString(36)}-${part()}${part()}`;
+  return crypto.randomUUID();
 }
 
 function validClientId(v: unknown): v is string {
@@ -177,8 +200,7 @@ function load(): Settings {
     const migrated = Object.keys(raw).length > 0;
     const merged: Settings = {
       name: str('name'),
-      avatar:
-        typeof raw.avatar === 'string' && raw.avatar.length <= 262_144 ? raw.avatar : null,
+      avatar: safeAvatar(raw.avatar),
       about: str('about'),
       lastAddr: str('lastAddr'),
       hostPort: Math.round(num('hostPort', 1, 65_535)),
@@ -218,9 +240,11 @@ function load(): Settings {
       themePromptSeen:
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
       developerMode: bool('developerMode'),
+      experimentalFeatures: bool('experimentalFeatures'),
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
+      localNetworkOnly: bool('localNetworkOnly'),
       overlayEnabled: bool('overlayEnabled'),
       overlayPosition: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).includes(
         raw.overlayPosition as OverlayPosition
@@ -228,12 +252,22 @@ function load(): Settings {
         ? (raw.overlayPosition as OverlayPosition)
         : defaults.overlayPosition,
       overlayClickThrough: bool('overlayClickThrough'),
-      overlayOpacity: num('overlayOpacity', 0.4, 1)
+      overlayAlwaysVisible: bool('overlayAlwaysVisible'),
+      overlayOpacity: num('overlayOpacity', 0.4, 1),
+      downloadDir: str('downloadDir').trim().slice(0, 1024),
+      musicVolume: Math.round(num('musicVolume', 0, 100))
     };
     return merged;
   } catch {
     return { ...defaults, clientId: makeClientId() };
   }
+}
+
+/** Experimental features are available only inside developer mode:
+ * turning developer mode off hides them again even if the flag was
+ * previously enabled (the stored value itself is left untouched). */
+export function experimentalFeaturesEnabled(s: Settings): boolean {
+  return s.developerMode && s.experimentalFeatures;
 }
 
 export function resolveScreenQuality(s: Settings): ScreenQuality {
@@ -312,5 +346,5 @@ export function resetAppToFirstRun(): void {
   } catch {
     // Storage unavailable: nothing sensible to fall back to but reload.
   }
-  window.location.reload();
+  void clearAllHistory().finally(() => window.location.reload());
 }

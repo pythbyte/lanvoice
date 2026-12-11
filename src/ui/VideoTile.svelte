@@ -1,7 +1,8 @@
 <script lang="ts">
   import { setScreenVolume, setVolume } from '../core/controller';
-  import type { StreamKind, TileStats } from '../core/stage';
+  import type { StreamKind, TileStats, TileViewer } from '../core/stage';
   import { peers } from '../core/state';
+  import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import TileContextMenu from './TileContextMenu.svelte';
 
@@ -28,6 +29,7 @@
     hideMeta = false,
     stats = null,
     preset = '',
+    viewers = [],
     streamKind,
     onFullscreen,
     onMinimize,
@@ -48,6 +50,9 @@
     hideMeta?: boolean;
     stats?: TileStats | null;
     preset?: string;
+    /** Own-broadcast tile only: who is watching right now, shown as a tiny
+     * overlapping avatar stack in the top-right corner. */
+    viewers?: TileViewer[];
     streamKind?: StreamKind;
     onFullscreen?: () => void;
     /** Remote tiles in grid/focus: minimize = unsubscribe (see core/stage). */
@@ -111,6 +116,15 @@
     return parts.join(' · ');
   });
 
+  // Very small viewer thumbnails on our own broadcast: at most 5 avatars,
+  // the rest collapse into a "+N" chip; names live in the tooltip.
+  const VIEWER_MAX = 5;
+  const shownViewers = $derived(viewers.slice(0, VIEWER_MAX));
+  const extraViewers = $derived(Math.max(0, viewers.length - VIEWER_MAX));
+  const viewersTitle = $derived(
+    viewers.length ? `Смотрят: ${viewers.map((v) => v.name).join(', ')}` : ''
+  );
+
   $effect(() => {
     if (el && el.srcObject !== stream) el.srcObject = stream;
   });
@@ -137,6 +151,18 @@
   {/if}
   {#if meta && !frameless && !hideMeta}
     <span class="meta" class:bar-meta={bar}>{meta}</span>
+  {/if}
+  {#if viewers.length > 0 && !frameless}
+    <span class="viewers" title={viewersTitle} aria-label={viewersTitle} role="img">
+      {#each shownViewers as v (v.id)}
+        <span class="vthumb" title={v.name}>
+          <Avatar name={v.name} src={v.avatar} size={18} speaking={v.speaking} />
+        </span>
+      {/each}
+      {#if extraViewers > 0}
+        <span class="vmore" title={viewersTitle}>+{extraViewers}</span>
+      {/if}
+    </span>
   {/if}
 
   {#if bar}
@@ -288,11 +314,43 @@
     border-radius: 5px;
     background: rgba(0, 0, 0, 0.6);
     color: #fff;
-    font-size: 10px;
+    font-size: 11px;
     pointer-events: none;
   }
   .meta.bar-meta {
     display: none;
+  }
+  .viewers {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: flex;
+    align-items: center;
+    /* The top-right corner also hosts the hover fullscreen button on
+     * remote tiles, but viewers are only passed for our own broadcast,
+     * which has no such button — no overlap in practice. */
+  }
+  .viewers .vthumb {
+    display: inline-grid;
+    place-items: center;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55);
+  }
+  .viewers .vthumb:not(:first-child),
+  .viewers .vmore {
+    margin-left: -6px;
+  }
+  .vmore {
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 600;
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55);
   }
   .fs-btn {
     position: absolute;

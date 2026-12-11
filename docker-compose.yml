@@ -1,0 +1,76 @@
+services:
+  signaling:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lanvoice-signaling:latest
+    environment:
+      PORT: "8080"
+      # Trust Caddy's forwarded headers for per-IP limits (the port is
+      # only reachable through Caddy on the compose network).
+      TRUST_FLY_CLIENT_IP: "1"
+      # Update notices: bump LATEST_VERSION to the new GitHub release
+      # tag (without 'v') on each release; empty disables the feature.
+      LATEST_VERSION: "0.4.0"
+      MIN_SUPPORTED_VERSION: "0.3.0"
+      DOWNLOAD_URL: "https://github.com/pythbyte/lanvoice/releases/latest"
+    # Internal only: reachable from Caddy over the compose network,
+    # never published on the host (8080 must not face the internet).
+    expose:
+      - "8080"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # TURN relay. Credentials live only in .env on this host and are entered
+  # manually into a client (Settings -> Network -> TURN); the signaling
+  # server never hands them out. Host networking because relay candidates
+  # must carry the host's public IP (TURN behind Docker NAT advertises
+  # bridge IPs and breaks). Open in the host firewall: UDP 3478 (plus TCP
+  # 3478 as fallback) and the relay range UDP 50000-50099.
+  turn:
+    image: coturn/coturn:4.19.2-r0
+    network_mode: host
+    command:
+      - --realm=${TURN_REALM:-turn.example.com}
+      - --lt-cred-mech
+      - --user=${TURN_USERNAME:?set TURN_USERNAME in .env}:${TURN_PASSWORD:?set TURN_PASSWORD in .env}
+      - --min-port=50000
+      - --max-port=50099
+      - --no-multicast-peers
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --log-file=stdout
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - signaling
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

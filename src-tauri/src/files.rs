@@ -39,6 +39,13 @@ const TOKEN_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_SHARES: usize = 256;
 /// Hard cap on one download, enforced while streaming (not just from headers).
 const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Byte cap for a downloaded file's name (peer-supplied). Always cut on a
+/// char boundary — a raw byte truncate panics mid-character and strands the
+/// finished download as a `.part` file.
+const MAX_FILENAME_BYTES: usize = 200;
+/// Longest suffix (dot included) still treated as an extension to keep
+/// when truncating an over-long name.
+const MAX_EXTENSION_BYTES: usize = 16;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Abort if the peer sends nothing for this long mid-download.
@@ -349,6 +356,29 @@ fn register_share(state: &AppState, token: &str, path: &str) {
     );
 }
 
+struct FileDescriptor {
+    name: String,
+    size: u64,
+    hash: String,
+}
+
+async fn describe_file(path: &str) -> Result<FileDescriptor, String> {
+    let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Это не файл".into());
+    }
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let hash = sha256_file(Path::new(path)).await?;
+    Ok(FileDescriptor {
+        name,
+        size: meta.len(),
+        hash,
+    })
+}
+
 #[tauri::command]
 pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<FileOffer, String> {
     let ip = {
@@ -356,19 +386,7 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
         *guard
     };
     let ip = ip.ok_or_else(|| "Нет соединения".to_string())?;
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("Это не файл".into());
-    }
-    let name = Path::new(&path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    // Content hash goes into the offer so the downloader can verify the
-    // completed file (and catch a file changed after sharing).
-    let hash = sha256_file(Path::new(&path)).await?;
+    let FileDescriptor { name, size, hash } = describe_file(&path).await?;
     let (port, fingerprint) = ensure_server(&state).await?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     register_share(&state, &token, &path);
@@ -382,8 +400,7 @@ pub async fn share_file(state: State<'_, AppState>, path: String) -> Result<File
         id: token.clone(),
         from: String::new(),
         name,
-        size: meta.len(),
-        url: urls.first().cloned().unwrap_or_default(),
+        size,
         urls,
         fingerprint,
         hash,
@@ -402,25 +419,14 @@ fn shared_path(state: &AppState, id: &str) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub async fn share_file_p2p(state: State<'_, AppState>, path: String) -> Result<FileOffer, String> {
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("Это не файл".into());
-    }
-    let name = Path::new(&path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    let hash = sha256_file(Path::new(&path)).await?;
+    let FileDescriptor { name, size, hash } = describe_file(&path).await?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     register_share(&state, &token, &path);
     Ok(FileOffer {
         id: token.clone(),
         from: String::new(),
         name,
-        size: meta.len(),
-        url: format!("p2p:{token}"),
+        size,
         urls: vec![format!("p2p:{token}")],
         fingerprint: String::new(),
         hash,
@@ -468,11 +474,15 @@ pub async fn p2p_read_share(
 }
 
 #[tauri::command]
-pub async fn p2p_begin_part(app: AppHandle, id: String) -> Result<u64, String> {
+pub async fn p2p_begin_part(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<u64, String> {
     if !is_token(&id) {
         return Err("Некорректный идентификатор загрузки".into());
     }
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
@@ -491,7 +501,11 @@ pub async fn p2p_begin_part(app: AppHandle, id: String) -> Result<u64, String> {
 }
 
 #[tauri::command]
-pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+pub async fn p2p_write_part(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
     let header = |name: &str| -> Result<String, String> {
         request
             .headers()
@@ -513,7 +527,7 @@ pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) ->
     if offset.saturating_add(data.len() as u64) > MAX_DOWNLOAD_BYTES {
         return Err("Файл слишком большой".into());
     }
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -530,6 +544,7 @@ pub async fn p2p_write_part(app: AppHandle, request: tauri::ipc::Request<'_>) ->
 #[tauri::command]
 pub async fn p2p_finish_part(
     app: AppHandle,
+    state: State<'_, AppState>,
     id: String,
     name: String,
     hash: String,
@@ -539,7 +554,7 @@ pub async fn p2p_finish_part(
         return Err("Некорректный идентификатор загрузки".into());
     }
     let hash = normalize_hash(&hash)?;
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     let temp = part_path(&dir, &id);
     let received = tokio::fs::metadata(&temp)
         .await
@@ -551,6 +566,45 @@ pub async fn p2p_finish_part(
 #[tauri::command]
 pub fn revoke_file(state: State<'_, AppState>, id: String) {
     state.files.lock().unwrap().remove(&id);
+}
+
+/// Longest prefix of `s` fitting in `max_bytes` without splitting a char.
+fn truncate_to_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Truncate `s` to `max_bytes`, keeping a short trailing extension (`.docx`)
+/// intact and cutting the stem on a char boundary. Never panics, unlike
+/// `String::truncate` with a blind byte count.
+fn truncate_preserving_ext(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let ext = match s.rfind('.') {
+        Some(i) if i > 0 && s.len() - i <= MAX_EXTENSION_BYTES => &s[i..],
+        _ => "",
+    };
+    let stem = &s[..s.len() - ext.len()];
+    let stem = truncate_to_bytes(stem, max_bytes.saturating_sub(ext.len()))
+        .trim_end_matches(|c| c == '.' || c == ' ');
+    if stem.is_empty() {
+        return truncate_to_bytes(s, max_bytes).to_owned();
+    }
+    let mut out = String::with_capacity(stem.len() + ext.len());
+    out.push_str(stem);
+    out.push_str(ext);
+    out
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Make a peer-supplied file name safe to create on this filesystem:
@@ -567,6 +621,7 @@ fn clean_filename(name: &str) -> String {
         .map(|c| {
             if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
                 || (c as u32) < 0x20
+                || is_bidi_control(c)
             {
                 '_'
             } else {
@@ -580,8 +635,8 @@ fn clean_filename(name: &str) -> String {
     if cleaned.is_empty() || cleaned.chars().all(|c| c == '.') {
         return "file".into();
     }
-    if cleaned.len() > 200 {
-        cleaned.truncate(200);
+    if cleaned.len() > MAX_FILENAME_BYTES {
+        cleaned = truncate_preserving_ext(&cleaned, MAX_FILENAME_BYTES);
     }
     let stem = cleaned.split('.').next().unwrap_or("");
     let upper = stem.to_ascii_uppercase();
@@ -591,13 +646,18 @@ fn clean_filename(name: &str) -> String {
             && upper[3..].chars().all(|c| ('1'..='9').contains(&c)));
     if reserved {
         cleaned = format!("_{cleaned}");
+        // The "_" prefix must not push the name back over the cap.
+        cleaned = truncate_preserving_ext(&cleaned, MAX_FILENAME_BYTES);
     }
     cleaned
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+/// Atomically reserve a free destination path by creating it empty
+/// (`create_new`), so two concurrent finishes can never pick the same
+/// target and overwrite each other. The caller renames the finished
+/// `.part` over the placeholder (an existing-file rename replaces it).
+fn reserve_unique_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let clean = clean_filename(name);
-    let mut path = dir.join(&clean);
     let stem = Path::new(&clean)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -605,33 +665,99 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let ext = Path::new(&clean)
         .extension()
         .map(|e| e.to_string_lossy().into_owned());
-    let mut n = 1;
-    while path.exists() {
-        let candidate = match &ext {
-            Some(e) => format!("{stem} ({n}).{e}"),
-            None => format!("{stem} ({n})"),
+    for n in 0..10_000u32 {
+        let candidate = if n == 0 {
+            clean.clone()
+        } else {
+            let suffix = match &ext {
+                Some(e) => format!(" ({n}).{e}"),
+                None => format!(" ({n})"),
+            };
+            // Reserve room for the suffix before cutting the stem:
+            // truncating the finished candidate could drop the suffix
+            // itself and loop forever regenerating the same taken name.
+            let budget = MAX_FILENAME_BYTES.saturating_sub(suffix.len());
+            let stem_cut = truncate_to_bytes(&stem, budget);
+            let stem_cut = match stem_cut.trim_end_matches(|c| c == '.' || c == ' ') {
+                "" => stem_cut,
+                t => t,
+            };
+            format!("{stem_cut}{suffix}")
         };
-        path = dir.join(candidate);
-        n += 1;
+        let path = dir.join(candidate);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
-    path
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Не удалось подобрать свободное имя файла",
+    ))
 }
 
-/// Only loopback/private/link-local destinations are legitimate file-share
-/// endpoints (peers are on the same LAN). Hostnames are rejected outright:
+fn has_image_extension(name: &str) -> bool {
+    matches!(
+        Path::new(name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")
+    )
+}
+
+fn looks_like_image(head: &[u8], name: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "jpg" | "jpeg" => head.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
+        "webp" => head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP",
+        "bmp" => head.starts_with(b"BM"),
+        "avif" => head.len() >= 12 && &head[4..8] == b"ftyp" && (&head[8..12] == b"avif" || &head[8..12] == b"avis"),
+        _ => true,
+    }
+}
+
+async fn read_head(path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 16];
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..]).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    buf.truncate(filled);
+    Ok(buf)
+}
+
+/// Only private/link-local destinations are legitimate file-share
+/// endpoints (peers are on the same LAN; loopback is never a remote
+/// peer, and accepting it would let a peer bounce downloads off the
+/// local user's own ports). Hostnames are rejected outright:
 /// the app only ever generates IP-literal URLs, and a hostname could resolve
 /// (or be rebound) to somewhere unexpected.
 fn is_allowed_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
+            v4.is_private()
                 || (o[0] == 169 && o[1] == 254) // link-local
                 || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT (e.g. Tailscale)
         }
         IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unique_local() || (v6.segments()[0] & 0xffc0) == 0xfe80
+            v6.is_unique_local() || (v6.segments()[0] & 0xffc0) == 0xfe80
             // link-local fe80::/10
         }
     }
@@ -643,7 +769,7 @@ struct ParsedDownload {
 }
 
 /// A peer-supplied offer URL must look exactly like one our own file server
-/// produces: `https://<literal private/loopback IP>:<port>/f/<32 hex token>`,
+/// produces: `https://<literal private IP>:<unprivileged port>/f/<32 hex token>`,
 /// with a valid certificate fingerprint to pin. Anything else is refused
 /// before a single byte is requested.
 fn validate_download_url(url: &str, fingerprint: &str) -> Result<ParsedDownload, String> {
@@ -659,8 +785,10 @@ fn validate_download_url(url: &str, fingerprint: &str) -> Result<ParsedDownload,
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("Некорректный адрес файла".into());
     }
-    if parsed.port().is_none() {
-        return Err("В адресе файла не указан порт".into());
+    match parsed.port() {
+        None => return Err("В адресе файла не указан порт".into()),
+        Some(port) if port < 1024 => return Err("Недопустимый порт в адресе файла".into()),
+        Some(_) => {}
     }
     let host_raw = parsed.host_str().unwrap_or_default();
     let host = host_raw.trim_start_matches('[').trim_end_matches(']');
@@ -688,12 +816,57 @@ fn validate_download_url(url: &str, fingerprint: &str) -> Result<ParsedDownload,
     })
 }
 
-fn download_dir(app: &AppHandle) -> Result<PathBuf, String> {
+/// The built-in download folder: system Downloads/LanVoice. Used whenever
+/// the user has not picked a custom folder in Settings -> Профиль.
+fn builtin_download_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .download_dir()
         .map_err(|e| e.to_string())?
         .join("LanVoice"))
+}
+
+/// The effective download folder: the user-chosen one when set (synced from
+/// the frontend setting), otherwise the default. Every download path
+/// resolves through here at the moment it starts, so a folder change
+/// applies to new downloads (an already-running HTTPS download keeps the
+/// folder it captured at its start).
+fn download_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf, String> {
+    if let Some(dir) = state.download_dir.lock().unwrap().clone() {
+        return Ok(dir);
+    }
+    builtin_download_dir(app)
+}
+
+/// Frontend: show the built-in folder in Settings while no custom one is set.
+#[tauri::command]
+pub fn default_download_dir(app: AppHandle) -> Result<String, String> {
+    Ok(builtin_download_dir(&app)?
+        .to_string_lossy()
+        .into_owned())
+}
+
+/// Frontend: sync the persisted `downloadDir` setting (''/None = default).
+/// Only absolute paths are accepted — the picker always produces one, and a
+/// relative path would silently depend on the process working directory.
+#[tauri::command]
+pub fn set_download_dir(state: State<'_, AppState>, dir: Option<String>) -> Result<(), String> {
+    let dir = dir.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+    let mut slot = state.download_dir.lock().unwrap();
+    match dir {
+        None => {
+            *slot = None;
+            Ok(())
+        }
+        Some(d) => {
+            let path = PathBuf::from(d);
+            if !path.is_absolute() {
+                return Err("Папка загрузок должна быть абсолютным путём".into());
+            }
+            *slot = Some(path);
+            Ok(())
+        }
+    }
 }
 
 /// Deterministic `.part` path per download id, so a later attempt can
@@ -723,20 +896,24 @@ async fn finish_download(
             return Err("Хэш файла не совпал с указанным в предложении".into());
         }
     }
-    for _ in 0..16 {
-        let target = unique_path(dir, name);
-        match tokio::fs::rename(temp, &target).await {
-            Ok(()) => {
-                return Ok(DownloadOutcome {
-                    status: "done".into(),
-                    path: target.to_string_lossy().into_owned(),
-                })
-            }
-            Err(_) if target.exists() => continue,
-            Err(e) => return Err(e.to_string()),
+    if has_image_extension(name) {
+        let head = read_head(temp).await?;
+        if !looks_like_image(&head, name) {
+            let _ = tokio::fs::remove_file(temp).await;
+            return Err("Файл не является изображением, хотя назван как изображение".into());
         }
     }
-    Err("Не удалось сохранить файл".into())
+    let target = reserve_unique_path(dir, name).map_err(|e| e.to_string())?;
+    match tokio::fs::rename(temp, &target).await {
+        Ok(()) => Ok(DownloadOutcome {
+            status: "done".into(),
+            path: target.to_string_lossy().into_owned(),
+        }),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&target).await;
+            Err(e.to_string())
+        }
+    }
 }
 
 /// Flatten an error with its source chain ("error sending request for
@@ -944,7 +1121,8 @@ async fn download_body(
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
         if last.elapsed() >= Duration::from_millis(100) {
             last = Instant::now();
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "file-progress",
                 Progress {
                     id: id.to_string(),
@@ -956,7 +1134,8 @@ async fn download_body(
     }
     file.flush().await.map_err(|e| e.to_string())?;
     file.sync_all().await.map_err(|e| e.to_string())?;
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "file-progress",
         Progress {
             id: id.to_string(),
@@ -995,7 +1174,6 @@ async fn download_inner(
     app: &AppHandle,
     state: &AppState,
     id: &str,
-    url: &str,
     urls: &[String],
     name: &str,
     fingerprint: &str,
@@ -1005,19 +1183,26 @@ async fn download_inner(
         return Err("Некорректный идентификатор загрузки".into());
     }
     let hash = normalize_hash(hash)?;
-    // The primary URL is validated strictly (as before); alternate
-    // addresses from multi-homed offers are validated too but silently
-    // dropped when malformed — they are only fallbacks.
-    let primary = validate_download_url(url, fingerprint)?;
-    let mut candidates = vec![primary];
-    for alt in urls {
-        if let Ok(parsed) = validate_download_url(alt, fingerprint) {
-            if !candidates.iter().any(|c| c.url == parsed.url) {
-                candidates.push(parsed);
+    // Every offer URL is validated strictly; malformed alternates are
+    // dropped, but if none survive the first validation error is reported.
+    let mut candidates: Vec<ParsedDownload> = Vec::new();
+    let mut first_error: Option<String> = None;
+    for candidate in urls {
+        match validate_download_url(candidate, fingerprint) {
+            Ok(parsed) => {
+                if !candidates.iter().any(|c| c.url == parsed.url) {
+                    candidates.push(parsed);
+                }
+            }
+            Err(e) => {
+                first_error.get_or_insert(e);
             }
         }
     }
-    let dir = download_dir(app)?;
+    if candidates.is_empty() {
+        return Err(first_error.unwrap_or_else(|| "В предложении нет адреса файла".into()));
+    }
+    let dir = download_dir(app, state)?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
@@ -1038,7 +1223,6 @@ pub async fn download_file(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-    url: String,
     urls: Vec<String>,
     name: String,
     fingerprint: String,
@@ -1048,10 +1232,11 @@ pub async fn download_file(
     // the "downloading" state (validation and setup errors included).
     // Paused/cancelled outcomes resolve normally — the return value tells
     // the UI which one happened, no error event is emitted for them.
-    match download_inner(&app, &state, &id, &url, &urls, &name, &fingerprint, &hash).await {
+    match download_inner(&app, &state, &id, &urls, &name, &fingerprint, &hash).await {
         Ok(outcome) => {
             if outcome.status == "done" {
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "file-done",
                     Done {
                         id,
@@ -1062,7 +1247,8 @@ pub async fn download_file(
             Ok(outcome)
         }
         Err(message) => {
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "file-error",
                 Failed {
                     id,
@@ -1100,7 +1286,7 @@ pub async fn cancel_download(
         ctl.cancel.store(true, Ordering::Relaxed);
         return Ok(());
     }
-    let dir = download_dir(&app)?;
+    let dir = download_dir(&app, &state)?;
     let _ = tokio::fs::remove_file(part_path(&dir, &id)).await;
     Ok(())
 }
@@ -1108,8 +1294,17 @@ pub async fn cancel_download(
 /// Persist a pasted screenshot (image bytes from the webview clipboard)
 /// under the temp dir so it can go through the normal file-offer path.
 #[tauri::command]
-pub async fn save_pasted_image(data: Vec<u8>, ext: String) -> Result<String, String> {
+pub async fn save_pasted_image(request: tauri::ipc::Request<'_>) -> Result<String, String> {
     const MAX_PASTED_BYTES: usize = 25 * 1024 * 1024;
+    let ext = request
+        .headers()
+        .get("x-ext")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("png")
+        .to_string();
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("Ожидались бинарные данные".into());
+    };
     if data.is_empty() {
         return Err("Пустой снимок".into());
     }
@@ -1129,22 +1324,7 @@ pub async fn save_pasted_image(data: Vec<u8>, ext: String) -> Result<String, Str
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    // Pasted screenshots share by temp path and their offers expire after
-    // 30 min; sweep day-old leftovers so the folder does not grow forever.
-    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
-        let cutoff = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            let stale = entry
-                .metadata()
-                .await
-                .and_then(|m| m.modified())
-                .map(|t| t < cutoff)
-                .unwrap_or(false);
-            if stale {
-                let _ = tokio::fs::remove_file(entry.path()).await;
-            }
-        }
-    }
+    sweep_old_files(&dir, Duration::from_secs(24 * 60 * 60)).await;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -1153,7 +1333,7 @@ pub async fn save_pasted_image(data: Vec<u8>, ext: String) -> Result<String, Str
         "screenshot-{stamp}-{}.{ext}",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
-    tokio::fs::write(&path, &data)
+    tokio::fs::write(&path, data)
         .await
         .map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
@@ -1183,7 +1363,8 @@ pub async fn cache_chat_image(app: AppHandle, path: String) -> Result<String, St
         "gif" => "gif",
         "bmp" => "bmp",
         "avif" => "avif",
-        _ => "png",
+        "png" => "png",
+        _ => return Err("Поддерживаются только изображения".into()),
     };
     let dir = app
         .path()
@@ -1193,9 +1374,30 @@ pub async fn cache_chat_image(app: AppHandle, path: String) -> Result<String, St
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
+    sweep_old_files(&dir, CHAT_IMAGE_MAX_AGE).await;
     let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4().simple()));
     tokio::fs::copy(&src, &dest).await.map_err(|e| e.to_string())?;
     Ok(dest.to_string_lossy().into_owned())
+}
+
+const CHAT_IMAGE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+async fn sweep_old_files(dir: &Path, max_age: Duration) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now() - max_age;
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let stale = entry
+            .metadata()
+            .await
+            .and_then(|m| m.modified())
+            .map(|t| t < cutoff)
+            .unwrap_or(false);
+        if stale {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
 }
 
 #[tauri::command]
@@ -1229,8 +1431,6 @@ mod tests {
     #[test]
     fn accepts_own_shape_urls() {
         assert!(validate_download_url(&good_url(), FP).is_ok());
-        let loopback = format!("https://127.0.0.1:7777/f/{}", "a".repeat(32));
-        assert!(validate_download_url(&loopback, FP).is_ok());
         let v6 = format!("https://[fd00::1]:7777/f/{}", "b".repeat(32));
         assert!(validate_download_url(&v6, FP).is_ok());
         let cgnat = format!("https://100.64.0.2:7777/f/{}", "c".repeat(32));
@@ -1245,6 +1445,61 @@ mod tests {
         assert!(validate_download_url(&host, FP).is_err());
         let documented = format!("https://192.0.2.1:7777/f/{}", "a".repeat(32));
         assert!(validate_download_url(&documented, FP).is_err());
+    }
+
+    #[test]
+    fn rejects_loopback_and_privileged_ports() {
+        let loopback = format!("https://127.0.0.1:7777/f/{}", "a".repeat(32));
+        assert!(validate_download_url(&loopback, FP).is_err());
+        let low_port = format!("https://192.168.1.5:443/f/{}", "a".repeat(32));
+        assert!(validate_download_url(&low_port, FP).is_err());
+        let ssh = format!("https://192.168.1.5:22/f/{}", "a".repeat(32));
+        assert!(validate_download_url(&ssh, FP).is_err());
+    }
+
+    #[test]
+    fn long_multibyte_names_do_not_panic_and_keep_extension() {
+        let mixed = format!("Отчёт 2024 {}.pdf", "финал ".repeat(60));
+        for len in 100..140 {
+            let name: String = mixed.chars().take(len).collect::<String>() + ".pdf";
+            let cleaned = clean_filename(&name);
+            assert!(cleaned.len() <= MAX_FILENAME_BYTES, "{} bytes", cleaned.len());
+            assert!(cleaned.ends_with(".pdf"), "{cleaned}");
+        }
+        let odd = format!("a{}.txt", "я".repeat(150));
+        let cleaned = clean_filename(&odd);
+        assert!(cleaned.len() <= MAX_FILENAME_BYTES);
+        assert!(cleaned.ends_with(".txt"));
+    }
+
+    #[test]
+    fn bidi_overrides_are_neutralised() {
+        let cleaned = clean_filename("invoice\u{202E}txt.exe");
+        assert!(!cleaned.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn image_signatures_are_checked() {
+        assert!(looks_like_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0], "a.png"));
+        assert!(!looks_like_image(b"MZ\x90\x00", "a.png"));
+        assert!(looks_like_image(&[0xFF, 0xD8, 0xFF, 0xE0], "a.JPG"));
+        assert!(looks_like_image(b"GIF89a....", "a.gif"));
+        assert!(looks_like_image(b"RIFF\x00\x00\x00\x00WEBP", "a.webp"));
+        assert!(!looks_like_image(b"RIFF\x00\x00\x00\x00WAVE", "a.webp"));
+        assert!(looks_like_image(b"anything", "notes.txt"));
+        assert!(has_image_extension("x.PNG"));
+        assert!(!has_image_extension("x.svg"));
+    }
+
+    #[test]
+    fn reserved_names_are_unique_and_never_overwrite() {
+        let dir = std::env::temp_dir().join(format!("lanvoice-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = reserve_unique_path(&dir, "photo.png").unwrap();
+        let b = reserve_unique_path(&dir, "photo.png").unwrap();
+        assert_ne!(a, b);
+        assert!(b.file_name().unwrap().to_string_lossy().contains("(1)"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1288,8 +1543,8 @@ mod tests {
         assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(172, 32, 0, 1))));
         assert!(is_allowed_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 1))));
         assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::new(192, 169, 0, 1))));
-        assert!(is_allowed_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        assert!(is_allowed_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(!is_allowed_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!is_allowed_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
         assert!(!is_allowed_ip(IpAddr::V6(Ipv6Addr::new(
             0x2001, 0xdb8, 0, 0, 0, 0, 0, 1
         ))));
@@ -1478,5 +1733,72 @@ mod tests {
         assert_eq!(clean_filename("con"), "_con");
         assert_eq!(clean_filename("COM1.log"), "_COM1.log");
         assert_eq!(clean_filename("console.txt"), "console.txt");
+    }
+
+    #[test]
+    fn filename_truncation_never_splits_a_char_and_keeps_extension() {
+        // Regression: a blind byte-count truncate panicked when byte 200
+        // fell inside a multi-byte character ("a" + 100x Cyrillic = 201
+        // bytes; the 100th char spans bytes 199..201) — after the whole
+        // download had landed, leaving the file stuck as `.part`.
+        let cleaned = clean_filename(&format!("a{}.docx", "ф".repeat(120)));
+        assert!(cleaned.len() <= 200, "too long: {} bytes", cleaned.len());
+        assert!(cleaned.ends_with(".docx"), "extension lost: {cleaned}");
+        assert!(cleaned.starts_with('a'));
+
+        // No extension to preserve.
+        let cleaned = clean_filename(&format!("a{}", "ф".repeat(120)));
+        assert!(cleaned.len() <= 200);
+        assert!(cleaned.starts_with('a'));
+
+        // 4-byte (emoji) and 3-byte (CJK) characters at the cut point.
+        for ch in ['\u{1f600}', '\u{6f22}'] {
+            let cleaned = clean_filename(&format!("a{}.txt", ch.to_string().repeat(80)));
+            assert!(cleaned.len() <= 200);
+            assert!(cleaned.ends_with(".txt"), "extension lost: {cleaned}");
+        }
+
+        // Exactly 200 bytes stays untouched; 201 ASCII bytes truncate.
+        let exact = "a".repeat(196) + ".txt";
+        assert_eq!(clean_filename(&exact), exact);
+        let over = clean_filename(&("a".repeat(197) + ".txt"));
+        assert_eq!(over.len(), 200);
+        assert!(over.ends_with(".txt"));
+
+        // A very long suffix after the last dot is not an extension worth
+        // preserving; the result must still fit the cap.
+        let cleaned = clean_filename(&format!("{}.{}", "a".repeat(50), "b".repeat(300)));
+        assert!(cleaned.len() <= 200);
+    }
+
+    #[test]
+    fn unique_path_keeps_long_candidates_within_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "lanvoice-unique-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = format!("a{}.docx", "ф".repeat(120));
+
+        // reserve_unique_path creates the placeholder itself.
+        let first = reserve_unique_path(&dir, &long).unwrap();
+
+        // The " (1)" suffix must survive truncation (not be cut off,
+        // which would regenerate the taken name forever).
+        let second = reserve_unique_path(&dir, &long).unwrap();
+        let second_name = second.file_name().unwrap().to_string_lossy();
+        assert!(
+            second_name.len() <= 200,
+            "candidate too long: {} bytes",
+            second_name.len()
+        );
+        assert!(
+            second_name.ends_with(".docx"),
+            "extension lost: {second_name}"
+        );
+        assert!(second_name.contains(" (1)"), "suffix lost: {second_name}");
+        assert_ne!(first, second);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

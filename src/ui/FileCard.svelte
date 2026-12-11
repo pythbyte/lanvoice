@@ -23,14 +23,14 @@
   // show that instead of a frozen 0%.
   const connecting = $derived(transfer.status === 'downloading' && transfer.received === 0);
 
-  // Inline preview for images we actually have on disk: our own shared
-  // file (temp pastes, Pictures, Desktop) or a finished download. Paths
-  // outside the asset-protocol scope fail to load and hide themselves.
+  const previewPath = $derived(
+    transfer.direction === 'out' ? (transfer.preview ?? transfer.path) : transfer.path
+  );
   const previewSrc = $derived.by(() => {
-    if (!isTauri() || !transfer.path) return null;
+    if (!isTauri() || !previewPath) return null;
     if (!/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(transfer.name)) return null;
     if (transfer.direction === 'in' && transfer.status !== 'done') return null;
-    return convertFileSrc(transfer.path);
+    return convertFileSrc(previewPath);
   });
   // Images render as photo messages, not file cards.
   const isImage = $derived(/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(transfer.name));
@@ -50,7 +50,7 @@
 {#if isImage}
   <div class="image-msg">
     {#if previewSrc}
-      <ImageMessage path={transfer.path} name={transfer.name} />
+      <ImageMessage path={previewPath} name={transfer.name} />
     {:else}
       <div class="image-placeholder">
         <Icon name="image" size={28} />
@@ -171,7 +171,7 @@
     {:else if transfer.status === 'declined'}
       <span class="dim sub">Получатель отклонил</span>
     {:else if transfer.status === 'offered'}
-      <span class="dim sub">{transfer.url.startsWith('p2p:') ? 'Доступен участникам канала ≈30 мин' : 'Доступен по защищённой ссылке ≈30 мин'}</span>
+      <span class="dim sub">{transfer.urls.some((u) => !u.startsWith('p2p:')) ? 'Доступен по защищённой ссылке ≈30 мин' : 'Доступен участникам канала ≈30 мин'}</span>
       <button class="btn small" onclick={() => revokeShare(transfer.id)}>Закрыть доступ</button>
     {/if}
   </div>

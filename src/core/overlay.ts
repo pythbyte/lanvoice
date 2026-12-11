@@ -52,22 +52,30 @@ export interface OverlaySnapshot {
   theme: ThemeId;
   opacity: number;
   clickThrough: boolean;
+  /** "Always display" setting: the card stays fully shown even when
+   * nobody is speaking (the speaking-only animation is bypassed). */
+  alwaysVisible: boolean;
 }
 
 /** Must match the overlay window width in tauri.conf.json. */
-export const OVERLAY_WIDTH = 256;
-/** Drag-handle strip height, only present in interactive mode. */
-const HEADER_H = 26;
+export const OVERLAY_WIDTH = 200;
+/** Drag-handle strip height (18px handle + 2px flex gap), only
+ * present in interactive mode. Must match .handle in Overlay.svelte. */
+const HEADER_H = 20;
 /* Total vertical padding inside the window: panel border (2) + panel
-   padding (12) + .list block padding in Overlay.svelte (8). The list
+   padding (8) + .list block padding in Overlay.svelte (8). The list
    padding gives the speaking ring's pulse halo room: the halo spreads
-   8px around the 26px avatar, but a 36px row only leaves 5px above and
+   8px around the 20px avatar, but a 30px row only leaves 5px above and
    below it, so without the padding .list's overflow:hidden clipped the
    ring on the first/last row (visible already with a single user). */
-const PAD = 22;
-const ROW_H = 36;
+const PAD = 18;
+const ROW_H = 30;
 const ROW_GAP = 2;
 const MAX_H = 560;
+/** How long the (click-through) overlay stays up after the last voice
+ * activity stops, so pauses between words don't flicker it off/on.
+ * The overlay window itself animates in/out in Overlay.svelte. */
+const SPEAKING_HOLD_MS = 900;
 
 /** Logical window height for `count` rows (header only when interactive). */
 export function overlayWindowHeight(count: number, clickThrough: boolean): number {
@@ -148,6 +156,11 @@ let lastApplyKey = '';
 let lastJson = '';
 let lastHeight = 0;
 let resendTimers: number[] = [];
+/** Speaking-hold deadline (see SPEAKING_HOLD_MS) and its wakeup timer:
+ * after it expires no store change may be forthcoming, so the timer
+ * re-runs a sync to actually hide the window. */
+let speakingHoldUntil = 0;
+let speakingHoldTimer: number | undefined;
 
 function clearResendTimers(): void {
   for (const t of resendTimers) window.clearTimeout(t);
@@ -159,8 +172,39 @@ function syncOverlay(force = false, fullAvatars = false): void {
   const set = settings.get();
   const ses = session.get();
   const online = ses.status === 'online' || ses.status === 'reconnecting';
-  const visible = set.overlayEnabled && online;
-  const participants = visible ? buildParticipants() : [];
+  const baseVisible = set.overlayEnabled && online;
+  const participants = baseVisible ? buildParticipants() : [];
+  // Click-through (in-game) mode: the window only appears while
+  // someone in the channel is speaking (plus a short hold after the
+  // last activity, against flicker) — unless the user enabled
+  // "always display" in the overlay settings. Interactive mode stays
+  // always visible either way: its drag handle has to be grabbable
+  // when nobody talks.
+  if (!baseVisible) {
+    speakingHoldUntil = 0;
+    if (speakingHoldTimer !== undefined) {
+      window.clearTimeout(speakingHoldTimer);
+      speakingHoldTimer = undefined;
+    }
+  }
+  const speakingNow = participants.some((p) => p.speaking);
+  if (speakingNow) {
+    speakingHoldUntil = Date.now() + SPEAKING_HOLD_MS;
+    if (speakingHoldTimer !== undefined) {
+      window.clearTimeout(speakingHoldTimer);
+      speakingHoldTimer = undefined;
+    }
+  }
+  const holdActive = Date.now() < speakingHoldUntil;
+  if (baseVisible && !speakingNow && holdActive && speakingHoldTimer === undefined) {
+    speakingHoldTimer = window.setTimeout(() => {
+      speakingHoldTimer = undefined;
+      syncOverlay();
+    }, Math.max(0, speakingHoldUntil - Date.now()) + 30);
+  }
+  const visible =
+    baseVisible &&
+    (set.overlayAlwaysVisible || !set.overlayClickThrough || speakingNow || holdActive);
   const height = overlayWindowHeight(participants.length, set.overlayClickThrough);
 
   const applyKey = `${visible}|${set.overlayPosition}|${set.overlayClickThrough}`;
@@ -204,7 +248,8 @@ function syncOverlay(force = false, fullAvatars = false): void {
     participants: applyAvatarDeltas(participants),
     theme: set.theme,
     opacity: set.overlayOpacity,
-    clickThrough: set.overlayClickThrough
+    clickThrough: set.overlayClickThrough,
+    alwaysVisible: set.overlayAlwaysVisible
   };
   const json = JSON.stringify(snapshot);
   if (json === lastJson) return;

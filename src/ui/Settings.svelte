@@ -4,6 +4,8 @@
   import { ms } from './motion';
   import { onMount, untrack } from 'svelte';
   import {
+    getDefaultDownloadDir,
+    pickDownloadDir,
     refreshDevices,
     setMonitor,
     startMicTest,
@@ -43,12 +45,15 @@
   let keysCapturing = $state(false);
   // Two-step confirmation for the destructive settings reset (debug box).
   let confirmReset = $state(false);
+  // Built-in download folder, shown in Профиль while no custom one is set.
+  let defaultDir = $state('');
 
   const FOCUSABLE =
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
   onMount(() => {
     void refreshDevices();
+    void getDefaultDownloadDir().then((d) => (defaultDir = d));
     const prevFocus = document.activeElement;
     modalEl?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
     return () => {
@@ -147,6 +152,30 @@
           <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
 
+        <label>
+          <span class="dim">Папка загрузок</span>
+          <span class="dl-row">
+            <input
+              class="input"
+              readonly
+              value={$settings.downloadDir || defaultDir}
+              placeholder="Downloads/LanVoice"
+              title={$settings.downloadDir || defaultDir}
+            />
+            <button class="btn small" onclick={() => void pickDownloadDir()}>Выбрать…</button>
+            {#if $settings.downloadDir}
+              <button class="btn small" onclick={() => void updateSettings({ downloadDir: '' })}>
+                По умолчанию
+              </button>
+            {/if}
+          </span>
+        </label>
+        <div class="dim small-text">
+          Сюда сохраняются входящие файлы. Если папка не выбрана, используется
+          встроенная папка Downloads/LanVoice. Изменение применяется к новым
+          загрузкам.
+        </div>
+
         <label class="check">
           <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
           Режим разработчика
@@ -156,6 +185,19 @@
           и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск
           первичной настройки и полный сброс профиля).
         </div>
+
+        {#if $settings.developerMode}
+          <label class="check">
+            <input type="checkbox" checked={$settings.experimentalFeatures} onchange={(e) => updateSettings({ experimentalFeatures: e.currentTarget.checked })} />
+            Экспериментальные функции
+          </label>
+          <div class="dim small-text">
+            Включает недоработанные возможности, включая интеграцию YouTube-плеера
+            общей музыки канала (кнопка «Музыка» в панели управления и вкладка
+            «Музыка» в чате). Пока флаг выключен, YouTube-интеграция скрыта и не
+            запускается: плеер не играет, а yt-dlp не загружается.
+          </div>
+        {/if}
 
         {#if ondebugfirstrun && $settings.developerMode}
           <div class="box">
@@ -327,6 +369,19 @@
       {:else if tab === 'keys'}
         <HotkeySettings oncapturingchange={(c) => (keysCapturing = c)} />
       {:else if tab === 'net'}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={$settings.localNetworkOnly}
+            onchange={(e) => updateSettings({ localNetworkOnly: e.currentTarget.checked })}
+          />
+          Только локальная сеть
+        </label>
+        <div class="dim small-text">
+          Ничего не уходит за пределы вашей сети: без STUN-серверов Google, Tencent и Xiaomi, без
+          сервера сигналинга и без онлайн-комнат по коду. Работают комнаты в локальной сети и по
+          VPN. Применяется к новым соединениям.
+        </div>
         <div class="dim small-text">
           TURN-релей нужен для подключений вне локальной сети, где прямой путь
           невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео
@@ -398,6 +453,15 @@
               <option value="bottom-right">Снизу справа</option>
             </select>
           </label>
+          <label class="check">
+            <input type="checkbox" checked={$settings.overlayAlwaysVisible} onchange={(e) => updateSettings({ overlayAlwaysVisible: e.currentTarget.checked })} />
+            Отображать всегда
+          </label>
+          <div class="dim small-text">
+            Включено: оверлей виден постоянно, пока включён и вы в комнате.
+            Выключено: в режиме пропуска кликов оверлей плавно появляется,
+            только когда кто-то говорит, и исчезает при тишине.
+          </div>
           {#if $settings.developerMode}
             <label class="check">
               <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
@@ -523,6 +587,15 @@
   }
   .small-text {
     font-size: 12px;
+  }
+  .dl-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dl-row .input {
+    flex: 1;
+    min-width: 0;
   }
   .profile {
     display: flex;

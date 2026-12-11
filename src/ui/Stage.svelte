@@ -182,6 +182,7 @@
           idle={idle}
           stats={mainTile.stats ?? null}
           preset={mainTile.preset ?? ''}
+          viewers={mainTile.viewers ?? []}
           streamKind={mainTile.kind}
           onFullscreen={stageFull
             ? exitFullscreen
@@ -214,6 +215,7 @@
               streamKind={t.kind}
               stats={t.stats ?? null}
               preset={t.preset ?? ''}
+              viewers={t.viewers ?? []}
               onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
             />
           </button>
@@ -348,6 +350,7 @@
               streamKind={t.kind}
               stats={t.stats ?? null}
               preset={t.preset ?? ''}
+              viewers={t.viewers ?? []}
             />
           </StageWindow>
         {/if}
@@ -390,6 +393,7 @@
           streamKind={t.kind}
           stats={t.stats ?? null}
           preset={t.preset ?? ''}
+          viewers={t.viewers ?? []}
           onFullscreen={t.peerId ? () => enterFullscreen(t) : undefined}
           onMinimize={t.peerId ? () => minimizeTile(t) : undefined}
           onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}

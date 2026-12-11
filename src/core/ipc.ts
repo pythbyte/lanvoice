@@ -23,11 +23,31 @@ export interface DownloadOutcome {
   path: string;
 }
 
+/** One YouTube video from the Rust-side search/resolve (`youtube.rs`). */
+export interface YtVideo {
+  video_id: string;
+  title: string;
+  channel: string;
+  duration_sec: number;
+  thumbnail: string;
+}
+
+/** A direct (googlevideo) audio stream for a video, resolved Rust-side
+ * through public Piped/Invidious instances (`youtube.rs`). */
+export interface YtAudioStream {
+  url: string;
+  mime_type: string;
+  bitrate: number;
+}
+
 export interface DiscoveredServer {
   addr: string;
   name: string;
   password_protected: boolean;
   peers: number;
+  /** Round-trip of the Rust scan's `GET /health` probe, in ms. Absent
+   * when the payload predates the field. */
+  ping_ms?: number | null;
   version: number;
   /** Per-process server instance id (empty for older servers): the same
    * server answering on several interface addresses shares one id. */
@@ -91,31 +111,34 @@ export function clearP2pTransport(): void {
   }
 }
 
+const PROTOCOL_VERSION = 2;
+
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
-  hostStart: (port: number, password: string | null, name: string | null) =>
-    invoke<number>('host_start', { port, password, name }),
+  hostStart: (
+    port: number,
+    password: string | null,
+    name: string | null,
+    clientId: string | null
+  ) =>
+    invoke<number>('host_start', { port, password, name, clientId }),
   hostStop: () => invoke<void>('host_stop'),
   connect: (
     addr: string,
     name: string,
-    password: string | null,
     avatar: string | null,
     about: string,
     color: string,
     clientId: string,
     generation: number
-  ) => invoke<void>('connect', { addr, name, password, avatar, about, color, clientId, generation }),
+  ) => invoke<void>('connect', { addr, name, avatar, about, color, clientId, generation }),
   disconnect: () => {
-    if (p2pDc) {
-      clearP2pTransport();
-      return Promise.resolve();
-    }
+    if (p2pDc) clearP2pTransport();
     return invoke<void>('disconnect');
   },
   send: (msg: Message) => {
-    const text = JSON.stringify({ v: 1, ...msg });
+    const text = JSON.stringify({ v: PROTOCOL_VERSION, ...msg });
     if (p2pDc) {
       if (p2pDc.readyState !== 'open') {
         return Promise.reject(new Error('P2P-канал закрыт'));
@@ -138,18 +161,32 @@ export const ipc = {
   revokeFile: (id: string) => invoke<void>('revoke_file', { id }),
   downloadFile: (
     id: string,
-    url: string,
     urls: string[],
     name: string,
     fingerprint: string,
     hash: string
-  ) => invoke<DownloadOutcome>('download_file', { id, url, urls, name, fingerprint, hash }),
+  ) => invoke<DownloadOutcome>('download_file', { id, urls, name, fingerprint, hash }),
   pauseDownload: (id: string) => invoke<void>('pause_download', { id }),
+  /** Built-in folder (Downloads/LanVoice), shown in Settings when the user
+   * has not picked a custom download folder. */
+  defaultDownloadDir: () => invoke<string>('default_download_dir'),
+  /** Sync the persisted download folder to Rust; null = built-in default. */
+  setDownloadDir: (dir: string | null) => invoke<void>('set_download_dir', { dir }),
   cancelDownload: (id: string) => invoke<void>('cancel_download', { id }),
   revealFile: (path: string) => invoke<void>('reveal_file', { path }),
-  savePastedImage: (data: number[], ext: string) =>
-    invoke<string>('save_pasted_image', { data, ext }),
+  savePastedImage: (data: Uint8Array, ext: string) =>
+    invoke<string>('save_pasted_image', data, { headers: { 'x-ext': ext } }),
   cacheImage: (path: string) => invoke<string>('cache_chat_image', { path }),
+  /** YouTube search via the Rust side (page scrape; no API key, and the
+   * WebView fetch would be CORS-blocked anyway). */
+  ytSearch: (query: string) => invoke<YtVideo[]>('yt_search', { query }),
+  /** Resolve a pasted YouTube link to its queue metadata. */
+  ytResolve: (url: string) => invoke<YtVideo>('yt_resolve', { url }),
+  /** Resolve the direct audio stream URL for a video id (the playback
+   * path that bypasses the official player's embed restrictions). */
+  ytAudioUrl: (videoId: string) => invoke<YtAudioStream>('yt_audio_url', { videoId }),
+  /** Pre-download the yt-dlp extractor at app start (no-op when cached). */
+  ytWarmup: () => invoke<void>('yt_warmup'),
   setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
     invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
   setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),
@@ -159,6 +196,7 @@ export const ipc = {
     invoke<void>('overlay_apply', { visible, clickThrough, position, width, height }),
   overlayResize: (position: string, width: number, height: number) =>
     invoke<void>('overlay_resize', { position, width, height }),
+  setMouseHook: (enabled: boolean) => invoke<void>('set_mouse_hook', { enabled }),
   // Room code from a cold `lanvoice://join/…` launch, pulled once at init
   // (the `invite-link` event below covers arrivals while already running).
   takePendingInvite: () => invoke<string | null>('take_pending_invite'),

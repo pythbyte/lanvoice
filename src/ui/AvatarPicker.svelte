@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { encodeAvatarCrop, loadAvatarBitmap } from '../core/media';
+  import {
+    encodeAnimatedAvatar,
+    encodeAvatarCrop,
+    isAnimatedAvatarFile,
+    loadAvatarBitmap
+  } from '../core/media';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
 
@@ -114,6 +119,16 @@
     error = '';
     hideUndo();
     try {
+      // Animated GIF/WebP: canvas re-encode would flatten it to the
+      // first frame, so animated files are taken as-is (validated &
+      // size-capped in encodeAnimatedAvatar) without the crop panel.
+      // Display-side centre-crop happens via object-fit in Avatar.
+      if (await isAnimatedAvatarFile(file)) {
+        const data = await encodeAnimatedAvatar(file);
+        closeCrop();
+        applyAvatar(data, src ?? null, 'Анимированный аватар установлен');
+        return;
+      }
       const loaded = await loadAvatarBitmap(file);
       closeCrop();
       bitmap = loaded;
@@ -262,6 +277,12 @@
 
     <div class="avatar-side">
       <span class="dim small-text">Нажмите на аватар, чтобы изменить</span>
+      {#if src?.startsWith('data:image/gif')}
+        <span class="dim small-text">
+          Анимированный аватар (GIF): кадрирование не применяется, картинка
+          вписывается по центру.
+        </span>
+      {/if}
       {#if src && !bitmap}
         <button type="button" class="link-btn danger" onclick={removeAvatar}>Убрать аватар</button>
       {/if}

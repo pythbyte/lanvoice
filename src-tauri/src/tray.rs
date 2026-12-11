@@ -43,7 +43,7 @@ fn hue_of(r: f32, g: f32, b: f32) -> f32 {
         (r - g) / delta + 4.0
     };
     if hue < 0.0 {
-        hue += 360.0;
+        hue += 6.0;
     }
     hue * 60.0
 }
@@ -167,10 +167,10 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "toggle-mute" => {
-                let _ = app.emit("tray-toggle", "mute");
+                let _ = app.emit_to("main", "tray-toggle", "mute");
             }
             "toggle-deafen" => {
-                let _ = app.emit("tray-toggle", "deafen");
+                let _ = app.emit_to("main", "tray-toggle", "deafen");
             }
             "quit" => app.exit(0),
             _ => {}
@@ -214,5 +214,16 @@ mod tests {
         assert_eq!(parse_hex_color("ffc800"), Some((255, 200, 0)));
         assert_eq!(parse_hex_color("#xyz"), None);
         assert_eq!(parse_hex_color("#12345"), None);
+    }
+
+    #[test]
+    fn hue_of_stays_within_a_circle_for_pinks() {
+        for (r, g, b) in [(1.0, 0.31, 0.6), (0.86, 0.15, 0.47), (1.0, 0.0, 0.67)] {
+            let hue = hue_of(r, g, b);
+            assert!((300.0..360.0).contains(&hue), "hue {hue} for ({r}, {g}, {b})");
+        }
+        assert!((hue_of(1.0, 0.0, 0.0) - 0.0).abs() < 1e-3);
+        assert!((hue_of(0.0, 1.0, 0.0) - 120.0).abs() < 1e-3);
+        assert!((hue_of(0.0, 0.0, 1.0) - 240.0).abs() < 1e-3);
     }
 }

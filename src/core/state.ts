@@ -1,5 +1,5 @@
 import { writable } from './store';
-import type { ChannelInfo, MediaState, ReplyInfo } from './bindings';
+import type { ChannelInfo, MediaState, MusicState, ReplyInfo, StickerInfo, StickerPack } from './bindings';
 import type { Devices } from './media';
 import type { PeerStats, TrackStats } from './rtc';
 
@@ -97,6 +97,10 @@ export interface ChatItem {
   /** Persisted image message (from a past file transfer): local path to
    * render inline, kept in per-server history across restarts. */
   image?: { path: string; name: string; size: number };
+  /** Sticker message: the image travels inline as a data URL, so the
+   * sticker renders for everyone (and survives in persisted history)
+   * without any file transfer. `text` is empty for a sticker-only send. */
+  sticker?: StickerInfo;
 }
 
 export interface Transfer {
@@ -113,13 +117,15 @@ export interface Transfer {
    * send time like `ChatItem.channel`); undefined for DM files. */
   channel?: string;
   direction: 'in' | 'out';
-  url: string;
-  /** Alternate sharer addresses for the same download (single-URL offers
-   * from older builds have just `url`). */
+  /** Equivalent download addresses for the same offer (best guess first),
+   * possibly including the `p2p:<id>` DataChannel marker. */
   urls: string[];
   fingerprint: string;
-  /** SHA-256 hex of the contents ('' for offers from older builds). */
+  /** SHA-256 hex of the contents. */
   hash: string;
+  /** Copy of an outgoing image inside the app cache, used for the inline
+   * preview so the asset scope never has to cover the user's folders. */
+  preview?: string;
   status:
     | 'preparing'
     | 'offered'
@@ -206,6 +212,16 @@ export interface AuthorAvatar {
   avatar: string | null;
 }
 export const authorAvatars = writable<Record<string, AuthorAvatar>>({});
+/** Update notice pushed by the signaling server when this client's
+ * version is behind the operator-configured latest (see
+ * crates/signaling/src/update.rs). Null = up to date / unknown. */
+export interface AppUpdateInfo {
+  latestVersion: string;
+  minVersion: string;
+  downloadUrl: string;
+  force: boolean;
+}
+export const appUpdate = writable<AppUpdateInfo | null>(null);
 export const local = writable<LocalView>({ ...initialLocal });
 export const chat = writable<ChatItem[]>([]);
 export const transfers = writable<Transfer[]>([]);
@@ -218,20 +234,59 @@ export const capturing = writable<boolean>(false);
  * title prefix and the tray tooltip; cleared when the window regains focus. */
 export const unread = writable<number>(0);
 export const dmTarget = writable<string | null>(null);
-/** Which conversation the chat panel shows: the current channel, or a
- * DM with `dmTarget`. Reset to 'channel' on a fresh join / leave; kept
- * across reconnects. */
-export type ChatView = 'channel' | 'dm';
+/** Which conversation the chat panel shows: the current channel, a DM
+ * with `dmTarget`, or the shared-music queue panel. Reset to 'channel'
+ * on a fresh join / leave; kept across reconnects. */
+export type ChatView = 'channel' | 'dm' | 'music';
 export const chatView = writable<ChatView>('channel');
 /** Ephemeral typing indicators: key (`peerId` for channel, `dm:peerId`
  * for direct messages) -> expiry timestamp (ms). Entries are removed by
  * timer in the controller; the chat renders whoever is still unexpired. */
 export const typingPeers = writable<Record<string, number>>({});
-/** One-shot request from a user click (channel tree / chat author) to
- * insert an @mention into the composer; nonce makes repeats fire. */
-export const mentionInsert = writable<{ name: string; nonce: number } | null>(null);
 /** One-shot invite deep link (`lanvoice://join/<code>` from the browser):
  * the controller parks the code here and the connect screen consumes it
  * (switches to the by-code tab and joins). Nonce distinguishes repeats. */
 export const pendingInvite = writable<{ code: string; nonce: number } | null>(null);
 export const menu = writable<{ id: string; x: number; y: number } | null>(null);
+/** Who is currently watching OUR broadcast, per kind: peer ids that sent
+ * `watch` for our screen/camera (record peerId -> true). Maintained by
+ * the controller from incoming watch messages and cleared when a viewer
+ * leaves/unsubscribes, when our share (re)starts, and on session teardown.
+ * stage.ts resolves these ids to names/avatars for the tiny viewer
+ * thumbnails on the local tile; ids of peers that are gone are filtered
+ * out there, so a stale id can never render. */
+export const broadcastViewers = writable<{
+  screen: Record<string, boolean>;
+  cam: Record<string, boolean>;
+}>({ screen: {}, cam: {} });
+/** Authoritative playback state of the current channel's shared music
+ * queue (from the server's `MusicState` broadcasts / Welcome snapshot);
+ * null when no queue exists for this session. The local player in
+ * `music.ts` mirrors it; the panel renders from it. */
+export const musicState = writable<MusicState | null>(null);
+/** Local subscription to the music playback ("Слушать" toggle). Playback
+ * is synchronized-local, so this is a per-user opt-in (also the user
+ * gesture autoplay policies need); reset on every session drop. */
+export const musicListening = writable<boolean>(false);
+/** Local player problem for the current item (e.g. embed blocked), shown
+ * in the music panel. Cleared when the current item or `seq` changes. */
+export const musicError = writable<string | null>(null);
+/** Diagnostics of the local YouTube player (API load, readiness, playback
+ * state code, volume/mute, last error) for the music panel's status line —
+ * the panel's progress bar is computed from server anchors, so this is the
+ * only place a silently-paused/blocked player becomes visible. */
+export interface MusicPlayerDiag {
+  api: string;
+  ready: boolean;
+  state: number | null;
+  volume: number | null;
+  muted: boolean | null;
+  error: number | null;
+}
+export const musicPlayerDiag = writable<MusicPlayerDiag | null>(null);
+/** Published sticker packs of the current room, mirrored from the
+ * server's `StickerPackUpdated` deltas (replayed on join, one sticker per
+ * frame). Includes our own published packs (echoed back); the picker
+ * dedupes them against the local packs in `stickers.ts`. Reset on every
+ * session drop — the next Welcome replays the room's packs. */
+export const stickerPacks = writable<StickerPack[]>([]);
