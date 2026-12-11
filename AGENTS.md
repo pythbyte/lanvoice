@@ -30,15 +30,18 @@ Frontend tests (vitest) cover only the pure functions in `src/core/safe.ts`; eve
 | Stage: layouts, windows, collisions | `src/ui/Stage.svelte` (modes), `src/ui/StageWindow.svelte` (free-window drag/resize), `src/ui/VideoTile.svelte` (tile), `src/ui/OfferCard.svelte` |
 | Chat, feed, typing, search | `src/ui/Chat.svelte`; typing indicator — the `typingPeers` store in `state.ts`, logic in `controller.ts` (`sendTyping/onTyping`) |
 | Control bar, broadcast button + broadcast settings popover | `src/ui/ControlBar.svelte` (broadcast settings are no longer in "Settings" — the "Broadcast" tab was removed) |
-| Modal windows | `src/ui/Settings.svelte`, `InviteDialog.svelte`, `ThemeWelcome.svelte`, `FirstRunSetup.svelte` |
+| Modal windows | `src/ui/Settings.svelte`, `InviteDialog.svelte`, `ThemeWelcome.svelte`, `FirstRunSetup.svelte`, `CloseDialog.svelte`, `LeaveDialog.svelte`, `UpdateNotice.svelte`, `StickerEditor.svelte` |
+| Channel tree, connect screen, avatar/hotkey pickers | `src/ui/ChannelTree.svelte`, `src/ui/ConnectScreen.svelte`, `src/ui/AvatarPicker.svelte`, `src/ui/HotkeySettings.svelte` |
 | Tile context menu (stop viewing/volume) | `src/ui/TileContextMenu.svelte` — shared component for all modes |
-| Themes, UI scale | `src/theme/themes.ts`, `src/theme/theme.css`; scale = CSS zoom in `src/main.ts` |
-| Chat history per server | `src/core/history.ts` (localStorage, key by server address) |
+| Themes, UI scale | `src/theme/themes.ts`, `src/theme/theme.css`, `src/theme/chatPatterns.ts`; scale = CSS zoom in `src/main.ts` |
+| Chat history per server | `src/core/history.ts` (IndexedDB `lanvoice-history`; localStorage is only a legacy migration source. Key via `historyKeyFor`: server addr, `shareAddr` when hosting, `p2p:<serverName>` for P2P rooms) |
 | P2P/HTTPS files | `src/core/p2pfiles.ts`, `src-tauri/src/files.rs`; IPC wrapper — `src/core/ipc.ts` |
 | LAN server discovery | `src/core/discovery.ts` + `crates/server` |
-| P2P room codes | `src/core/signaling.ts`, `crates/signaling` |
+| P2P room codes, update notices | `src/core/signaling.ts`, `crates/signaling` (incl. `src/update.rs` — version check + pushed `update_available`) |
+| Shared music queue (experimental) | `src/core/music.ts` (synchronized local playback from timing anchors), `src/ui/MusicPanel.svelte`, `src-tauri/src/youtube.rs` (search/resolve audio stream) |
+| Participants overlay (main-window sync) | `src/core/overlay.ts` (snapshot → `overlay-state` event), `src/ui/Overlay.svelte` (separate always-on-top window), `src-tauri/src/overlay.rs` |
 | Hotkeys | `src/core/hotkeys.ts`, mouse — `src-tauri/src/mouse.rs` |
-| Tray, window, Rust client networking | `src-tauri/src/tray.rs`, `main.rs`, `net.rs`, `state.rs` |
+| Tray, window, Rust client networking | `src-tauri/src/tray.rs`, `main.rs`, `net.rs`, `state.rs`; deep links `lanvoice://join/…` — `invite.rs`, TLS cert pinning for file downloads — `tls.rs` |
 | Protocol (TS↔Rust contract) | `crates/protocol/src/lib.rs` — enum `Message`; server handler — `crates/server/src/lib.rs` (`handle`/`hub`) |
 | Event sounds, notifications | `src/core/sounds.ts`, `src/core/notify.ts` |
 
@@ -54,15 +57,13 @@ Rust server (crates/server) ──ws──> src-tauri net ──> ipc.ts dispatc
 
 Session generations (`sessionGeneration/activeGeneration` in the controller) discard late events from a dead session — this is critical for reconnect logic, do not simplify it.
 
+Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransport`) instead of the Rust `net-msg` listener — both feed the same `controller.handle()` queue.
+
 ## Protocol: how to add messages
 
 1. A variant in `Message` (`crates/protocol/src/lib.rs`); "optional" fields — with `#[serde(default)]`.
 2. A handler in the server (`crates/server/src/lib.rs`): the server always fills in `from` itself, the client-supplied value is ignored. Pattern for point-to-point delivery — `Watch`/`Signal`, for a channel — `SendChat`.
-3. Regenerate TS types **with the env variable, required**, otherwise ts-rs writes to the wrong place:
-
-```powershell
-$env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
-```
+3. Regenerate TS types with `npm run bindings` (just `cargo test -p protocol`): the tracked `.cargo/config.toml` already sets `TS_RS_EXPORT_DIR=src/core/bindings`, so no manual env variable is needed.
 
 4. Client: a `case` in the controller's `handle()` + `post({type: ...})` for sending.
 5. Compatibility: an unknown variant is ignored (the frame fails to decode), but an incompatible format change requires bumping `VERSION` in `crates/protocol` (currently 2) — the server replies "Неверная версия протокола". Ephemeral events (like `typing`) need not be persisted.
@@ -75,7 +76,7 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 - **The sender sends video only to "viewers"** (`watch`/`watchCam` → `RtcManager.setViewer/setCamViewer`). There can be no live preview of someone else's broadcast before subscribing.
 - The window key for persistence is the **stable** `clientId:screen|cam` (`resolveClientId` logic in the controller; in stage — its own `stableKey` with a `peer-<sessionId>` fallback for old clients without a clientId). The runtime key `peerId:screen` changes between sessions — it is not suitable for storage.
 - Free-mode window coordinates are **fractions of the canvas** (0..1); the offer card's position = the future window's position (same stableKey).
-- Layout is persisted to `localStorage` under the key `lanvoice.stageLayout.v2` (fields: `mode` — default **free**, `windows`, `snap`, `focusKey`, `toolbarCollapsed`). App reset (`resetAppToFirstRun`) wipes all `lanvoice.*`.
+- Layout is persisted to `localStorage` under the key `lanvoice.stageLayout.v2` (fields: `mode` — default **free**, `windows`, `snap`, `focusKey`, `toolbarCollapsed`). App reset (`resetAppToFirstRun` in `settings.ts`) wipes all `lanvoice.*` localStorage keys and clears the history IndexedDB (`clearAllHistory`).
 - Free mode: drag/resize on Pointer Events + `setPointerCapture` on the gesture element; movement — `transform`, resize — direct inline styles, committed to the store on `pointerup`. ⚠️ **`<video>` loses playback when reparented to a different parent** — do not move DOM nodes inside a gesture.
 - ⚠️ **Svelte style directives are diffed:** if you manually clear an inline style that Svelte considers unchanged (`style:width={win.w}` with the same `win.w`), it will not be restored — the window collapses. Therefore on `pointerup` the candidate rectangle is written to styles **explicitly**, not cleared.
 - Collisions (only when snapping `snap` is enabled): move — swept axis-by-axis resolution from the last accepted position (the window stops against and slides along a neighbor, it does not teleport past it); resize — incremental clamping of each edge from the last accepted position, taking aspect-lock into account. Already-overlapping windows (legacy) are skipped in checks — they can be pulled apart.
@@ -105,12 +106,17 @@ $env:TS_RS_EXPORT_DIR = '../../src/core/bindings'; cargo test -p protocol
 - Editor (`StickerEditor.svelte`): files/paste/drag-drop in, canvas re-encode out (≤512 px, WebP quality/size ladder down to 128px/q0.35 until the data URL fits the frame budget; animated GIFs under the image cap pass through untouched, bigger ones flatten to their first frame, captions flatten via `addCaptionToSticker`). "Published" is a content signature (`packSignature`), so any edit flips the badge to "needs republish" automatically. Picker (`StickerPicker.svelte`) shows local packs plus everyone else's published packs (deduped by pack id), sends into the current channel/DM scope.
 - Older clients/servers: the new fields are serde-defaulted, so old peers ignore stickers (text still flows; a sticker-only send to an old server is silently dropped).
 
+## Music (experimental)
+
+- Shared YouTube queue with **synchronized local playback**: nothing is streamed over WebRTC. The server broadcasts `MusicState` (queue + timing anchors `started_at_ms`/`position_sec`/`server_now_ms`); every listening client plays the same audio locally via `HTMLAudioElement` and seeks to the expected position (`src/core/music.ts`). The audio URL is resolved Rust-side (`yt_audio_url` in `src-tauri/src/youtube.rs`, Piped/Invidious failover); one re-resolve on stream error.
+- Gated by `experimentalFeaturesEnabled` = `developerMode && experimentalFeatures` (settings, defaults off): when disabled the panel is hidden and nothing plays or loads yt-dlp. Server caps: queue 100 items, 10 per peer, max duration 6 h (`MAX_MUSIC_*` in `crates/server`). Protocol: `MusicEnqueue`/`MusicControl`/`MusicState`, plus a `Welcome.music` snapshot for late joiners.
+
 ## Miscellaneous, easy to forget
 
 - The WebView2 `getDisplayMedia` picker **cannot be eliminated** from JS (Chromium system UI; a source-id cannot be passed). Broadcast settings live in the popover above the broadcast button (`ControlBar.svelte`); from there — the system picker.
 - The global `contextmenu` in the web is suppressed in `main.ts` (except in input fields) — attach custom menus via `oncontextmenu` with `preventDefault`.
 - ⚠️ Both windows (main and overlay) share one CSS bundle, and `:global()` in Svelte is not scoped: the transparency rule in `Overlay.svelte` must be gated by the `overlay-window` class on `<html>` (set by `main.ts` only for the overlay window). Without the gate, `html,body,#app{background:transparent!important}` killed all per-theme `body` backgrounds in the main window (stage/connect screen showed a solid canvas color).
-- z-index stack (root context): Settings backdrop 10, ThemeWelcome 40, ContextMenu/debug 50, InviteDialog 110, ImageMessage/P2pDebug 120, TileContextMenu 100000 (inside the stage — limited by its stacking context).
+- z-index stack (root context): Settings backdrop 10, ThemeWelcome 40, ContextMenu/debug 50, InviteDialog 110, StickerEditor 115, ImageMessage/P2pDebug 120, FirstRunSetup 1000, TileContextMenu 100000 (inside the stage — limited by its stacking context).
 - Shell is PowerShell: quote paths; `cargo` may wait on a file lock if `tauri dev` is running.
 - Never hand-edit `dist/`.
 - Verification: `npm run check` + `npm run build` + `npm test` (+ `cargo test --workspace` for Rust). A live two-client call is not covered by tests — track/volume logic is verified by reading code and simulating worklets.
