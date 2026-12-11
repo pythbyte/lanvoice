@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Envelope, FileOffer, Message } from './bindings';
+import { createFrameReader, sendOverChannel } from './dcframe';
 
 export interface FileProgress {
   id: string;
@@ -92,9 +93,8 @@ function ensureRustListeners(): void {
 
 export function setP2pTransport(dc: RTCDataChannel, generation: number): void {
   p2pDc = dc;
-  dc.onmessage = (e) => {
-    if (typeof e.data === 'string') dispatchMessage(e.data, generation);
-  };
+  const read = createFrameReader((text) => dispatchMessage(text, generation));
+  dc.onmessage = (e) => read(e.data);
   dc.onclose = () => {
     if (p2pDc === dc) p2pDc = null;
     dispatchClosed(generation);
@@ -143,8 +143,7 @@ export const ipc = {
       if (p2pDc.readyState !== 'open') {
         return Promise.reject(new Error('P2P-канал закрыт'));
       }
-      p2pDc.send(text);
-      return Promise.resolve();
+      return sendOverChannel(p2pDc, text);
     }
     return invoke<void>('send', { msg: text });
   },

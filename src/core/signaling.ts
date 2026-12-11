@@ -1,4 +1,5 @@
 import { getVersion } from '@tauri-apps/api/app';
+import { createFrameReader, sendOverChannel } from './dcframe';
 import { getIceServers } from './rtc';
 import { DEFAULT_SIGNALING_URL, settings } from './settings';
 import { extractRoomCodeInput, normalizeCountryCode } from './safe';
@@ -613,7 +614,9 @@ function bridgeToLocalServer(p: HostPairing): void {
     for (const t of p.wsQueue.splice(0)) ws.send(t);
   };
   ws.onmessage = (e) => {
-    if (p.dc.readyState === 'open' && typeof e.data === 'string') p.dc.send(e.data);
+    if (p.dc.readyState === 'open' && typeof e.data === 'string') {
+      sendOverChannel(p.dc, e.data).catch((err) => dbg('host', `${p.peerId}: send failed: ${String(err)}`));
+    }
   };
   ws.onerror = () => {
     p.status = 'Ошибка соединения с локальным сервером комнаты';
@@ -680,12 +683,12 @@ async function hostAddGuest(peerId: string, probe = false): Promise<void> {
     publishHost();
     bridgeToLocalServer(p);
   };
-  dc.onmessage = (e) => {
-    if (typeof e.data !== 'string') return;
+  const readGuestFrame = createFrameReader((text) => {
     const ws = p.ws;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(e.data);
-    else if (!ws || ws.readyState === WebSocket.CONNECTING) p.wsQueue.push(e.data);
-  };
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(text);
+    else if (!ws || ws.readyState === WebSocket.CONNECTING) p.wsQueue.push(text);
+  });
+  dc.onmessage = (e) => readGuestFrame(e.data);
   dc.onclose = () => {
     dbg('host', `${peerId}: datachannel closed`);
     closeHostPairing(peerId);

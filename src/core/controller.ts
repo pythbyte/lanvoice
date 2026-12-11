@@ -2307,6 +2307,27 @@ export async function sendStickerMessage(
   return ok;
 }
 
+function waitForPublishedStickers(packId: string, ids: string[], timeoutMs: number): Promise<string[]> {
+  const missing = () => {
+    const pack = stickerPacks.get().find((p) => p.id === packId);
+    const have = new Set(pack?.stickers.map((s) => s.id) ?? []);
+    return ids.filter((id) => !have.has(id));
+  };
+  return new Promise((resolve) => {
+    let timer = 0;
+    let unsubscribe = () => {};
+    const finish = () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      resolve(missing());
+    };
+    timer = window.setTimeout(finish, timeoutMs);
+    unsubscribe = stickerPacks.subscribe(() => {
+      if (missing().length === 0) queueMicrotask(finish);
+    });
+  });
+}
+
 /** Publish a local sticker pack to the room, one sticker per message
  * (a whole pack would exceed the WebSocket frame cap). The first
  * delta replaces the server's copy, so republishing after edits is exact.
@@ -2344,6 +2365,19 @@ export async function publishStickerPack(pack: LocalStickerPack): Promise<boolea
       notice('Публикация стикерпака оборвалась — попробуйте ещё раз');
       return false;
     }
+  }
+  const totalChars = stickers.reduce((sum, s) => sum + s.image.length, 0);
+  const lost = await waitForPublishedStickers(
+    pack.id,
+    stickers.map((s) => s.id),
+    15_000 + Math.ceil(totalChars / 400)
+  );
+  if (lost.length > 0) {
+    notice(
+      `Сервер принял не все стикеры (${stickers.length - lost.length} из ${stickers.length}). ` +
+        'Возможно, в комнате исчерпан лимит объёма стикеров — уберите самые тяжёлые гифки и повторите'
+    );
+    return false;
   }
   return true;
 }

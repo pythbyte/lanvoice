@@ -100,18 +100,22 @@
     note = '';
     const stickers: StickerInfo[] = [];
     let skipped = 0;
+    let flattened = 0;
     for (const file of images.slice(0, room)) {
       const st = await fileToSticker(file, { square });
-      if (st) stickers.push(st);
-      else skipped += 1;
+      if (st) {
+        stickers.push(st);
+        if (file.type === 'image/gif' && !st.image.startsWith('data:image/gif')) flattened += 1;
+      } else skipped += 1;
     }
     if (stickers.length) addStickersToPack(pack.id, stickers);
+    const flatNote = flattened > 0 ? ` Гифок сохранено без анимации (слишком тяжёлые, лимит около 4,5 МБ): ${flattened}.` : '';
     note =
       stickers.length === 0
         ? 'Не удалось добавить ни одной картинки: слишком большие или неподдерживаемый формат.'
         : skipped > 0
-          ? `Добавлено стикеров: ${stickers.length}. Пропущено (не влезли в размер): ${skipped}.`
-          : `Добавлено стикеров: ${stickers.length}.`;
+          ? `Добавлено стикеров: ${stickers.length}. Пропущено (не влезли в размер): ${skipped}.${flatNote}`
+          : `Добавлено стикеров: ${stickers.length}.${flatNote}`;
     busy = false;
   }
 
