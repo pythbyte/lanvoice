@@ -382,6 +382,26 @@ pub enum Message {
         to: String,
         from: String,
     },
+    /// Toggle the sender's reaction on a chat message (by server-issued
+    /// message id). `emoji` must be one of the server's allow-listed
+    /// reactions; the same reaction again removes it. The server stamps
+    /// the reactor's stable client id itself and broadcasts a `Reaction`
+    /// to everyone (room-global, like sticker packs — a DM counterpart
+    /// may sit in another channel). Like chat itself, reactions are
+    /// live-only on the server: each client keeps them on its own
+    /// persisted chat items.
+    React {
+        id: String,
+        emoji: String,
+    },
+    /// Server-authoritative reaction toggle result: `added` is true when
+    /// the reaction was just placed, false when it was withdrawn.
+    Reaction {
+        id: String,
+        emoji: String,
+        client_id: String,
+        added: bool,
+    },
     /// Ephemeral "is typing" notice for the chat composer. `to` is the
     /// DM counterpart's peer id, or empty for channel typing; the server
     /// rewrites `from` and forwards to the channel (or that peer). Never
@@ -492,6 +512,36 @@ mod tests {
         let text = r#"{"v":2,"type":"file_offer","payload":{"offer":{"id":"x","from":"","name":"f","size":1}}}"#;
         let env = Envelope::decode(text).unwrap();
         assert!(matches!(env.msg, Message::FileOffer { to: None, .. }));
+    }
+
+    #[test]
+    fn reaction_messages_roundtrip() {
+        let react = Message::React {
+            id: "msg-1".into(),
+            emoji: "\u{2764}\u{fe0f}".into(),
+        };
+        let text = Envelope::encode(&react);
+        assert!(text.contains("\"type\":\"react\""));
+        let back = Envelope::decode(&text).unwrap();
+        assert!(matches!(back.msg, Message::React { .. }));
+
+        let reaction = Message::Reaction {
+            id: "msg-1".into(),
+            emoji: "\u{2764}\u{fe0f}".into(),
+            client_id: "client-1".into(),
+            added: true,
+        };
+        let text = Envelope::encode(&reaction);
+        assert!(text.contains("\"type\":\"reaction\""));
+        assert!(text.contains("\"added\":true"));
+        let back = Envelope::decode(&text).unwrap();
+        match back.msg {
+            Message::Reaction { client_id, added, .. } => {
+                assert_eq!(client_id, "client-1");
+                assert!(added);
+            }
+            other => panic!("expected reaction, got {other:?}"),
+        }
     }
 
     #[test]

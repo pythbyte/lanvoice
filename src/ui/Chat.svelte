@@ -14,6 +14,7 @@
     sendDirect,
     sendFiles,
     sendPastedImage,
+    sendReaction,
     sendStickerMessage,
     sendTyping
   } from '../core/controller';
@@ -52,7 +53,16 @@
   type FeedEntry =
     | { kind: 'chat'; key: string; ts: number; item: ChatItem }
     | { kind: 'file'; key: string; ts: number; item: Transfer }
-    | { kind: 'offer'; key: string; ts: number; item: StreamOffer };
+    | {
+        kind: 'offer';
+        key: string;
+        ts: number;
+        item: StreamOffer;
+        /** The same peer's other-kind offer (screen+camera at once),
+         * merged into this one feed card; the stage keeps separate
+         * windows per kind — only the chat message is combined. */
+        also?: StreamOffer;
+      };
 
   let text = $state('');
   let box = $state<HTMLDivElement>();
@@ -74,6 +84,17 @@
   let editorOpen = $state(false);
   let pickerEl = $state<HTMLDivElement>();
   let stickerToggleEl = $state<HTMLButtonElement>();
+  // Hover-toolbar feedback + reaction picker anchor (message id).
+  let copiedId = $state<string | null>(null);
+  let copiedTimer: number | undefined;
+  let reactFor = $state<string | null>(null);
+  // Fixed server-allow-listed reactions (mirror REACTION_EMOJIS in
+  // crates/server) — the picker never offers anything else.
+  const REACTIONS = ['\u2764\uFE0F', '\u{1F525}', '\u{1F44D}', '\u{1F602}', '\u{1F62E}', '\u{1F44F}'];
+  // First unseen message (divider) while scrolled away from the bottom.
+  let newFromKey = $state<string | null>(null);
+  // Live textarea width (CSS px) driving the one-line placeholder fit.
+  let inputW = $state(100000);
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
@@ -140,6 +161,65 @@
           ? 'Скопировать ссылку на вход'
           : 'Скопировать адрес входа'
   );
+  /** Adaptive invite tile: alone in the room (no other online peers)
+   * it expands into the labelled accent pill; as soon as someone is
+   * online it collapses back to the quiet user-plus tile (the label
+   * span is always in the DOM and collapses via CSS max-width). The
+   * label also reports a participant's successful copy. */
+  const inviteSolo = $derived(onlinePeers.length === 0);
+  const inviteLabel = $derived(
+    !$session.hosting && inviteCopied ? 'Скопировано' : 'Пригласить друга'
+  );
+
+  // Edge fades for the tile scroller: a side is faded only while more
+  // tiles are hidden beyond it, so tiles melt away under the pinned
+  // invite/search buttons instead of being cut off hard.
+  let tilesEl = $state<HTMLDivElement>();
+  let fadeLeft = $state(false);
+  let fadeRight = $state(false);
+
+  function updateTileFades(): void {
+    const el = tilesEl;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    fadeLeft = el.scrollLeft > 1;
+    fadeRight = el.scrollLeft < max - 1;
+  }
+
+  $effect(() => {
+    // Re-measure when the peer set changes (container resizes are
+    // covered by the ResizeObserver effect below).
+    void onlinePeers.length;
+    void $session.channel;
+    updateTileFades();
+  });
+
+  $effect(() => {
+    const el = tilesEl;
+    if (!el) return;
+    const ro = new ResizeObserver(updateTileFades);
+    ro.observe(el);
+    updateTileFades();
+    return () => ro.disconnect();
+  });
+
+  /** A plain vertical mouse wheel does not scroll a horizontal-only
+   * container in WebView2/Chromium — translate it to scrollLeft when
+   * the tiles actually overflow, and leave the event alone at the
+   * edges (or when everything fits) so normal scroll chaining still
+   * works. Mirrors the channel chips in ChannelTree. */
+  function onTilesWheel(e: WheelEvent): void {
+    const el = tilesEl;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 0) return;
+    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * factor;
+    const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + delta));
+    if (next === el.scrollLeft) return;
+    e.preventDefault();
+    el.scrollLeft = next;
+  }
 
   async function onInviteTile(): Promise<void> {
     if ($session.hosting) {
@@ -149,9 +229,9 @@
     if (!participantJoinValue) return;
     try {
       await navigator.clipboard.writeText(participantJoinValue);
-      // Land the toast under the plus tile (last in the strip): its
-      // offsetLeft is already in strip coordinates, then clamp so
-      // the toast never spills past the strip's right edge.
+      // Land the toast under the invite tile (pinned at the strip's
+      // right end): its offsetLeft is already in strip coordinates,
+      // then clamp so the toast never spills past the strip's edge.
       inviteToastLeft = inviteTileEl?.offsetLeft ?? 57;
       inviteCopied = true;
       await tick();
@@ -178,6 +258,16 @@
       !stickerToggleEl?.contains(e.target)
     ) {
       pickerOpen = false;
+    }
+    // Reaction picker closes on any press that is not on the picker or
+    // its toggle button (the toggle's own handler flips it).
+    if (
+      reactFor &&
+      e.target instanceof Element &&
+      !e.target.closest('.react-picker') &&
+      !e.target.closest('[data-react-toggle]')
+    ) {
+      reactFor = null;
     }
   }
 
@@ -209,6 +299,121 @@
     if (names.length === 2) return `${names[0]} и ${names[1]} печатают…`;
     return `${names[0]} и ещё ${names.length - 1} печатают…`;
   });
+
+  /** Is this peer typing right now (DM to me, or channel typing while
+   * they sit in my channel)? Drives the three-dots badge on their
+   * scope-strip tile; expiry is owned by the controller. */
+  function isTypingPeer(p: { id: string; channel: string }): boolean {
+    const now = Date.now();
+    if (($typingPeers[`dm:${p.id}`] ?? 0) > now) return true;
+    return p.channel === $session.channel && ($typingPeers[p.id] ?? 0) > now;
+  }
+
+  // --- Per-conversation drafts -------------------------------------------
+  // Typed-but-unsent text belongs to the conversation it was typed in:
+  // switching scope stashes it and restores the target scope's draft, so
+  // a half-written channel message can never be sent into a DM by
+  // accident. Persisted to localStorage (best-effort).
+  const DRAFTS_KEY = 'lanvoice.chatDrafts.v1';
+  let drafts: Record<string, string> = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? '{}') as Record<string, unknown>;
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw)) if (typeof v === 'string' && v) out[k] = v;
+      return out;
+    } catch {
+      return {};
+    }
+  })();
+  function persistDrafts(): void {
+    try {
+      localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    } catch {
+      // Storage unavailable: drafts just don't survive a restart.
+    }
+  }
+  const scopeKey = $derived(
+    view === 'dm'
+      ? target
+        ? `dm:${target.clientId || target.id}`
+        : null
+      : view === 'channel'
+        ? `ch:${$session.channel}`
+        : null
+  );
+  let lastScopeKey: string | null = null;
+  let scopeSeen = false;
+  $effect(() => {
+    const k = scopeKey;
+    if (!k) return; // music view / no DM target: keep the text where it is
+    if (!scopeSeen) {
+      scopeSeen = true;
+      lastScopeKey = k;
+      const saved = drafts[k];
+      if (saved) untrack(() => (text = saved));
+      return;
+    }
+    if (k === lastScopeKey) return;
+    untrack(() => {
+      if (lastScopeKey) {
+        if (text) drafts[lastScopeKey] = text;
+        else delete drafts[lastScopeKey];
+        persistDrafts();
+      }
+      lastScopeKey = k;
+      text = drafts[k] ?? '';
+    });
+  });
+
+  // --- Contextual, width-fitted composer placeholder ----------------------
+  // The placeholder names the conversation («Сообщение в #Лобби…» /
+  // «Личное сообщение · Анна…») but must never wrap onto a second line
+  // (which would also inflate the empty textarea): candidates are tried
+  // longest-first against the measured textarea width.
+  $effect(() => {
+    const el = input;
+    if (!el) return;
+    const measure = () => (inputW = el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+  const placeholder = $derived.by(() => {
+    let full = 'Сообщение…';
+    let short = 'Сообщение…';
+    if (view === 'dm') {
+      if (target) {
+        full = `Личное сообщение · ${target.name}…`;
+        short = `${target.name}…`;
+      } else {
+        full = 'Выберите человека в полосе выше…';
+      }
+    } else {
+      full = `Сообщение в #${currentChannelName}…`;
+      short = `#${currentChannelName}…`;
+    }
+    // ~7.6px per glyph at the composer's 15px font; conservative so the
+    // chosen candidate always fits on one line at the measured width.
+    const maxChars = Math.max(6, Math.floor(inputW / 7.6));
+    if (full.length <= maxChars) return full;
+    if (short.length <= maxChars) return short;
+    return 'Сообщение…';
+  });
+
+  /** Copy a message's text (sticker/image messages copy their label). */
+  async function copyMessage(item: ChatItem): Promise<void> {
+    const value = itemText(item);
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      copiedId = item.id;
+      if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => (copiedId = null), 1600);
+    } catch {
+      // Clipboard unavailable: selection/copy manually still works.
+    }
+  }
 
   $effect(() => {
     if (view === 'dm' && target) input?.focus();
@@ -293,12 +498,38 @@
       ),
       // Live stream offers sit in the feed as the broadcaster's message,
       // timestamped when the broadcast started; they vanish from the feed
-      // when the broadcast ends (or once we are watching).
-      ...$streamOffers.map(
-        (o): FeedEntry => ({ kind: 'offer', key: `o:${o.key}`, ts: o.since, item: o })
-      )
+      // when the broadcast ends (or once we are watching). A peer sharing
+      // screen AND camera gets ONE merged card (screen primary, camera
+      // as `also`) instead of two duplicate messages.
+      ...((): FeedEntry[] => {
+        const byPeer = new Map<string, StreamOffer[]>();
+        for (const o of $streamOffers) {
+          const group = byPeer.get(o.peerId) ?? [];
+          group.push(o);
+          byPeer.set(o.peerId, group);
+        }
+        return [...byPeer.values()].map((group): FeedEntry => {
+          const primary = group.find((o) => o.kind === 'screen') ?? group[0];
+          const also = group.find((o) => o !== primary);
+          return {
+            kind: 'offer',
+            key: `o:${primary.peerId}`,
+            ts: Math.min(...group.map((o) => o.since)),
+            item: primary,
+            ...(also ? { also } : {})
+          };
+        });
+      })()
     ];
-    return entries.sort((a, b) => a.ts - b.ts);
+    const sorted = entries.sort((a, b) => a.ts - b.ts);
+    // Offers are pinned to the END of the feed (after every chat/file
+    // entry, ordered among themselves by start time): a long-running
+    // broadcast must stay reachable at the bottom instead of being
+    // buried mid-history under unrelated new messages.
+    return [
+      ...sorted.filter((e) => e.kind !== 'offer'),
+      ...sorted.filter((e) => e.kind === 'offer')
+    ];
   });
 
   /** Whether a DM message belongs to the conversation with the
@@ -450,19 +681,49 @@
             .toLowerCase()
             .includes(queryLower)
         : e.kind === 'offer'
-          ? `${e.item.name} ${e.item.chatLabel}`.toLowerCase().includes(queryLower)
+          ? `${e.item.name} ${e.item.chatLabel} ${e.also?.chatLabel ?? ''}`
+              .toLowerCase()
+              .includes(queryLower)
           : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
     );
   });
 
+  // Consecutive messages from one author within a short window render
+  // as a group: avatar+name only on the first, the rest follow without
+  // the repeated header (hover shows their time in the gutter). Replies
+  // always start a group (the quote already introduces the author), and
+  // grouping is off while searching (results need their headers).
+  const GROUP_WINDOW_MS = 7 * 60_000;
   const rows = $derived.by(() =>
-    visibleFeed.map((entry, i) => ({
-      ...entry,
-      dayLabel:
-        i === 0 || new Date(visibleFeed[i - 1].ts).toDateString() !== new Date(entry.ts).toDateString()
+    visibleFeed.map((entry, i) => {
+      // Offers are pinned to the feed end by start time order, not by
+      // day — a day separator before them would be misleading.
+      const dayLabel =
+        entry.kind !== 'offer' &&
+        (i === 0 || new Date(visibleFeed[i - 1].ts).toDateString() !== new Date(entry.ts).toDateString())
           ? formatDay(entry.ts)
-          : null
-    }))
+          : null;
+      const prev = i > 0 ? visibleFeed[i - 1] : undefined;
+      let followUp = false;
+      if (
+        !queryLower &&
+        !dayLabel &&
+        entry.kind === 'chat' &&
+        prev?.kind === 'chat' &&
+        !entry.item.system &&
+        !prev.item.system &&
+        !entry.item.reply &&
+        entry.ts - prev.ts <= GROUP_WINDOW_MS
+      ) {
+        const prevItem = prev.item;
+        followUp =
+          (!!prevItem.clientId &&
+            !!entry.item.clientId &&
+            prevItem.clientId === entry.item.clientId) ||
+          prevItem.from === entry.item.from;
+      }
+      return { ...entry, dayLabel, followUp };
+    })
   );
 
   // Broadcasts in this channel nobody is watching yet come from
@@ -599,7 +860,10 @@
   function onScroll(): void {
     if (!box) return;
     stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    if (stick) belowUnread = 0;
+    if (stick) {
+      belowUnread = 0;
+      newFromKey = null;
+    }
   }
 
   function jumpToBottom(): void {
@@ -613,7 +877,11 @@
     const count = scopedFeed.length;
     if (count === shown) return;
     const added = shown < 0 ? 0 : count - shown;
+    const firstAdded = added > 0 && shown >= 0 ? scopedFeed[shown] : undefined;
     shown = count;
+    // First message landing below a scrolled-up reader becomes the
+    // 'Новые сообщения' divider until the reader catches up.
+    if (!stick && firstAdded && !newFromKey) newFromKey = firstAdded.key;
     void tick().then(() => {
       if (!box) return;
       if (stick) {
@@ -631,6 +899,7 @@
     void $dmTarget;
     stick = true;
     belowUnread = 0;
+    newFromKey = null;
     void tick().then(() => {
       if (box) box.scrollTop = box.scrollHeight;
     });
@@ -701,6 +970,10 @@
     if (ok) {
       text = '';
       replyTo = null;
+      if (scopeKey) {
+        delete drafts[scopeKey];
+        persistDrafts();
+      }
     }
   }
 
@@ -729,7 +1002,16 @@
 
 <div class="chat" bind:this={root}>
   <div class="scope-strip" bind:this={stripEl}>
-    <div class="scope-tiles" role="tablist" aria-label="Выбор чата">
+    <div
+      class="scope-tiles"
+      class:fade-l={fadeLeft}
+      class:fade-r={fadeRight}
+      bind:this={tilesEl}
+      role="tablist"
+      aria-label="Выбор чата"
+      onscroll={updateTileFades}
+      onwheel={onTilesWheel}
+    >
       <button
         class="scope-tile"
         role="tab"
@@ -740,6 +1022,7 @@
       >
         <span class="tile-ava chan">
           <Icon name="hash" size={16} />
+          <span class="tile-name">{currentChannelName}</span>
           {#if channelUnreadCurrent > 0}<span class="scope-badge tile-badge">{badgeText(channelUnreadCurrent)}</span>{/if}
         </span>
       </button>
@@ -754,6 +1037,8 @@
         >
           <span class="tile-ava">
             <Avatar name={p.name} src={p.avatar} size={32} />
+            <span class="tile-name">{p.name}</span>
+            {#if isTypingPeer(p)}<span class="tile-tdots" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
             {#if (dmUnread[peerKey(p)] ?? 0) > 0}<span class="scope-badge tile-badge">{badgeText(dmUnread[peerKey(p)])}</span>{/if}
           </span>
         </button>
@@ -762,23 +1047,25 @@
           <span class="dim small-text strip-empty">Никто не в сети</span>
         {/if}
       {/each}
-      <!-- Invite plus: always the last tile, after the channel and
-           every online peer, for host and participants alike, whether
-           or not anyone else is online. The host gets the
-           InviteDialog; a participant copies their join link/address
-           instead (see onInviteTile). -->
-      <button
-        class="scope-tile"
-        bind:this={inviteTileEl}
-        title={inviteTileTitle}
-        aria-label={inviteTileTitle}
-        onclick={() => void onInviteTile()}
-      >
-        <span class="tile-ava invite">
-          <Icon name={!$session.hosting && inviteCopied ? 'check' : 'plus'} size={16} />
-        </span>
-      </button>
     </div>
+    <!-- Invite tile: pinned outside the scroller (between it and the
+         search button) so the solo pill is never scrolled out of view
+         in a narrow panel. Alone it expands into the labelled accent
+         pill (class:solo); with people online it is a quiet user-plus
+         tile. The host gets the InviteDialog; a participant copies
+         their join link/address instead (see onInviteTile). -->
+    <button
+      class="scope-tile invite-tile"
+      bind:this={inviteTileEl}
+      title={inviteTileTitle}
+      aria-label={inviteTileTitle}
+      onclick={() => void onInviteTile()}
+    >
+      <span class="tile-ava invite" class:solo={inviteSolo}>
+        <Icon name={!$session.hosting && inviteCopied ? 'check' : 'user-plus'} size={16} />
+        <span class="invite-label" aria-hidden="true">{inviteLabel}</span>
+      </span>
+    </button>
     <button
       class="icon-btn small strip-search"
       class:active={showSearch}
@@ -862,16 +1149,22 @@
       {#if entry.dayLabel}
         <div class="day-sep"><span>{entry.dayLabel}</span></div>
       {/if}
+      {#if entry.key === newFromKey && !queryLower}
+        <div class="new-sep"><span>Новые сообщения</span></div>
+      {/if}
       {#if entry.kind === 'chat'}
         {#if entry.item.system}
           <div class="system dim">{@render richText(entry.item.text)}</div>
         {:else}
           {@const w = who(entry.item.from, entry.item.clientId, entry.item.name)}
           {@const dmId = currentPeerId(entry.item.from, entry.item.clientId)}
+          {@const sp = dmId ? ($peers[dmId]?.speaking ?? false) : false}
           <div
             class="msg"
             id={`msg-${entry.item.id}`}
             class:direct={entry.item.direct}
+            class:follow={entry.followUp}
+            class:own={isMine(entry.item)}
             role="presentation"
             ondblclick={(e) => onMsgDblClick(e, entry.item)}
           >
@@ -882,7 +1175,8 @@
               onclick={() => dmId && openDmWith(dmId)}
               oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}
             >
-              <Avatar name={entry.item.name} src={w.avatar} size={34} />
+              <Avatar name={entry.item.name} src={w.avatar} size={34} speaking={sp} />
+              {#if entry.followUp}<span class="gtime">{formatTime(entry.item.ts)}</span>{/if}
             </span>
             <div class="body">
               <div class="meta">
@@ -891,7 +1185,7 @@
                   role="presentation"
                   title={dmId ? 'Личное сообщение' : ''}
                   onclick={() => dmId && openDmWith(dmId)}
-                  oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(entry.item.name)}</b
+                  oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(isMine(entry.item) ? 'Вы' : entry.item.name)}</b
                 >
                 {#if entry.item.direct}
                   <span class="tag">
@@ -900,18 +1194,7 @@
                       : 'ЛС → вам'}
                   </span>
                 {/if}
-                <span class="time-wrap">
-                  <span class="dim">{formatTime(entry.item.ts)}</span>
-                  <span class="msg-actions">
-                    <button
-                      class="msg-act"
-                      title="Ответить"
-                      onclick={() => startReply(entry.item)}
-                    >
-                      <Icon name="reply" size={12} />
-                    </button>
-                  </span>
-                </span>
+                <span class="dim" title={formatDay(entry.item.ts)}>{formatTime(entry.item.ts)}</span>
               </div>
               {#if entry.item.reply}
                 <button
@@ -933,7 +1216,55 @@
               {:else}
                 <div class="text">{@render richText(entry.item.text)}</div>
               {/if}
+              {#if entry.item.reactions && entry.item.reactions.length > 0}
+                <div class="reacts">
+                  {#each entry.item.reactions as r (r.emoji)}
+                    <button
+                      class="react-chip"
+                      class:on={r.by.includes($settings.clientId)}
+                      title={r.by.includes($settings.clientId) ? 'Убрать мою реакцию' : 'Добавить реакцию'}
+                      onclick={() => sendReaction(entry.item.id, r.emoji)}
+                      >{r.emoji}<span>{r.by.length}</span></button
+                    >
+                  {/each}
+                </div>
+              {/if}
             </div>
+            <div class="msg-actions">
+              <button
+                class="msg-act"
+                data-react-toggle
+                title="Реакция"
+                onclick={() => (reactFor = reactFor === entry.item.id ? null : entry.item.id)}
+              >
+                <Icon name="sticker" size={14} />
+              </button>
+              <button class="msg-act" title="Ответить" onclick={() => startReply(entry.item)}>
+                <Icon name="reply" size={14} />
+              </button>
+              <button
+                class="msg-act"
+                class:copied={copiedId === entry.item.id}
+                title={copiedId === entry.item.id ? 'Скопировано' : 'Копировать текст'}
+                onclick={() => void copyMessage(entry.item)}
+              >
+                <Icon name={copiedId === entry.item.id ? 'check' : 'copy'} size={14} />
+              </button>
+            </div>
+            {#if reactFor === entry.item.id}
+              <div class="react-picker" role="menu" aria-label="Реакции">
+                {#each REACTIONS as emoji (emoji)}
+                  <button
+                    title="Реакция"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      sendReaction(entry.item.id, emoji);
+                      reactFor = null;
+                    }}>{emoji}</button
+                  >
+                {/each}
+              </div>
+            {/if}
           </div>
         {/if}
       {:else if entry.kind === 'offer'}
@@ -955,20 +1286,37 @@
                 onclick={() => openDmWith(entry.item.peerId)}>{@render richText(entry.item.name)}</b
               >
               <span class="live-badge">
-                <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.item.kind === 'cam' ? 'камера' : 'экран'}
+                <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.also
+                  ? 'экран + камера'
+                  : entry.item.kind === 'cam'
+                    ? 'камера'
+                    : 'экран'}
               </span>
               <span class="time-wrap">
                 <span class="dim">{formatTime(entry.ts)}</span>
               </span>
             </div>
             <div class="text">
-              {entry.item.kind === 'cam'
-                ? 'включил камеру — трансляция идёт прямо сейчас'
-                : `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} — трансляция идёт прямо сейчас`}
+              {entry.also
+                ? `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} и включённую камеру — трансляции идут прямо сейчас`
+                : entry.item.kind === 'cam'
+                  ? 'включил камеру — трансляция идёт прямо сейчас'
+                  : `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} — трансляция идёт прямо сейчас`}
             </div>
-            <button class="btn small primary offer-watch" onclick={() => watchOffer(entry.item)}>
-              <Icon name="eye" size={14} />Смотреть
-            </button>
+            <div class="offer-btns">
+              <button class="btn small primary offer-watch" onclick={() => watchOffer(entry.item)}>
+                <Icon name="eye" size={14} />{entry.also
+                  ? entry.item.kind === 'cam'
+                    ? 'Смотреть камеру'
+                    : 'Смотреть экран'
+                  : 'Смотреть'}
+              </button>
+              {#if entry.also}
+                <button class="btn small offer-watch" onclick={() => watchOffer(entry.also!)}>
+                  <Icon name="eye" size={14} />Камера
+                </button>
+              {/if}
+            </div>
           </div>
         </div>
       {:else}
@@ -1037,7 +1385,7 @@
     <textarea
       class="input"
       rows="1"
-      placeholder="Печатать"
+      {placeholder}
       disabled={view === 'dm' && !target}
       bind:this={input}
       bind:value={text}
@@ -1163,6 +1511,33 @@
   .scope-tiles::-webkit-scrollbar {
     display: none;
   }
+  /* Soft edge fade where tiles slide under the pinned invite/search
+     buttons (right) or back in from the left: each side shows only
+     while more content is hidden beyond it. */
+  .scope-tiles.fade-r {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
+  }
+  .scope-tiles.fade-l {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 26px);
+    mask-image: linear-gradient(to right, transparent, #000 26px);
+  }
+  .scope-tiles.fade-l.fade-r {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 26px,
+      #000 calc(100% - 26px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 26px,
+      #000 calc(100% - 26px),
+      transparent
+    );
+  }
   .scope-tile {
     display: flex;
     flex-direction: column;
@@ -1191,19 +1566,137 @@
   .scope-tile:hover .tile-ava {
     filter: brightness(1.12);
   }
+  /* Matches the 5px top padding inside .scope-tiles so the pinned
+     invite tile lines up with the channel/peer tiles beside it. */
+  .invite-tile {
+    margin-top: 5px;
+  }
   .tile-ava.invite {
+    /* Flex (not the grid from .tile-ava): with the label collapsed to
+       max-width 0 it still occupies a grid row and pushed the icon
+       above centre; flex centres the icon on its own. */
+    display: flex;
+    align-items: center;
+    justify-content: center;
     background: var(--bg-hover);
     border: 1px solid var(--border);
     color: var(--text-dim);
+    /* Solo <-> crowd morph: background/border fade while the label
+       span slides open (max-width + margin), so the pill grows and
+       shrinks around the icon instead of snapping. */
+    transition:
+      box-shadow 0.15s ease,
+      filter 0.12s ease,
+      padding 0.28s var(--ease-out),
+      background-color 0.25s ease,
+      border-color 0.25s ease,
+      color 0.25s ease;
+  }
+  .invite-label {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    transition:
+      max-width 0.28s var(--ease-out),
+      opacity 0.2s ease,
+      margin-left 0.28s var(--ease-out);
+  }
+  /* Alone in the room: accent pill. The ring pulses twice when the
+     class lands (joining an empty room / everyone else left), then
+     rests; prefers-reduced-motion in theme.css freezes both effects. */
+  .tile-ava.invite.solo {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    min-width: 32px;
+    padding: 0 13px 0 11px;
+    border-radius: 999px;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    animation: lv-invite-pulse 1.1s ease-out 2;
+  }
+  .tile-ava.invite.solo .invite-label {
+    max-width: 150px;
+    opacity: 1;
+    margin-left: 7px;
+  }
+  @keyframes lv-invite-pulse {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 12px transparent;
+    }
   }
   .scope-tile:hover .tile-ava.invite {
     color: var(--accent);
+    border-color: var(--accent);
+  }
+  /* Keep the solo pill's text readable on hover (accent on accent
+     would vanish); the generic brightness lift above still applies. */
+  .scope-tile:hover .tile-ava.invite.solo {
+    color: var(--accent-text);
     border-color: var(--accent);
   }
   .scope-tile.selected .tile-ava {
     box-shadow:
       0 0 0 2px var(--bg-elev),
       0 0 0 4px var(--accent);
+    /* The selected conversation opens into a labelled pill (avatar +
+     * name), so the strip reads «# Лобби» / «Анна» without hover; the
+     * round tiles of the others stay compact. */
+    width: auto;
+    height: 32px;
+    padding: 0 11px 0 3px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tile-name {
+    display: none;
+    font-size: 12.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .scope-tile.selected .tile-name {
+    display: block;
+  }
+  .scope-tile.selected .tile-ava.chan .tile-name {
+    color: var(--accent-text);
+  }
+  .tile-tdots {
+    position: absolute;
+    bottom: -4px;
+    right: -4px;
+    z-index: 2;
+    display: flex;
+    gap: 2px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 5px;
+    pointer-events: none;
+  }
+  .tile-tdots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: typing-bounce 1.1s infinite ease-in-out;
+  }
+  .tile-tdots i:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .tile-tdots i:nth-child(3) {
+    animation-delay: 0.3s;
   }
   .tile-ava.chan {
     border-radius: 10px;
@@ -1262,6 +1755,11 @@
   }
   .offer-watch {
     margin-top: 7px;
+  }
+  .offer-btns {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .search-row {
     flex: none;
@@ -1335,6 +1833,27 @@
     background: var(--bg-elev);
     border: 1px solid var(--border);
   }
+  .new-sep {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--danger);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .new-sep::before,
+  .new-sep::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: color-mix(in srgb, var(--danger) 55%, transparent);
+  }
+  .new-sep span {
+    padding: 1px 8px;
+    border-radius: 8px;
+    background: var(--bg-elev);
+    border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+  }
   .messages {
     flex: 1;
     overflow-y: auto;
@@ -1352,45 +1871,151 @@
     display: flex;
     gap: 12px;
     align-items: flex-start;
+    /* Hover surface without layout shift: the padding is always there,
+     * only the background appears. Negative side margins keep the text
+     * column aligned with unpadded siblings (files, offers). */
+    padding: 3px 7px;
+    margin: 0 -7px;
+    border-radius: 8px;
   }
-  .time-wrap {
+  .msg:hover {
+    background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+  }
+  /* Group follow-up: tighter to its header above, avatar/name/time
+   * hidden (the gutter time appears on hover instead). */
+  .msg.follow {
+    margin-top: -7px;
+  }
+  .msg.follow .avatar-hit {
+    visibility: hidden;
+  }
+  .msg.follow .meta {
+    display: none;
+  }
+  .msg.own .author {
+    color: var(--accent);
+  }
+  .avatar-hit {
     position: relative;
     display: inline-flex;
-    align-items: baseline;
-    gap: 9px;
+    flex: none;
+    cursor: pointer;
   }
-  .msg-actions {
+  /* Gutter time for group follow-ups: visible overrides the hidden
+   * avatar column, shown only while the message is hovered. */
+  .gtime {
+    visibility: visible;
     position: absolute;
-    left: 100%;
-    margin-left: 6px;
-    top: 50%;
-    transform: translateY(-50%);
-    display: flex;
-    gap: 2px;
+    right: 0;
+    top: 3px;
+    width: 34px;
+    text-align: right;
+    font-size: 10px;
+    color: var(--text-dim);
     opacity: 0;
+    pointer-events: none;
     transition: opacity 0.12s;
   }
-  .msg:hover .msg-actions {
+  .msg:hover .gtime {
     opacity: 1;
   }
+  /* Floating hover toolbar (reaction / reply / copy), top-right of the
+   * message — also reachable by keyboard via :focus-within. */
+  .msg-actions {
+    position: absolute;
+    top: -13px;
+    right: 2px;
+    z-index: 6;
+    display: flex;
+    gap: 2px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 3px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.13s;
+  }
+  .msg:hover .msg-actions,
+  .msg:focus-within .msg-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .msg-act {
-    width: 22px;
-    height: 22px;
+    width: 26px;
+    height: 26px;
     display: grid;
     place-items: center;
     padding: 0;
     border: 0;
+    border-radius: 7px;
     background: transparent;
     color: var(--text-dim);
     cursor: pointer;
   }
   .msg-act:hover {
+    background: var(--bg-hover);
     color: var(--accent);
   }
-  .avatar-hit {
-    display: inline-flex;
-    flex: none;
+  .msg-act.copied {
+    color: var(--ok);
+  }
+  .react-picker {
+    position: absolute;
+    top: -52px;
+    right: 2px;
+    z-index: 7;
+    display: flex;
+    gap: 2px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 4px;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+    animation: lv-menu-in 0.14s var(--ease-out) backwards;
+  }
+  .react-picker button {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    font-size: 18px;
+    line-height: 1;
     cursor: pointer;
+    transition: transform 0.12s var(--ease-out);
+  }
+  .react-picker button:hover {
+    background: var(--bg-hover);
+    transform: scale(1.18);
+  }
+  .reacts {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
+  .react-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.4;
+    cursor: pointer;
+  }
+  .react-chip:hover {
+    border-color: var(--accent);
+  }
+  .react-chip.on {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
   }
   .author {
     cursor: pointer;
@@ -1573,6 +2198,9 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    /* Never wider than the panel minus its side margins: in a squeezed
+     * panel the label truncates instead of spilling past the edge. */
+    max-width: calc(100% - 24px);
     padding: 6px 6px 6px 14px;
     border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
     border-radius: 999px;
@@ -1618,7 +2246,12 @@
     filter: brightness(1.09);
     background: var(--accent);
   }
+  .jump > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .jump-count {
+    flex: none;
     min-width: 20px;
     height: 20px;
     padding: 0 6px;
@@ -1632,6 +2265,7 @@
     animation: lv-badge-pop 0.34s var(--ease-spring) backwards;
   }
   .jump-arrow {
+    flex: none;
     display: grid;
     place-items: center;
     flex: none;

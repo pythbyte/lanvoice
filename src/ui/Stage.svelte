@@ -276,11 +276,6 @@
             closeTitle="Убрать карточку"
             onMinimize={() => setWindowMinimized(o.stableKey, !win.minimized)}
           >
-            {#snippet actions()}
-              <button class="btn small primary watch-btn" onclick={() => watchOffer(o)}>
-                <Icon name="eye" size={14} />Смотреть
-              </button>
-            {/snippet}
             <OfferCard offer={o} fill />
           </StageWindow>
         {/if}
@@ -386,9 +381,5 @@
   }
   .offer-thumb:hover {
     border-color: var(--border);
-  }
-  .watch-btn {
-    flex: none;
-    margin-right: 2px;
   }
 </style>

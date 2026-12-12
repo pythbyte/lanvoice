@@ -11,8 +11,13 @@
   // a row's button, then press a key combo or a mouse side/middle button;
   // Esc cancels, duplicates across the fields are rejected. While
   // capturing, the global `capturing` store suppresses the bindings
-  // themselves so the pressed key is not also acted upon.
-  let { oncapturingchange }: { oncapturingchange?: (capturing: boolean) => void } = $props();
+  // themselves so the pressed key is not also acted upon. Settings passes
+  // showHints={false} to drop the explanatory hint lines there; the
+  // first-run wizard keeps them (defaults to true).
+  let {
+    oncapturingchange,
+    showHints = true
+  }: { oncapturingchange?: (capturing: boolean) => void; showHints?: boolean } = $props();
 
   type KeyField = 'pttKey' | 'muteKey' | 'deafenKey' | 'overlayKey';
 
@@ -96,10 +101,12 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="hotkeys">
-  <div class="dim small-text">
-    Работают глобально, даже когда окно не в фокусе. Для мыши доступны средняя кнопка и боковые
-    кнопки «назад» и «вперёд». Нажмите на назначение, затем нужную клавишу или кнопку мыши.
-  </div>
+  {#if showHints}
+    <div class="dim small-text">
+      Работают глобально, даже когда окно не в фокусе. Для мыши доступны средняя кнопка и боковые
+      кнопки «назад» и «вперёд». Нажмите на назначение, затем нужную клавишу или кнопку мыши.
+    </div>
+  {/if}
 
   {#each keyRows as row (row.field)}
     <div class="row keyrow">
@@ -124,13 +131,13 @@
     </div>
   {/each}
 
-  {#if capturingField}
+  {#if showHints && capturingField}
     <div class="dim small-text">Esc — отмена.</div>
   {/if}
   {#if keyError}
     <div class="error small-text">{keyError}</div>
   {/if}
-  {#if $settings.micMode !== 'ptt'}
+  {#if showHints && $settings.micMode !== 'ptt'}
     <div class="dim small-text">Push-to-talk действует в режиме «Push-to-talk».</div>
   {/if}
 </div>

@@ -71,6 +71,14 @@ export interface LocalView {
   screen: MediaStream | null;
 }
 
+/** One emoji's reactor set on a chat message (stable client ids; the
+ * session id stands in for clients without one). Persisted with the
+ * item in history, so chips survive restarts on this client. */
+export interface ReactionEntry {
+  emoji: string;
+  by: string[];
+}
+
 export interface ChatItem {
   id: string;
   /** Session id of the author at send time (stale after they rejoin). */
@@ -101,6 +109,9 @@ export interface ChatItem {
    * sticker renders for everyone (and survives in persisted history)
    * without any file transfer. `text` is empty for a sticker-only send. */
   sticker?: StickerInfo;
+  /** Reaction chips under the message, maintained from the server's
+   * `Reaction` toggle broadcasts (live-only server-side, like chat). */
+  reactions?: ReactionEntry[];
 }
 
 export interface Transfer {

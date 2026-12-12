@@ -19,7 +19,7 @@
     type Settings
   } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
-  import { chatView, local, localStats, musicState, session } from '../core/state';
+  import { chatView, local, musicState, session } from '../core/state';
   import { stageVisible } from '../core/stage';
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
@@ -53,15 +53,20 @@
 
   function setPreset(preset: QualityPreset) {
     if (preset === 'custom') {
+      // Seed resolution/fps from the current effective quality; the
+      // standalone bitrate setting is left untouched either way.
       void updateSettings({
         screenPreset: 'custom',
         screenHeight: quality.height,
-        screenFps: quality.fps,
-        screenBitrate: Math.round(quality.bitrate / 1000)
+        screenFps: quality.fps
       });
     } else {
       void updateSettings({ screenPreset: preset });
     }
+  }
+
+  function setBitrate(kbps: number) {
+    void updateSettings({ screenBitrate: kbps });
   }
 
   function onScreenButton(): void {
@@ -143,10 +148,22 @@
             <span class="dim">Качество трансляции экрана</span>
             <select class="input" value={$settings.screenPreset} onchange={(e) => setPreset(e.currentTarget.value as QualityPreset)}>
               {#each Object.entries(screenPresets) as [id, p] (id)}
-                <option value={id}>{p.label} — {p.height}p, {p.fps} к/с, {p.bitrate / 1000} Мбит/с суммарно</option>
+                <option value={id}>{p.label} — {p.height}p, {p.fps} к/с</option>
               {/each}
               <option value="custom">Свои настройки</option>
             </select>
+          </label>
+
+          <label>
+            <span class="dim">Битрейт: {($settings.screenBitrate / 1000).toFixed(1)} Мбит/с</span>
+            <input
+              type="range"
+              min="500"
+              max="20000"
+              step="500"
+              value={$settings.screenBitrate}
+              oninput={(e) => setBitrate(Number(e.currentTarget.value))}
+            />
           </label>
 
           {#if $settings.screenPreset === 'custom'}
@@ -170,17 +187,6 @@
                 <option value={60}>60 к/с</option>
               </select>
             </label>
-            <label>
-              <span class="dim">Битрейт: {($settings.screenBitrate / 1000).toFixed(1)} Мбит/с</span>
-              <input
-                type="range"
-                min="500"
-                max="20000"
-                step="500"
-                value={$settings.screenBitrate}
-                oninput={(e) => updateSettings({ screenBitrate: Number(e.currentTarget.value) })}
-              />
-            </label>
           {/if}
 
           <label>
@@ -195,11 +201,6 @@
             <input type="checkbox" checked={$settings.screenAudio} onchange={(e) => updateSettings({ screenAudio: e.currentTarget.checked })} />
             Системный звук в трансляции экрана
           </label>
-
-          <div class="dim small-text">
-            Сейчас: {quality.height > 0 ? `${quality.height}p` : 'исходное разрешение'}, {quality.fps} к/с, до {(quality.bitrate / 1_000_000).toFixed(1)} Мбит/с суммарно на всех зрителей — бюджет делится между ними поровну.
-            {#if $localStats.adaptLevel > 0}При плохой сети качество для отдельных зрителей автоматически снижается.{/if}
-          </div>
 
           <div class="pop-actions">
             <button class="btn small" onclick={() => (showStreamMenu = false)}>Отмена</button>
@@ -367,8 +368,5 @@
   .stream-popover input[type='range'] {
     width: 100%;
     accent-color: var(--accent);
-  }
-  .small-text {
-    font-size: 12px;
   }
 </style>

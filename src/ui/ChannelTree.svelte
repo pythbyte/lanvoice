@@ -5,7 +5,6 @@
   import { channels, local, LONG_SERVER_NAME_CHARS, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
-  import InviteDialog from './InviteDialog.svelte';
   import { flip } from 'svelte/animate';
 
   // Left-click on the own participant card opens the profile settings
@@ -27,7 +26,6 @@
   let newName = $state('');
   let createInput = $state<HTMLInputElement>();
   let copied = $state(false);
-  let showP2p = $state(false);
   let confirmId = $state<string | null>(null);
   let chipsEl = $state<HTMLDivElement>();
 
@@ -175,11 +173,9 @@
       >
         <span class="value">{copied ? 'Скопировано' : serverBlockValue}<Icon name="copy" size={14} /></span>
       </button>
-      {#if $session.hosting}
-        <button class="btn small p2p-btn" onclick={() => (showP2p = true)}>
-          <Icon name="send" size={16} />Пригласить друга
-        </button>
-      {/if}
+      <!-- Invite lives in the chat scope strip as the adaptive tile
+           (accent pill while alone, user-plus tile otherwise); there
+           is deliberately no duplicate button here anymore. -->
     </div>
   {/if}
 
@@ -255,7 +251,7 @@
 
     {#if (current?.members.length ?? 0) === 1}
       <div class="empty-hint dim small-text" transition:fade={{ duration: ms(220) }}>
-        Здесь пока никого нет. Поделитесь адресом комнаты (кнопка сверху) с друзьями.
+        Здесь пока никого нет. Пригласить друга можно в полосе чата справа вверху.
       </div>
     {/if}
   </div>
@@ -336,10 +332,6 @@
   </div>
 </div>
 
-{#if showP2p}
-  <InviteDialog onclose={() => (showP2p = false)} />
-{/if}
-
 <style>
   .tree {
     display: flex;
@@ -379,9 +371,6 @@
     flex-direction: column;
     gap: 2px;
     color: var(--text);
-  }
-  .p2p-btn {
-    align-self: flex-start;
   }
   .addr .value {
     display: flex;

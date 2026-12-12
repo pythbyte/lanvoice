@@ -26,6 +26,7 @@ import {
   saveHistory,
   type StoredAuthor
 } from './history';
+import { getPeerAudioPrefs, rememberPeerAudioPrefs } from './peerAudio';
 import {
   applyMusicState,
   setMusicHandlers,
@@ -289,7 +290,40 @@ function notice(text: string): void {
   ]);
 }
 
+/** Persisted per-person audio prefs (by stable clientId, any room), or
+ * undefined when the peer has none stored — including older clients that
+ * send no clientId at all. */
+function storedPeerAudio(clientId: string): PeerPrefs | undefined {
+  const p = getPeerAudioPrefs(clientId);
+  return p ? { volume: p.volume, screenVolume: p.screenVolume, localMuted: p.localMuted } : undefined;
+}
+
+/** Push one peer's audio prefs into the engine under their current
+ * session id (the engine keys by session id, storage by clientId). */
+function applyPeerAudio(info: PeerInfo, pref: PeerPrefs | undefined): void {
+  if (!engine || !pref) return;
+  engine.setVolume(info.id, pref.volume);
+  engine.setVolume(`${info.id}:screen`, pref.screenVolume);
+  engine.setLocalMuted(info.id, pref.localMuted);
+}
+
+/** Persist the peer's current view values by stable clientId so they
+ * survive into other rooms/restarts. No-op without one (legacy clients)
+ * or for ourselves. */
+function persistPeerAudio(id: string): void {
+  const p = peers.get()[id];
+  if (!p?.clientId || p.clientId === settings.get().clientId) return;
+  rememberPeerAudioPrefs(p.clientId, {
+    volume: p.volume,
+    screenVolume: p.screenVolume,
+    localMuted: p.localMuted
+  });
+}
+
 function toView(info: PeerInfo, prev?: PeerView): PeerView {
+  // First sighting this session: fall back to the prefs stored for this
+  // person (by stable clientId) before the engine's per-session values.
+  const stored = prev ? undefined : storedPeerAudio(info.client_id ?? '');
   return {
     id: info.id,
     clientId: info.client_id ?? '',
@@ -300,10 +334,11 @@ function toView(info: PeerInfo, prev?: PeerView): PeerView {
     about: info.about,
     admin: info.admin,
     serverMuted: info.server_muted,
-    localMuted: prev?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
+    localMuted: prev?.localMuted ?? stored?.localMuted ?? engine?.isLocalMuted(info.id) ?? false,
     speaking: prev?.speaking ?? false,
-    volume: prev?.volume ?? engine?.getVolume(info.id) ?? 1,
-    screenVolume: prev?.screenVolume ?? engine?.getVolume(`${info.id}:screen`) ?? 1,
+    volume: prev?.volume ?? stored?.volume ?? engine?.getVolume(info.id) ?? 1,
+    screenVolume:
+      prev?.screenVolume ?? stored?.screenVolume ?? engine?.getVolume(`${info.id}:screen`) ?? 1,
     watching: prev?.watching ?? false,
     camWatching: prev?.camWatching ?? false,
     cam: prev?.cam ?? null,
@@ -877,14 +912,15 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   const eng = ensureEngine();
   p.peers.forEach((info) => {
     eng.setForcedMuted(info.id, info.server_muted);
-    // Peer volumes/mutes are keyed by server peer id, which survives our
-    // own reconnect for everyone who stayed connected.
-    const pref = returning ? prefs.get(info.id) : undefined;
-    if (pref) {
-      eng.setVolume(info.id, pref.volume);
-      eng.setVolume(`${info.id}:screen`, pref.screenVolume);
-      eng.setLocalMuted(info.id, pref.localMuted);
-    }
+    // Reconnect snapshot first: keyed by server peer id, which survives
+    // our own reconnect for everyone who stayed connected (and is the
+    // only restore path for peers without a stable clientId). Everyone
+    // else — fresh join, new room, or a peer who rejoined meanwhile under
+    // a new session id — gets their persisted per-person prefs by
+    // stable clientId.
+    const pref =
+      (returning ? prefs.get(info.id) : undefined) ?? storedPeerAudio(info.client_id ?? '');
+    applyPeerAudio(info, pref);
   });
   peers.set(Object.fromEntries(p.peers.map((info) => [info.id, toView(info)])));
   // Landing channel's music snapshot (older servers send none); listening
@@ -969,6 +1005,9 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
 
 function onPeerJoined(info: PeerInfo): void {
   engine?.setForcedMuted(info.id, info.server_muted);
+  // Arriving (or re-arriving under a new session id) mid-session: apply
+  // the prefs stored for this person before any track attaches.
+  applyPeerAudio(info, storedPeerAudio(info.client_id ?? ''));
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   rememberAuthor(info.client_id, info.name, info.avatar);
   if (info.channel === session.get().channel) {
@@ -1046,6 +1085,9 @@ function onPeerUpdated(info: PeerInfo): void {
   }
   engine?.setForcedMuted(info.id, info.server_muted);
   const prev = peers.get()[info.id];
+  // First sighting via an update rather than a join: seed the engine
+  // from the stored per-person prefs, like onPeerJoined does.
+  if (!prev) applyPeerAudio(info, storedPeerAudio(info.client_id ?? ''));
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   rememberAuthor(info.client_id, info.name, info.avatar);
   // Keep the received stream and the screen-audio attachment: tracks coming
@@ -1452,6 +1494,8 @@ async function handle(env: Envelope): Promise<void> {
       return onDirect(env.payload);
     case 'typing':
       return onTyping(env.payload);
+    case 'reaction':
+      return onReaction(env.payload);
     case 'music_state':
       return onMusicState(env.payload);
     case 'sticker_pack_updated':
@@ -1692,6 +1736,17 @@ async function beginReconnect(generation: number): Promise<void> {
       void teardown('Не удалось восстановить соединение', activeGeneration);
     }
   });
+}
+
+/** Manual reconnect (Settings → «Сеть»): drop the current socket and run
+ * the same restore-and-retry loop a network drop would trigger, so the
+ * retry re-reads the current network settings (TURN, локальная сеть).
+ * No-ops outside a live WebSocket session: P2P room-code sessions cannot
+ * re-pair by themselves, and an ongoing reconnect already has a loop. */
+export async function forceReconnect(): Promise<void> {
+  const s = session.get();
+  if (s.status !== 'online' || s.addr === 'p2p' || !lastConnectParams) return;
+  await beginReconnect(activeGeneration);
 }
 
 let inviteNonce = 0;
@@ -2228,6 +2283,7 @@ export function watchCam(id: string, on: boolean): void {
 export function setVolume(id: string, value: number): void {
   engine?.setVolume(id, value);
   patchPeer(id, { volume: value });
+  persistPeerAudio(id);
 }
 
 /** Volume of a peer's screen-share audio channel (`${id}:screen` in the
@@ -2235,11 +2291,13 @@ export function setVolume(id: string, value: number): void {
 export function setScreenVolume(id: string, value: number): void {
   engine?.setVolume(`${id}:screen`, value);
   patchPeer(id, { screenVolume: value });
+  persistPeerAudio(id);
 }
 
 export function setLocalMute(id: string, on: boolean): void {
   engine?.setLocalMuted(id, on);
   patchPeer(id, { localMuted: on });
+  persistPeerAudio(id);
 }
 
 export function serverMute(id: string, muted: boolean): void {
@@ -2258,6 +2316,52 @@ export function sendTyping(to: string | null): void {
   if (now - (typingSentAt.get(key) ?? 0) < 2000) return;
   typingSentAt.set(key, now);
   void post({ type: 'typing', payload: { to: key, from: '' } });
+}
+
+/** Apply one server reaction toggle to its chat item (channel or DM —
+ * both live in the single `chat` store). The reactor set is deduped by
+ * stable client id, so a repeated frame never double-counts. */
+function onReaction(p: Payload<'reaction'>): void {
+  if (!p.id || !p.emoji || !p.client_id) return;
+  let changed = false;
+  chat.update((items) =>
+    items.map((item) => {
+      if (item.id !== p.id) return item;
+      const reactions = (item.reactions ?? []).map((r) => ({ emoji: r.emoji, by: [...r.by] }));
+      let entry = reactions.find((r) => r.emoji === p.emoji);
+      if (!entry) {
+        if (!p.added) return item;
+        entry = { emoji: p.emoji, by: [] };
+        reactions.push(entry);
+      }
+      const at = entry.by.indexOf(p.client_id);
+      if (p.added && at < 0) entry.by.push(p.client_id);
+      if (!p.added && at >= 0) entry.by.splice(at, 1);
+      // One reaction per person per message (server-enforced; also
+      // self-heals chips persisted before the rule existed): an
+      // addition withdraws the same reactor from every other emoji.
+      if (p.added) {
+        for (const other of reactions) {
+          if (other === entry) continue;
+          const mineAt = other.by.indexOf(p.client_id);
+          if (mineAt >= 0) other.by.splice(mineAt, 1);
+        }
+      }
+      changed = true;
+      return {
+        ...item,
+        reactions: reactions.filter((r) => r.by.length > 0)
+      };
+    })
+  );
+  if (changed) queueHistorySave();
+}
+
+/** Toggle my reaction on a message. The server stamps identity and
+ * broadcasts the authoritative toggle; chips update from that echo. */
+export function sendReaction(id: string, emoji: string): void {
+  if (!id || !emoji) return;
+  void post({ type: 'react', payload: { id, emoji } });
 }
 
 export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<boolean> {

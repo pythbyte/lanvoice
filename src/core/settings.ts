@@ -114,16 +114,17 @@ export interface ScreenQuality {
   hint: StreamHint;
 }
 
-/** `bitrate` here is the TOTAL upload budget for the screen share,
- * split evenly between viewers by RtcManager — not a per-viewer rate. */
+/** Quality presets pick resolution/fps only. The upload bitrate is a
+ * standalone setting (`screenBitrate`, split evenly between viewers by
+ * RtcManager — not a per-viewer rate) and is never part of a preset. */
 export const screenPresets: Record<
   Exclude<QualityPreset, 'custom'>,
-  { label: string; height: number; fps: number; bitrate: number }
+  { label: string; height: number; fps: number }
 > = {
-  low: { label: 'Низкое', height: 480, fps: 15, bitrate: 1200 },
-  medium: { label: 'Среднее', height: 720, fps: 30, bitrate: 3000 },
-  high: { label: 'Высокое', height: 1080, fps: 30, bitrate: 6000 },
-  ultra: { label: 'Максимальное', height: 1080, fps: 60, bitrate: 12000 }
+  low: { label: 'Низкое', height: 480, fps: 15 },
+  medium: { label: 'Среднее', height: 720, fps: 30 },
+  high: { label: 'Высокое', height: 1080, fps: 30 },
+  ultra: { label: 'Максимальное', height: 1080, fps: 60 }
 };
 
 const defaults: Settings = {
@@ -296,6 +297,8 @@ export function effectiveUiFont(s: Settings): string | null {
 }
 
 export function resolveScreenQuality(s: Settings): ScreenQuality {
+  // Bitrate is standalone: presets (and custom) pick resolution/fps only,
+  // the rate always comes from `screenBitrate`.
   if (s.screenPreset === 'custom') {
     return {
       height: s.screenHeight,
@@ -305,7 +308,7 @@ export function resolveScreenQuality(s: Settings): ScreenQuality {
     };
   }
   const p = screenPresets[s.screenPreset] ?? screenPresets.high;
-  return { height: p.height, fps: p.fps, bitrate: p.bitrate * 1000, hint: s.screenHint };
+  return { height: p.height, fps: p.fps, bitrate: s.screenBitrate * 1000, hint: s.screenHint };
 }
 
 /** Adaptive quality levels, applied per viewer in rtc.ts on top of that

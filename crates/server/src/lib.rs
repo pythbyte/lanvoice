@@ -15,7 +15,7 @@ use protocol::{
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
@@ -101,6 +101,20 @@ const MAX_PACKS_PER_OWNER: usize = 3;
 const MAX_ROOM_STICKER_PACKS: usize = 64;
 const MAX_ROOM_STICKERS: usize = 128;
 const MAX_ROOM_STICKER_CHARS: usize = 48 * 1024 * 1024;
+/// The only reactions clients may place (the chat picker's fixed set);
+/// anything else is dropped, so the toggle state below stays tiny and
+/// every client renders the same chips. Mirrored in Chat.svelte.
+pub const REACTION_EMOJIS: [&str; 6] = [
+    "\u{2764}\u{fe0f}", // ❤️
+    "\u{1f525}",       // 🔥
+    "\u{1f44d}",       // 👍
+    "\u{1f602}",       // 😂
+    "\u{1f62e}",       // 😮
+    "\u{1f44f}",       // 👏
+];
+/// Cap on remembered reacted-to message ids (FIFO eviction) — reaction
+/// state is only needed while a message is on screen anywhere.
+const MAX_REACTION_IDS: usize = 4096;
 const AVATAR_PREFIXES: [&str; 4] = [
     "data:image/webp;base64,",
     "data:image/jpeg;base64,",
@@ -308,6 +322,11 @@ struct Hub {
     /// late joiners one sticker per frame. Survives the author's
     /// disconnect (keyed by stable client id, not session).
     sticker_packs: HashMap<String, StickerPack>,
+    /// Live reaction toggles: message id -> emoji -> reactor client ids.
+    /// In-memory only (like chat itself, which the server never stores);
+    /// `reaction_order` FIFO-evicts the oldest ids past the cap.
+    reactions: HashMap<String, HashMap<String, HashSet<String>>>,
+    reaction_order: VecDeque<String>,
 }
 
 #[derive(Clone)]
@@ -349,6 +368,8 @@ impl Hub {
                 .filter(|id| !id.is_empty()),
             music: HashMap::new(),
             sticker_packs: HashMap::new(),
+            reactions: HashMap::new(),
+            reaction_order: VecDeque::new(),
         }
     }
 
@@ -411,6 +432,49 @@ impl Hub {
                 ..MusicState::default()
             },
         }
+    }
+
+    /// Toggle one reactor's emoji on one message — with at most ONE
+    /// reaction per person per message: placing a new emoji first
+    /// withdraws that reactor's previous one. Returns the withdrawn
+    /// emojis plus whether the requested reaction is now present
+    /// (`true` = just placed, same emoji again = withdrawn). Only the
+    /// fixed allow-list is accepted; state is capped with FIFO eviction.
+    fn react_toggle(
+        &mut self,
+        msg_id: &str,
+        emoji: &str,
+        client_id: &str,
+    ) -> Option<(Vec<String>, bool)> {
+        if !REACTION_EMOJIS.contains(&emoji) || msg_id.is_empty() || msg_id.len() > 64 {
+            return None;
+        }
+        if !self.reactions.contains_key(msg_id) {
+            if self.reaction_order.len() >= MAX_REACTION_IDS {
+                if let Some(oldest) = self.reaction_order.pop_front() {
+                    self.reactions.remove(&oldest);
+                }
+            }
+            self.reaction_order.push_back(msg_id.to_string());
+        }
+        let by_emoji = self.reactions.entry(msg_id.to_string()).or_default();
+        let reactors = by_emoji.entry(emoji.to_string()).or_default();
+        if reactors.remove(client_id) {
+            return Some((Vec::new(), false));
+        }
+        // One reaction per person per message: withdraw any previous
+        // emoji of theirs on this message before placing the new one.
+        let mut removed = Vec::new();
+        for (other, set) in by_emoji.iter_mut() {
+            if other != emoji && set.remove(client_id) {
+                removed.push(other.clone());
+            }
+        }
+        by_emoji
+            .entry(emoji.to_string())
+            .or_default()
+            .insert(client_id.to_string());
+        Some((removed, true))
     }
 
     fn broadcast_music(&self, channel: &str) {
@@ -1684,6 +1748,40 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 );
             }
         }
+        Message::React { id: msg_id, emoji } => {
+            // The reactor identity is stamped here (stable client id,
+            // session id fallback), and the result is broadcast
+            // room-globally: a DM counterpart may sit in another channel.
+            let client_id = if me.client_id.is_empty() {
+                id.to_string()
+            } else {
+                me.client_id.clone()
+            };
+            if let Some((removed, added)) = hub.react_toggle(&msg_id, &emoji, &client_id) {
+                // Withdrawals first, then the placement — clients apply
+                // them in order and never show two chips for one person.
+                for old in removed {
+                    hub.broadcast(
+                        &Message::Reaction {
+                            id: msg_id.clone(),
+                            emoji: old,
+                            client_id: client_id.clone(),
+                            added: false,
+                        },
+                        |_| true,
+                    );
+                }
+                hub.broadcast(
+                    &Message::Reaction {
+                        id: msg_id,
+                        emoji,
+                        client_id,
+                        added,
+                    },
+                    |_| true,
+                );
+            }
+        }
         Message::Typing { to, .. } => {
             if to.is_empty() {
                 let typing = Message::Typing {
@@ -1866,6 +1964,35 @@ mod tests {
         // Oversized avatars are dropped regardless of format.
         let big = format!("data:image/gif;base64,{}", "A".repeat(MAX_AVATAR));
         assert_eq!(clean_avatar(Some(big)), None);
+    }
+
+    #[test]
+    fn reaction_toggle_adds_removes_and_rejects_unknown_emoji() {
+        let mut hub = Hub::new(None, None, None);
+        let heart = REACTION_EMOJIS[0];
+        let fire = REACTION_EMOJIS[1];
+        let placed = |removed: &[&str]| Some((removed.iter().map(|s| s.to_string()).collect(), true));
+        assert_eq!(hub.react_toggle("msg-1", heart, "client-a"), placed(&[]));
+        assert_eq!(hub.react_toggle("msg-1", heart, "client-b"), placed(&[]));
+        // One reaction per person per message: client-a switching to
+        // fire withdraws their heart (client-b keeps theirs).
+        assert_eq!(hub.react_toggle("msg-1", fire, "client-a"), placed(&[heart]));
+        let by_emoji = &hub.reactions["msg-1"];
+        assert!(by_emoji[heart].contains("client-b"));
+        assert!(!by_emoji[heart].contains("client-a"));
+        assert!(by_emoji[fire].contains("client-a"));
+        // Same reactor + same emoji again withdraws only their own.
+        assert_eq!(
+            hub.react_toggle("msg-1", fire, "client-a"),
+            Some((Vec::new(), false))
+        );
+        assert_eq!(
+            hub.react_toggle("msg-1", heart, "client-b"),
+            Some((Vec::new(), false))
+        );
+        // Emojis outside the allow-list never toggle anything.
+        assert_eq!(hub.react_toggle("msg-1", "💀", "client-a"), None);
+        assert_eq!(hub.react_toggle("", heart, "client-a"), None);
     }
 
     #[test]

@@ -339,24 +339,54 @@
       if (hasN) hPx = sBottom - yPx;
 
       // 16:9 lock applies to the video body (total height minus header).
-      if (s.aspectLocked) {
+      // Clamp the PRIMARY axis to the canvas first, then derive the other
+      // axis from it (shrinking both if the derived size overflows the
+      // canvas). Deriving from the raw pointer size and clamping both
+      // axes independently afterwards broke the ratio the moment the
+      // pointer left the canvas edge mid-drag.
+      const fitAspectToCanvas = () => {
+        if (!s.aspectLocked) return;
         if (hasE || hasW) {
-          const bodyH = (wPx * 9) / 16;
-          const newH = bodyH + WINDOW_HEADER_H;
-          if (hasN) yPx = sBottom - newH;
-          hPx = newH;
+          wPx = clamp(wPx, MIN_W_PX, hasW ? sRight : Math.max(MIN_W_PX, cw - xPx));
+          if (hasW) xPx = sRight - wPx;
+          hPx = (wPx * 9) / 16 + WINDOW_HEADER_H;
+          const maxH = hasN ? sBottom : ch - yPx;
+          if (hPx > maxH) {
+            hPx = Math.max(MIN_H_PX, maxH);
+            wPx = Math.max(MIN_W_PX, ((hPx - WINDOW_HEADER_H) * 16) / 9);
+            if (hasW) xPx = sRight - wPx;
+          }
+          if (hasN) yPx = sBottom - hPx;
         } else if (hasN || hasS) {
+          hPx = clamp(hPx, MIN_H_PX, hasN ? sBottom : Math.max(MIN_H_PX, ch - yPx));
+          if (hasN) yPx = sBottom - hPx;
           wPx = ((hPx - WINDOW_HEADER_H) * 16) / 9;
+          const maxW = cw - xPx;
+          if (wPx > maxW) {
+            wPx = Math.max(MIN_W_PX, maxW);
+            hPx = Math.max(MIN_H_PX, (wPx * 9) / 16 + WINDOW_HEADER_H);
+            if (hasN) yPx = sBottom - hPx;
+          }
         }
-      }
+      };
+      fitAspectToCanvas();
 
-      // Keep the window inside the canvas.
-      wPx = clamp(wPx, MIN_W_PX, cw);
-      hPx = clamp(hPx, MIN_H_PX, ch);
-      xPx = clamp(xPx, 0, Math.max(0, cw - wPx));
-      yPx = clamp(yPx, 0, Math.max(0, ch - hPx));
-      if (hasW) wPx = sRight - xPx;
-      if (hasN) hPx = sBottom - yPx;
+      // Keep the window inside the canvas. (Locked windows were just
+      // fitted as a unit above; re-clamping both axes separately here
+      // would break the ratio again — only positions are re-checked.)
+      if (s.aspectLocked) {
+        xPx = clamp(xPx, 0, Math.max(0, cw - wPx));
+        yPx = clamp(yPx, 0, Math.max(0, ch - hPx));
+        if (hasW) xPx = sRight - wPx;
+        if (hasN) yPx = sBottom - hPx;
+      } else {
+        wPx = clamp(wPx, MIN_W_PX, cw);
+        hPx = clamp(hPx, MIN_H_PX, ch);
+        xPx = clamp(xPx, 0, Math.max(0, cw - wPx));
+        yPx = clamp(yPx, 0, Math.max(0, ch - hPx));
+        if (hasW) wPx = sRight - xPx;
+        if (hasN) hPx = sBottom - yPx;
+      }
 
       if (snap && siblings.length > 0) {
         // Incremental edge clamping from the last accepted rect (like the
@@ -446,6 +476,11 @@
           if (hasN) hPx = sBottom - yPx;
         }
       }
+
+      // The snap loop's tail clamps sizes independently; re-fit as a
+      // unit so a pointer dragged past the canvas edge cannot leave
+      // the window off-ratio in snap mode either.
+      fitAspectToCanvas();
 
       gesture.candidate = { x: xPx / cw, y: yPx / ch, w: wPx / cw, h: hPx / ch };
     }
@@ -713,6 +748,7 @@
       display: none;
     }
   }
+
   .handle {
     position: absolute;
     z-index: 5;

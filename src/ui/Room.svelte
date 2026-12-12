@@ -202,7 +202,11 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--chat-w, var(--panel-w));
+    /* The chat track is shrinkable (minmax(0, …)): with a fixed track a
+     * persisted wide panel pushed the column — and the jump pill anchored
+     * to its right edge — past the window's right edge when the window
+     * was narrowed. */
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) minmax(0, var(--chat-w, var(--panel-w)));
   }
   .room.no-stage {
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
@@ -220,7 +224,7 @@
   }
   @media (max-width: 920px) {
     .room {
-      grid-template-columns: 210px minmax(0, 1fr) var(--chat-w, 220px);
+      grid-template-columns: 210px minmax(0, 1fr) minmax(0, var(--chat-w, 220px));
     }
     .room.no-stage {
       grid-template-columns: 210px minmax(0, 1fr);

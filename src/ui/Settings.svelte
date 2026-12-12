@@ -4,6 +4,7 @@
   import { ms } from './motion';
   import { onMount, untrack } from 'svelte';
   import {
+    forceReconnect,
     getDefaultDownloadDir,
     pickDownloadDir,
     refreshDevices,
@@ -16,7 +17,7 @@
   import { experimentalFeaturesEnabled, resetAppToFirstRun, settings, type Settings } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
   import { playSound } from '../core/sounds';
-  import { capturing, devices, local, meter, monitor } from '../core/state';
+  import { capturing, devices, local, meter, monitor, session } from '../core/state';
   import { themes } from '../theme/themes';
   import AvatarPicker from './AvatarPicker.svelte';
   import HotkeySettings from './HotkeySettings.svelte';
@@ -53,6 +54,16 @@
   // fetched lazily the first time the experimental gate opens, once
   // per modal mount (the modal remounts on every open).
   const experimentalOn = $derived(experimentalFeaturesEnabled($settings));
+  // Settings → «Сеть»: manual reconnect needs a live WebSocket session
+  // (P2P room-code sessions cannot re-pair by themselves).
+  const canReconnect = $derived($session.status === 'online' && $session.addr !== 'p2p');
+  const reconnectHint = $derived(
+    $session.status === 'reconnecting'
+      ? 'Переподключение уже идёт — можно дождаться его или отключиться кнопкой в комнате.'
+      : $session.status === 'online'
+        ? 'В P2P-комнатах по коду переподключение недоступно: выйдите и зайдите заново.'
+        : 'Доступно, когда вы находитесь в комнате.'
+  );
   let systemFonts = $state<string[]>([]);
   let fontsStatus = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
   $effect(() => {
@@ -125,7 +136,6 @@
 <div
   class="backdrop"
   role="presentation"
-  onclick={onclose}
   out:fade|global={{ duration: ms(160) }}
 >
   <div
@@ -360,6 +370,7 @@
         <label class="check">
           <input type="checkbox" checked={$settings.echoCancellation} onchange={(e) => updateSettings({ echoCancellation: e.currentTarget.checked })} />
           Эхоподавление
+          <span class="for-speakers">Для колонок</span>
         </label>
         <label class="check">
           <input type="checkbox" checked={$settings.noiseSuppression} onchange={(e) => updateSettings({ noiseSuppression: e.currentTarget.checked })} />
@@ -370,14 +381,18 @@
           Автоусиление
         </label>
 
-        <label class="check">
-          <input type="checkbox" checked={$settings.soundsEnabled} onchange={(e) => updateSettings({ soundsEnabled: e.currentTarget.checked })} />
-          Звуки событий (подключение, сообщения, трансляции, переключение каналов)
-        </label>
-        <label>
-          <span class="dim">Громкость звуков: {Math.round($settings.soundVolume * 100)}%</span>
+        <div class="sounds-row">
+          <label
+            class="check sounds-check"
+            title="Звуки событий (подключение, сообщения, трансляции, переключение каналов)"
+          >
+            <input type="checkbox" checked={$settings.soundsEnabled} onchange={(e) => updateSettings({ soundsEnabled: e.currentTarget.checked })} />
+            <span>Звуки событий</span>
+          </label>
           <input
+            class="sounds-vol"
             type="range"
+            aria-label="Громкость звуков"
             min="0"
             max="1"
             step="0.05"
@@ -385,14 +400,15 @@
             value={$settings.soundVolume}
             oninput={(e) => updateSettings({ soundVolume: Number(e.currentTarget.value) })}
           />
-        </label>
-        <div>
+          <span class="dim small-text sounds-vol-value" class:off={!$settings.soundsEnabled}
+            >{Math.round($settings.soundVolume * 100)}%</span
+          >
           <button class="btn small" disabled={!$settings.soundsEnabled} onclick={() => playSound('message')}>
             Проверить звук
           </button>
         </div>
       {:else if tab === 'keys'}
-        <HotkeySettings oncapturingchange={(c) => (keysCapturing = c)} />
+        <HotkeySettings showHints={false} oncapturingchange={(c) => (keysCapturing = c)} />
       {:else if tab === 'net'}
         <label class="check">
           <input
@@ -407,6 +423,7 @@
           сервера сигналинга и без онлайн-комнат по коду. Работают комнаты в локальной сети и по
           VPN. Применяется к новым соединениям.
         </div>
+        {#if !$settings.localNetworkOnly}
         <div class="dim small-text">
           TURN-релей нужен для подключений вне локальной сети, где прямой путь
           невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео
@@ -443,9 +460,19 @@
             onchange={(e) => updateSettings({ turnPassword: e.currentTarget.value })}
           />
         </label>
-        <div class="dim small-text">
-          Применяется к новым соединениям. Если обе стороны за жёстким NAT,
-          свой TURN должен быть указан на обеих машинах.
+        {/if}
+        <div>
+          <button
+            class="btn"
+            disabled={!canReconnect}
+            onclick={() => void forceReconnect()}
+          >
+            <Icon name="refresh" size={15} />
+            {$session.status === 'reconnecting' ? 'Переподключение…' : 'Переподключиться'}
+          </button>
+          {#if !canReconnect}
+            <div class="dim small-text" style="margin-top:6px">{reconnectHint}</div>
+          {/if}
         </div>
       {:else}
         <label>
@@ -459,15 +486,11 @@
             oninput={(e) => updateSettings({ uiScale: Number(e.currentTarget.value) / 100 })}
           />
         </label>
-        <div class="dim small-text">
-          Масштаб применяется пропорционально ко всему интерфейсу. Минимальный размер окна растёт вместе с масштабом, чтобы элементы не сжимались и не перекрывались.
-        </div>
         <div class="box">
           <b>Оверлей участников</b>
           <div class="dim small-text">
             Небольшое окно с аватарками и статусами участников текущего канала
-            поверх игр и приложений. Видео в оверлее нет — только аватарки,
-            говорящий подсвечивается.
+            поверх игр и приложений.
           </div>
           <label>
             <span class="dim">Позиция</span>
@@ -482,11 +505,6 @@
             <input type="checkbox" checked={$settings.overlayAlwaysVisible} onchange={(e) => updateSettings({ overlayAlwaysVisible: e.currentTarget.checked })} />
             Отображать всегда
           </label>
-          <div class="dim small-text">
-            Включено: оверлей виден постоянно, пока включён и вы в комнате.
-            Выключено: в режиме пропуска кликов оверлей плавно появляется,
-            только когда кто-то говорит, и исчезает при тишине.
-          </div>
           {#if $debugKeyPresent && $settings.developerMode}
             <label class="check">
               <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
@@ -510,13 +528,6 @@
               oninput={(e) => updateSettings({ overlayOpacity: 1 - Number(e.currentTarget.value) / 100 })}
             />
           </label>
-          <div class="dim small-text">
-            Горячую клавишу вкл/выкл оверлея можно переназначить в разделе
-            «Клавиши». Работает поверх оконного и «безрамочного
-            полноэкранного» режимов игр. Поверх эксклюзивного
-            полноэкранного режима внешнее окно нарисовать нельзя — в игре
-            выберите режим без рамки.
-          </div>
         </div>
         <div class="themes">
           {#each themes as t (t.id)}
@@ -638,9 +649,44 @@
     align-items: center;
     gap: 8px;
   }
+  .for-speakers {
+    flex: none;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 3px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    white-space: nowrap;
+  }
   input[type='range'] {
     width: 100%;
     accent-color: var(--accent);
+  }
+  /* Event sounds: checkbox + volume slider + test button on one line. */
+  .sounds-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .sounds-check {
+    flex: none;
+  }
+  .sounds-vol {
+    flex: 1 1 120px;
+    min-width: 80px;
+    width: auto;
+  }
+  .sounds-vol-value {
+    flex: none;
+    min-width: 38px;
+    text-align: right;
+  }
+  .sounds-vol-value.off {
+    opacity: 0.45;
   }
   .small-text {
     font-size: 12px;

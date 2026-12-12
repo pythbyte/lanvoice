@@ -216,7 +216,7 @@
             <Logo height={72} animated />
             <h1 class="welcome-title">Добро пожаловать в LanVoice</h1>
             <p class="dim welcome-text">
-              Голос, камера, демонстрация экрана и передача файлов по локальной сети — без
+              Голос, камера, демонстрация экрана и передача файлов по локальной сети и P2P — без
               облаков и регистрации.
             </p>
             <button class="btn primary welcome-btn" onclick={() => (step = 1)}>
@@ -418,6 +418,7 @@
           <label class="check">
             <input type="checkbox" checked={$settings.echoCancellation} onchange={(e) => updateSettings({ echoCancellation: e.currentTarget.checked })} />
             Эхоподавление
+            <span class="for-speakers">Для колонок</span>
           </label>
           <label class="check">
             <input type="checkbox" checked={$settings.noiseSuppression} onchange={(e) => updateSettings({ noiseSuppression: e.currentTarget.checked })} />
@@ -566,6 +567,18 @@
     flex-direction: row;
     align-items: center;
     gap: 8px;
+  }
+  .for-speakers {
+    flex: none;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 3px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    white-space: nowrap;
   }
   .profile {
     display: flex;
