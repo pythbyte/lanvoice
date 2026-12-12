@@ -40,6 +40,8 @@ export interface PublicRoom {
   password_protected: boolean;
   /** Host-reported ISO country code ('' = unknown, no flag shown). */
   country_code: string;
+  /** Host app version ('0.4.1'; '' = unknown from an older host/server). */
+  version: string;
   peers: number;
 }
 
@@ -337,6 +339,7 @@ export async function listPublicRooms(): Promise<PublicRoom[]> {
         name: typeof r.name === 'string' ? r.name.slice(0, 48) : '',
         password_protected: r.password_protected === true,
         country_code: normalizeCountryCode(r.country_code),
+        version: typeof r.version === 'string' ? r.version.trim().slice(0, 32) : '',
         peers: Math.max(0, Math.min(100_000, Math.floor(peersRaw)))
       });
     }
@@ -574,7 +577,8 @@ export function setHostPublic(isPublic: boolean): void {
       type: 'update',
       public: true,
       country_code: country_code || undefined,
-      peers: lastReportedPeers
+      peers: lastReportedPeers,
+      client_version: appVersion || undefined
     });
   })();
 }

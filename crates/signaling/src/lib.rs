@@ -145,6 +145,9 @@ struct Room {
     /// Host-reported ISO country code for the flag in the public
     /// listing ('' = unknown; see `clean_country_code`).
     country_code: String,
+    /// Host app version for the public listing ('' = unknown: older
+    /// hosts that never reported one; see `clean_version`).
+    version: String,
     /// Participant count reported by the host (its embedded room server
     /// sees LAN-direct peers the signaling server cannot). Falls back to
     /// host + signaling guests when the host never reported one.
@@ -368,6 +371,7 @@ async fn public_rooms(State(st): State<Arc<AppState>>) -> impl IntoResponse {
                     "name": r.name,
                     "password_protected": r.password_protected,
                     "country_code": r.country_code,
+                    "version": r.version,
                     "peers": r.peers_reported.unwrap_or(r.guests.len() + 1),
                 })
             })
@@ -404,6 +408,23 @@ fn clean_country_code(code: &str) -> String {
         code
     } else {
         String::new()
+    }
+}
+
+/// Sanitize a host-reported app version for the public listing:
+/// dotted-version characters only, capped in length. Anything else
+/// becomes '' (unknown — clients fall back to showing the code).
+fn clean_version(version: &str) -> String {
+    let version = version.trim();
+    if version.is_empty()
+        || version.len() > 32
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    {
+        String::new()
+    } else {
+        version.to_string()
     }
 }
 
@@ -530,6 +551,10 @@ enum In {
         country_code: Option<String>,
         #[serde(default)]
         peers: Option<usize>,
+        /// App version for the listing (see Host). Lets a host whose
+        /// version only resolved after registering still publish it.
+        #[serde(default)]
+        client_version: Option<String>,
     },
     Join {
         room: String,
@@ -751,6 +776,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                     name: clean_name(name.as_deref().unwrap_or("")),
                     password_protected,
                     country_code: clean_country_code(country_code.as_deref().unwrap_or("")),
+                    version: clean_version(client_version.as_deref().unwrap_or("")),
                     peers_reported: peers.map(|p| p.clamp(1, 100_000)),
                 },
             );
@@ -768,6 +794,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             password_protected,
             country_code,
             peers,
+            client_version,
         } => {
             let room_code = match role {
                 Role::Host { room, .. } => room.clone(),
@@ -792,6 +819,13 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 }
                 if let Some(peers) = peers {
                     r.peers_reported = Some(peers.clamp(1, 100_000));
+                }
+                if let Some(client_version) = client_version {
+                    // Never let an empty/garbled report erase a known version.
+                    let cleaned = clean_version(&client_version);
+                    if !cleaned.is_empty() {
+                        r.version = cleaned;
+                    }
                 }
                 r.last_seen = Instant::now();
             }

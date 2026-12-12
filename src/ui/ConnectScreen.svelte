@@ -503,7 +503,7 @@
                   {/if}
                   <b title={room.name || room.code}>{room.name || room.code}</b>
                 </span>
-                <span class="dim small-text">код {room.code} · {room.peers} участн.</span>
+                <span class="dim small-text">{room.version ? `v${room.version}` : `${room.code}`} · {room.peers} участн.</span>
               </span>
               <span class="server-row-icons">
                 {#if typeof onlinePings[room.code] === 'number'}<span

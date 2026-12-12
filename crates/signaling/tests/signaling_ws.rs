@@ -270,7 +270,7 @@ async fn public_rooms_lists_only_published_rooms() {
     let mut h = connect(addr).await;
     send(
         &mut h,
-        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"country_code":"ru","peers":3}),
+        json!({"type":"host","peer_id":"host-public","public":true,"name":"Игровая","password_protected":true,"country_code":"ru","peers":3,"client_version":"0.4.1"}),
     )
     .await;
     let m = recv(&mut h).await;
@@ -287,6 +287,7 @@ async fn public_rooms_lists_only_published_rooms() {
     assert!(page.contains("\"peers\":3"), "peers missing: {page}");
     // Host-reported country is normalized to uppercase ISO alpha-2.
     assert!(page.contains("\"country_code\":\"RU\""), "country missing: {page}");
+    assert!(page.contains("\"version\":\"0.4.1\""), "host version missing: {page}");
     assert!(
         !page.contains(&private_code),
         "private room must not be listed: {page}"
@@ -309,11 +310,12 @@ async fn host_update_toggles_public_listing_and_peers() {
 
     send(
         &mut h,
-        json!({"type":"update","public":true,"name":"Комната"}),
+        json!({"type":"update","public":true,"name":"Комната","client_version":"0.4.2"}),
     )
     .await;
     let page = eventually(addr, |p| p.contains(&code)).await;
     assert!(page.contains(&code), "published code missing: {page}");
+    assert!(page.contains("\"version\":\"0.4.2\""), "version missing: {page}");
     assert!(page.contains("\"peers\":1"), "host-only peers: {page}");
 
     let _g = guest(addr, &code, "guest-1", &mut h).await;
