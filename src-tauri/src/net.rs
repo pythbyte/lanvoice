@@ -3,7 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use protocol::{Envelope, Message};
 use serde::Serialize;
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -121,6 +121,150 @@ fn local_scan_prefixes() -> Vec<[u8; 3]> {
     scan_prefixes(&entries)
 }
 
+/// One IPv4 routing-table entry: (destination, mask, metric).
+type RouteV4 = (Ipv4Addr, Ipv4Addr, u32);
+
+/// Route-derived scan candidates, for overlay networks where peers are
+/// NOT in the scanner's own /24: point-to-point tunnels (Tailscale,
+/// WireGuard, …) address every peer as its own /32, and subnet routers
+/// advertise the far LAN as a route whose /24 differs from every local
+/// interface. The interface-prefix sweep alone can never reach those
+/// peers; the routing table already knows their exact addresses.
+/// Host routes (/32) contribute their single peer address; subnet
+/// routes (/24../31) in not-yet-swept /24s are swept like interface
+/// nets. Broader prefixes (default route, a /10 supernet) are skipped
+/// — not enumerable, and their peers show up as /32 routes anyway —
+/// as are loopback/multicast/broadcast destinations and non-contiguous
+/// masks. Capped so a route-heavy machine stays a bounded scan.
+const MAX_ROUTE_HOSTS: usize = 512;
+const MAX_ROUTE_NETWORKS: usize = 4;
+
+fn route_candidates(routes: &[RouteV4], scanned: &[[u8; 3]]) -> Vec<IpAddr> {
+    fn prefix_len(mask: Ipv4Addr) -> Option<u32> {
+        let inv = !u32::from(mask);
+        // Contiguous mask <=> inverted mask is 2^k - 1 (incl. k=32).
+        if inv & inv.wrapping_add(1) != 0 {
+            return None;
+        }
+        Some(u32::from(mask).count_ones())
+    }
+
+    let mut sorted: Vec<RouteV4> = routes.to_vec();
+    sorted.sort_by_key(|&(_, _, metric)| metric);
+    let mut out: Vec<IpAddr> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut swept_networks = 0usize;
+    'routes: for (dest, mask, _) in sorted {
+        if out.len() >= MAX_ROUTE_HOSTS {
+            break;
+        }
+        if dest.is_loopback()
+            || dest.is_unspecified()
+            || dest.is_multicast()
+            || dest.is_broadcast()
+        {
+            continue;
+        }
+        let Some(plen) = prefix_len(mask) else {
+            continue;
+        };
+        if plen == 32 {
+            if seen.insert(dest) {
+                out.push(IpAddr::V4(dest));
+            }
+            continue;
+        }
+        if !(24..32).contains(&plen) {
+            continue;
+        }
+        let network = Ipv4Addr::from(u32::from(dest) & u32::from(mask));
+        let [a, b, c, _] = network.octets();
+        if scanned.contains(&[a, b, c]) {
+            continue; // the interface sweep already covers this /24
+        }
+        if swept_networks >= MAX_ROUTE_NETWORKS {
+            continue;
+        }
+        swept_networks += 1;
+        let broadcast = u32::from(network) | !u32::from(mask);
+        for host in (u32::from(network) + 1)..broadcast {
+            let ip = Ipv4Addr::from(host);
+            if seen.insert(ip) {
+                out.push(IpAddr::V4(ip));
+                if out.len() >= MAX_ROUTE_HOSTS {
+                    break 'routes;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every address a scan probes: all hosts of each interface /24, plus
+/// the route-derived peers/subnets above, deduplicated.
+fn scan_candidates(networks: &[[u8; 3]], routes: &[RouteV4]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |ip: IpAddr| {
+        if seen.insert(ip) {
+            out.push(ip);
+        }
+    };
+    for prefix in networks {
+        for last in 1u8..=254 {
+            push(IpAddr::V4(Ipv4Addr::new(
+                prefix[0], prefix[1], prefix[2], last,
+            )));
+        }
+    }
+    for ip in route_candidates(routes, networks) {
+        push(ip);
+    }
+    out
+}
+
+#[cfg(windows)]
+fn local_routes() -> Vec<RouteV4> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIpForwardTable, MIB_IPFORWARDTABLE,
+    };
+    unsafe {
+        let mut size: u32 = 0;
+        GetIpForwardTable(std::ptr::null_mut(), &mut size, 0);
+        if size == 0 {
+            return Vec::new();
+        }
+        // u32 buffer keeps the table pointer 4-byte aligned.
+        let words = (size as usize).div_ceil(4);
+        let mut buf = vec![0u32; words];
+        let table = buf.as_mut_ptr() as *mut MIB_IPFORWARDTABLE;
+        size = (words * 4) as u32;
+        if GetIpForwardTable(table, &mut size, 0) != 0 {
+            return Vec::new();
+        }
+        let rows = std::slice::from_raw_parts(
+            (*table).table.as_ptr(),
+            (*table).dwNumEntries as usize,
+        );
+        // dwForwardDest/Mask hold the address bytes in network order;
+        // to_ne_bytes reproduces that byte sequence on any endian.
+        rows.iter()
+            .map(|r| {
+                (
+                    Ipv4Addr::from(r.dwForwardDest.to_ne_bytes()),
+                    Ipv4Addr::from(r.dwForwardMask.to_ne_bytes()),
+                    r.dwForwardMetric1,
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(not(windows))]
+fn local_routes() -> Vec<RouteV4> {
+    Vec::new()
+}
+
 /// One shallow `GET /health` probe; verifies a candidate (from either the
 /// UDP announcement or the port-7777 fallback sweep) really is a LanVoice
 /// signaling server on `port`.
@@ -220,9 +364,13 @@ fn dedupe_servers(
 
 /// Discover LanVoice rooms on every local /24 (physical and virtual
 /// adapters — the latter is what makes discovery work over a Virtual
-/// LAN). Phase 1 sends a UDP discovery query to each candidate host; a
-/// current server answers with its *actual* signaling port, so hosted
-/// rooms are found on any port, then the answer is verified via
+/// LAN), plus the peers a routing table knows about: point-to-point
+/// tunnels (Tailscale/WireGuard) put every peer in its own /32 outside
+/// the local /24, and subnet routers advertise far-side LANs as routes
+/// — both are picked up from the IPv4 routing table (see
+/// `route_candidates`). Phase 1 sends a UDP discovery query to each
+/// candidate host; a current server answers with its *actual*
+/// signaling port, so hosted rooms are found on any port, then the answer is verified via
 /// `/health`. Phase 2 falls back to probing `/health` on the default
 /// port 7777 for older servers without UDP discovery (or blocked UDP).
 /// Found rooms are emitted live as `lan-found` events and also returned.
@@ -233,16 +381,9 @@ pub async fn scan_lan(app: AppHandle) -> Result<Vec<DiscoveredServer>, String> {
     const SCAN_PORT: u16 = 7777;
 
     let networks = local_scan_prefixes();
-    if networks.is_empty() {
+    let candidates = scan_candidates(&networks, &local_routes());
+    if candidates.is_empty() {
         return Ok(Vec::new());
-    }
-    let mut candidates: Vec<IpAddr> = Vec::with_capacity(networks.len() * 254);
-    for prefix in &networks {
-        for last in 1u8..=254 {
-            candidates.push(IpAddr::V4(std::net::Ipv4Addr::new(
-                prefix[0], prefix[1], prefix[2], last,
-            )));
-        }
     }
     let (probe_timeout, concurrency) = if candidates.len() <= 254 {
         (Duration::from_millis(600), 32)
@@ -606,5 +747,83 @@ mod tests {
             .map(|i| entry("Ethernet", &format!("10.0.{i}.5")))
             .collect();
         assert_eq!(scan_prefixes(&entries).len(), MAX_SCAN_NETWORKS);
+    }
+
+    fn route(dest: &str, mask: &str, metric: u32) -> RouteV4 {
+        (dest.parse().unwrap(), mask.parse().unwrap(), metric)
+    }
+
+    fn v4(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn route_candidates_include_tunnel_peer_host_routes() {
+        // Tailscale-style: the peer is a /32 route in a /24 nobody
+        // scanned; a far-side LAN arrives as its own /24 route; the
+        // already-swept LAN /24 must not be swept twice.
+        let routes = vec![
+            route("192.168.1.0", "255.255.255.0", 10),
+            route("100.90.1.2", "255.255.255.255", 5),
+            route("10.8.0.0", "255.255.255.0", 20),
+        ];
+        let out = route_candidates(&routes, &[[192, 168, 1]]);
+        assert!(out.contains(&v4("100.90.1.2")), "peer host route: {out:?}");
+        assert!(out.contains(&v4("10.8.0.1")));
+        assert!(out.contains(&v4("10.8.0.254")));
+        assert!(!out.contains(&v4("10.8.0.0")), "network address swept");
+        assert!(!out.contains(&v4("10.8.0.255")), "broadcast swept");
+        assert!(!out.contains(&v4("192.168.1.20")), "scanned /24 re-swept");
+    }
+
+    #[test]
+    fn route_candidates_skip_supernets_and_invalid_masks() {
+        let routes = vec![
+            route("0.0.0.0", "0.0.0.0", 1),
+            route("10.0.0.0", "255.0.0.0", 1),
+            route("100.64.0.0", "255.192.0.0", 1),
+            route("172.16.0.0", "255.0.255.0", 1),
+            route("127.0.0.1", "255.255.255.255", 1),
+        ];
+        assert!(route_candidates(&routes, &[]).is_empty());
+    }
+
+    #[test]
+    fn scan_candidates_dedupe_route_hosts_against_sweep() {
+        let routes = vec![route("192.168.1.20", "255.255.255.255", 1)];
+        let out = scan_candidates(&[[192, 168, 1]], &routes);
+        assert_eq!(out.len(), 254);
+        assert_eq!(
+            out.iter().filter(|&&ip| ip == v4("192.168.1.20")).count(),
+            1
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_routes_reads_windows_forward_table() {
+        // The loopback route is always present; its 127.0.0.0/8 form
+        // also pins the network-byte-order decoding of dest/mask.
+        let routes = local_routes();
+        assert!(
+            routes
+                .iter()
+                .any(|(d, m, _)| *d == Ipv4Addr::new(127, 0, 0, 0) && *m == Ipv4Addr::new(255, 0, 0, 0)),
+            "loopback route not found in {routes:?}"
+        );
+    }
+
+    #[test]
+    fn route_candidates_are_capped() {
+        let routes: Vec<RouteV4> = (0..600u32)
+            .map(|i| {
+                route(
+                    &format!("100.64.{}.{}", i / 250, i % 250 + 1),
+                    "255.255.255.255",
+                    1,
+                )
+            })
+            .collect();
+        assert_eq!(route_candidates(&routes, &[]).len(), MAX_ROUTE_HOSTS);
     }
 }

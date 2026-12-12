@@ -747,7 +747,7 @@
           onclick={() => pickDmPerson(p.id)}
         >
           <span class="tile-ava">
-            <Avatar name={p.name} src={p.avatar} size={32} speaking={p.speaking} />
+            <Avatar name={p.name} src={p.avatar} size={32} />
             {#if (dmUnread[peerKey(p)] ?? 0) > 0}<span class="scope-badge tile-badge">{badgeText(dmUnread[peerKey(p)])}</span>{/if}
           </span>
         </button>
@@ -1092,9 +1092,9 @@
     flex: 1;
     min-width: 0;
     gap: 9px;
-    /* Room for the selected ring / speaking shadow, which the
-       horizontal scroller would otherwise clip — including at the
-       left edge, where the first tile sits flush with the scroller. */
+    /* Room for the selected ring, which the horizontal scroller
+       would otherwise clip — including at the left edge, where the
+       first tile sits flush with the scroller. */
     padding: 5px 6px;
     overflow-x: auto;
     overflow-y: hidden;
