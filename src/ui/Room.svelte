@@ -25,6 +25,102 @@
   // an empty stage.)
   const showStage = $derived($stageVisible);
   const cinema = $derived($cinemaMode && showStage);
+
+  // Chat panel width in stage mode: draggable splitter on the chat's
+  // left edge. null = the responsive --panel-w default. Persisted as
+  // plain CSS px (the same space the grid template consumes).
+  const PANEL_W_KEY = 'lanvoice.chatPanelW';
+  const PANEL_W_MIN = 280;
+  const STAGE_MIN_W = 300;
+
+  function loadPanelW(): number | null {
+    try {
+      const n = Number(localStorage.getItem(PANEL_W_KEY));
+      return Number.isFinite(n) && n >= PANEL_W_MIN ? Math.round(n) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  let panelW = $state<number | null>(loadPanelW());
+  let roomEl = $state<HTMLDivElement>();
+  let sideEl = $state<HTMLElement>();
+  let dragChat = $state(false);
+  let resizeStartX = 0;
+  let resizeStartW = 0;
+  let resizeMaxW = 1000;
+
+  function clampPanelW(w: number): number {
+    return Math.min(resizeMaxW, Math.max(PANEL_W_MIN, w));
+  }
+
+  function persistPanelW(): void {
+    try {
+      if (panelW !== null) localStorage.setItem(PANEL_W_KEY, String(panelW));
+    } catch {
+      // Storage unavailable: width just does not persist.
+    }
+  }
+
+  function measureMaxW(): number {
+    const roomW = roomEl?.clientWidth ?? 0;
+    const sideW = sideEl?.clientWidth ?? 210;
+    return Math.max(PANEL_W_MIN, Math.min(1000, roomW - sideW - STAGE_MIN_W));
+  }
+
+  function onChatResizeDown(e: PointerEvent): void {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const handle = e.currentTarget as HTMLElement;
+    const panel = handle.parentElement;
+    if (!panel) return;
+    resizeStartX = e.clientX;
+    resizeStartW = panelW ?? panel.clientWidth;
+    resizeMaxW = measureMaxW();
+    dragChat = true;
+    handle.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+
+  function onChatResizeMove(e: PointerEvent): void {
+    if (!dragChat) return;
+    panelW = Math.round(clampPanelW(resizeStartW + (resizeStartX - e.clientX)));
+  }
+
+  function onChatResizeUp(e: PointerEvent): void {
+    if (!dragChat) return;
+    dragChat = false;
+    const handle = e.currentTarget as HTMLElement;
+    if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+    persistPanelW();
+  }
+
+  function resetPanelW(): void {
+    panelW = null;
+    try {
+      localStorage.removeItem(PANEL_W_KEY);
+    } catch {
+      // Storage unavailable: nothing to clear.
+    }
+  }
+
+  function onChatResizeKey(e: KeyboardEvent): void {
+    const step = e.shiftKey ? 48 : 16;
+    resizeMaxW = measureMaxW();
+    const cur = panelW ?? 330;
+    if (e.key === 'ArrowLeft') {
+      panelW = Math.round(clampPanelW(cur + step));
+      e.preventDefault();
+    } else if (e.key === 'ArrowRight') {
+      panelW = Math.round(clampPanelW(cur - step));
+      e.preventDefault();
+    } else if (e.key === 'Home') {
+      resetPanelW();
+      e.preventDefault();
+    } else {
+      return;
+    }
+    persistPanelW();
+  }
 </script>
 
 <div class="wrap">
@@ -37,9 +133,15 @@
     </div>
   {/if}
 
-  <div class="room" class:no-stage={!showStage} class:cinema>
+  <div
+    class="room"
+    class:no-stage={!showStage}
+    class:cinema
+    bind:this={roomEl}
+    style={panelW !== null ? `--chat-w:${panelW}px` : undefined}
+  >
     {#if !cinema}
-      <aside class="side" in:fly={{ x: -28, duration: ms(320), easing: cubicOut }}><ChannelTree onprofile={() => onsettings(true)} /></aside>
+      <aside class="side" bind:this={sideEl} in:fly={{ x: -28, duration: ms(320), easing: cubicOut }}><ChannelTree onprofile={() => onsettings(true)} /></aside>
     {/if}
 
     {#if showStage}
@@ -49,7 +151,24 @@
     {/if}
 
     {#if !cinema}
-      <aside class="panel-col" in:fly={{ x: 28, duration: ms(320), easing: cubicOut }}><Chat /></aside>
+      <aside class="panel-col" in:fly={{ x: 28, duration: ms(320), easing: cubicOut }}>
+        {#if showStage}
+          <button
+            type="button"
+            class="chat-resize"
+            class:dragging={dragChat}
+            aria-label="Ширина панели чата"
+            title="Тяните, чтобы изменить ширину чата; двойной клик — сбросить"
+            onpointerdown={onChatResizeDown}
+            onpointermove={onChatResizeMove}
+            onpointerup={onChatResizeUp}
+            onpointercancel={onChatResizeUp}
+            onkeydown={onChatResizeKey}
+            ondblclick={resetPanelW}
+          ></button>
+        {/if}
+        <Chat />
+      </aside>
     {/if}
   </div>
 
@@ -83,7 +202,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w);
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--chat-w, var(--panel-w));
   }
   .room.no-stage {
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
@@ -101,7 +220,7 @@
   }
   @media (max-width: 920px) {
     .room {
-      grid-template-columns: 210px minmax(0, 1fr) 220px;
+      grid-template-columns: 210px minmax(0, 1fr) var(--chat-w, 220px);
     }
     .room.no-stage {
       grid-template-columns: 210px minmax(0, 1fr);
@@ -111,7 +230,42 @@
     border-right: 1px solid var(--border);
   }
   .panel-col {
+    position: relative;
     border-left: 1px solid var(--border);
+  }
+  /* Splitter on the chat's left edge (stage mode only): a transparent
+     grab strip straddling the border, with a thin line that lights up
+     on hover/drag. It overlays the stage edge, so it sits above the
+     stage stacking context. */
+  .chat-resize {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -5px;
+    width: 10px;
+    z-index: 5;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .chat-resize::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 2px;
+    background: transparent;
+    transition: background-color 0.15s ease;
+  }
+  .chat-resize:hover::after,
+  .chat-resize:focus-visible::after,
+  .chat-resize.dragging::after {
+    background: var(--accent);
   }
   .main {
     min-width: 0;

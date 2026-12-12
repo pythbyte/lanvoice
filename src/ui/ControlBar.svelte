@@ -20,10 +20,12 @@
   } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
   import { chatView, local, localStats, musicState, session } from '../core/state';
+  import { stageVisible } from '../core/stage';
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import LeaveDialog from './LeaveDialog.svelte';
+  import StageControls from './StageControls.svelte';
   import { ms } from './motion';
 
   let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
@@ -89,7 +91,8 @@
 
 <svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} />
 
-<div class="bar">
+<div class="bar" class:has-stage={$stageVisible}>
+  <div class="spring first" aria-hidden="true"></div>
   <div class="group">
     <button
       class="icon-btn"
@@ -207,17 +210,13 @@
     </div>
   </div>
 
-  <div class="status dim">
-    {#if $session.serverMuted}
-      <span class="forced">Отключён администратором</span>
-    {:else if $settings.micMode === 'ptt'}
-      <span class="ptt" class:on={$local.pttDown}>PTT: {formatCombo($settings.pttKey)}</span>
-    {:else}
-      <span class="ptt" class:on={$local.speaking}>По голосу · {$settings.voiceThresholdDb} дБ</span>
+  <div class="stage-center">
+    {#if $stageVisible}
+      <StageControls />
     {/if}
   </div>
 
-  <div class="group">
+  <div class="group right">
     <button
       class="icon-btn"
       class:active={$settings.overlayEnabled}
@@ -237,8 +236,10 @@
         onclick={toggleMusicPanel}><Icon name="music" size={20} /></button>
     {/if}
     <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
-    <button class="icon-btn danger" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
   </div>
+
+  <div class="spring" aria-hidden="true"></div>
+  <button class="icon-btn danger leave-btn" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
 </div>
 
 {#if showLeaveDialog}
@@ -257,31 +258,67 @@
     animation: lv-bar-in 0.5s var(--ease-out) 0.08s backwards;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
     padding: 12px 16px;
     border-top: 1px solid var(--border);
     background: var(--bg-bar);
   }
+  /* Inter-group spacing is margins, not the container gap: the empty
+     center slot (width 0 without the stage) would otherwise sandwich
+     two gaps into a visible hole between the screen and overlay
+     buttons in the centered cluster. Margins transition alongside
+     flex-grow so the spread stays smooth. */
+  .group.right {
+    margin-left: 10px;
+    transition: margin 0.5s var(--ease-out);
+  }
+  .bar.has-stage .group.right {
+    margin-left: 0;
+  }
+  /* Without the stage, the two springs share the free space and keep
+     the button groups clustered in the center (leave stays pinned at
+     the right edge). When the stage opens, flex-grow transitions to
+     the center slot instead: the springs collapse and the groups
+     glide apart to the corners while the stage controls fade in. */
+  .spring {
+    flex: 1 1 0;
+    min-width: 0;
+    transition:
+      flex-grow 0.5s var(--ease-out),
+      padding-left 0.5s var(--ease-out);
+  }
+  .bar.has-stage .spring {
+    flex-grow: 0;
+  }
+  /* The leave button pinned at the right edge would shift the
+     centered cluster left of the bar's true center, so the left
+     spring carries an extra leave-button width (44px + 10px margin)
+     while there is no stage — the cluster then sits dead-center. */
+  .bar:not(.has-stage) .spring.first {
+    padding-left: 54px;
+  }
   .group {
     display: flex;
+    flex: none;
     gap: 10px;
   }
-  .ptt {
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
+  .stage-center {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
     transition:
-      background-color 0.18s ease,
-      border-color 0.18s ease,
-      color 0.18s ease,
-      box-shadow 0.25s ease;
+      flex-grow 0.5s var(--ease-out),
+      margin 0.5s var(--ease-out);
   }
-  .ptt.on {
-    background: var(--ok);
-    border-color: var(--ok);
-    color: #fff;
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 26%, transparent);
+  .bar.has-stage .stage-center {
+    flex-grow: 1;
+    margin: 0 16px;
+  }
+  .leave-btn {
+    flex: none;
+    margin-left: 10px;
   }
   .swap {
     display: inline-grid;

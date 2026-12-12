@@ -1,6 +1,6 @@
 <script lang="ts">
   import { cubicOut } from 'svelte/easing';
-  import { fade, fly, slide } from 'svelte/transition';
+  import { fade, slide } from 'svelte/transition';
   import { ms } from './motion';
   import { onMount, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
@@ -41,6 +41,7 @@
   import FileCard from './FileCard.svelte';
   import ImageMessage from './ImageMessage.svelte';
   import Icon from './Icon.svelte';
+  import InviteDialog from './InviteDialog.svelte';
   import MusicPanel from './MusicPanel.svelte';
   import StickerEditor from './StickerEditor.svelte';
   import StickerMessage from './StickerMessage.svelte';
@@ -61,19 +62,19 @@
   let showSearch = $state(false);
   let query = $state('');
   let searchInput = $state<HTMLInputElement>();
-  let dmListOpen = $state(false);
-  let dmPickerEl = $state<HTMLDivElement>();
   let pickerOpen = $state(false);
+  let showInvite = $state(false);
   let editorOpen = $state(false);
   let pickerEl = $state<HTMLDivElement>();
   let stickerToggleEl = $state<HTMLButtonElement>();
 
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
 
-  // Conversation scope chosen in the head switcher: current channel or
-  // this DM. The composer routes by scope, and `dmTarget` (last DM
-  // counterpart) is retained while the channel is shown so switching
-  // back to ЛС returns to the same person.
+  // Conversation scope chosen in the scope strip above the feed: the
+  // current channel (first tile) or a DM counterpart (avatar tiles).
+  // The composer routes by scope, and `dmTarget` (last DM counterpart)
+  // is retained while the channel is shown so switching back returns
+  // to the same person.
   const view = $derived($chatView);
   // YouTube music lives behind Settings → «Экспериментальные функции»
   // (inside developer mode); without it the tab, panel and player
@@ -98,20 +99,16 @@
   }
 
   function selectView(v: ChatView): void {
-    dmListOpen = false;
     chatView.set(v);
   }
 
   function pickDmPerson(id: string): void {
     if (!id) return;
     dmTarget.set(id);
-    dmListOpen = false;
+    chatView.set('dm');
   }
 
-  function closeDmListOutside(e: PointerEvent): void {
-    if (dmListOpen && dmPickerEl && e.target instanceof Node && !dmPickerEl.contains(e.target)) {
-      dmListOpen = false;
-    }
+  function closeStickersOutside(e: PointerEvent): void {
     if (
       pickerOpen &&
       pickerEl &&
@@ -123,9 +120,8 @@
     }
   }
 
-  function closeDmListOnKey(e: KeyboardEvent): void {
+  function closeStickersOnKey(e: KeyboardEvent): void {
     if (e.key === 'Escape') {
-      dmListOpen = false;
       pickerOpen = false;
     }
   }
@@ -297,7 +293,7 @@
     if (view === 'dm')
       return target
         ? 'Личных сообщений с этим человеком пока нет.'
-        : 'Выберите человека выше, чтобы начать личное сообщение.';
+        : 'Выберите человека в полосе выше, чтобы начать личное сообщение.';
     return 'В этом канале пока нет сообщений.';
   });
 
@@ -319,7 +315,6 @@
     return n > 99 ? '99+' : String(n);
   }
 
-  const dmUnreadTotal = $derived(Object.values(dmUnread).reduce((a, b) => a + b, 0));
   const channelUnreadCurrent = $derived(channelUnread[$session.channel] ?? 0);
 
   function noteArrival(entry: FeedEntry): void {
@@ -380,10 +375,6 @@
         dmUnread = next;
       }
     });
-  });
-
-  $effect(() => {
-    if (view !== 'dm') dmListOpen = false;
   });
 
   const queryLower = $derived(query.trim().toLowerCase());
@@ -501,6 +492,19 @@
       chatView.set('channel');
     }
     input?.focus();
+  }
+
+  /** Double-click anywhere on the message block (avatar, author,
+   * meta, text) replies to it. Only genuinely interactive
+   * descendants are exempted, since a double-click there already
+   * means something else: links (<a>), image/sticker previews and
+   * the quote button (<button>), and the lightbox those previews
+   * open (rendered inside the message). The hover reply button is
+   * a <button> too, but its own click already calls startReply. */
+  function onMsgDblClick(e: MouseEvent, item: ChatItem) {
+    if ((e.target as Element).closest('button, a, .lightbox')) return;
+    e.preventDefault();
+    startReply(item);
   }
 
   function jumpToMessage(id: string) {
@@ -660,47 +664,60 @@
   }
 </script>
 
-<svelte:window onpointerdown={closeDmListOutside} onkeydown={closeDmListOnKey} />
+<svelte:window onpointerdown={closeStickersOutside} onkeydown={closeStickersOnKey} />
 
 <div class="chat" bind:this={root}>
-  <div class="chat-head">
-    <div class="scope-switch" role="tablist" aria-label="Выбор чата">
+  <div class="scope-strip">
+    <div class="scope-tiles" role="tablist" aria-label="Выбор чата">
       <button
+        class="scope-tile"
         role="tab"
         aria-selected={view === 'channel'}
-        class:active={view === 'channel'}
-        class:has-unread={channelUnreadCurrent > 0}
+        class:selected={view === 'channel'}
         title={`Чат канала «${currentChannelName}»`}
         onclick={() => selectView('channel')}
-        >Канал{#if channelUnreadCurrent > 0}<span class="scope-badge">{badgeText(channelUnreadCurrent)}</span>{/if}</button
       >
-      <button
-        role="tab"
-        aria-selected={view === 'dm'}
-        class:active={view === 'dm'}
-        class:has-unread={dmUnreadTotal > 0}
-        title={target ? `Личное сообщение: ${target.name}` : 'Личное сообщение'}
-        onclick={() => selectView('dm')}
-        >ЛС{#if dmUnreadTotal > 0}<span class="scope-badge">{badgeText(dmUnreadTotal)}</span>{/if}</button
-      >
-      {#if musicEnabled}
+        <span class="tile-ava chan">
+          <Icon name="hash" size={16} />
+          {#if channelUnreadCurrent > 0}<span class="scope-badge tile-badge">{badgeText(channelUnreadCurrent)}</span>{/if}
+        </span>
+      </button>
+      {#each onlinePeers as p (p.id)}
         <button
+          class="scope-tile"
           role="tab"
-          aria-selected={view === 'music'}
-          class:active={view === 'music'}
-          title="Общая музыка канала: очередь и прослушивание"
-          onclick={() => selectView('music')}
-          >Музыка{#if $musicState?.current}<span class="mu-dot" aria-label="играет"></span>{/if}</button
+          aria-selected={view === 'dm' && !!target && p.id === target.id}
+          class:selected={view === 'dm' && !!target && p.id === target.id}
+          title={`Личное сообщение: ${p.name} · ${channelNameOf(p.channel)}`}
+          onclick={() => pickDmPerson(p.id)}
         >
-      {/if}
+          <span class="tile-ava">
+            <Avatar name={p.name} src={p.avatar} size={32} speaking={p.speaking} />
+            {#if (dmUnread[peerKey(p)] ?? 0) > 0}<span class="scope-badge tile-badge">{badgeText(dmUnread[peerKey(p)])}</span>{/if}
+          </span>
+        </button>
+      {:else}
+        {#if $session.hosting}
+          <button
+            class="scope-tile"
+            title="Пригласить друга"
+            aria-label="Пригласить друга"
+            onclick={() => (showInvite = true)}
+          >
+            <span class="tile-ava invite"><Icon name="plus" size={16} /></span>
+          </button>
+        {:else}
+          <span class="dim small-text strip-empty">Никто не в сети</span>
+        {/if}
+      {/each}
     </div>
     <button
-      class="icon-btn small head-btn"
+      class="icon-btn small strip-search"
       class:active={showSearch}
       title="Поиск по чату и пользователям"
       onclick={() => (showSearch = !showSearch)}
     >
-      <Icon name="search" size={15} />
+      <Icon name="search" size={14} />
     </button>
   </div>
 
@@ -737,57 +754,6 @@
     {/if}
   {/if}
 
-  {#if view === 'dm'}
-    <div class="dm-picker" bind:this={dmPickerEl}>
-      <button
-        class="dm-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={dmListOpen}
-        title="Выбрать собеседника"
-        onclick={() => (dmListOpen = !dmListOpen)}
-      >
-        {#if target}
-          <Avatar name={target.name} src={target.avatar} size={24} speaking={target.speaking} />
-          <span class="dm-trigger-name">{target.name}</span>
-          <span class="dim dm-trigger-channel">{channelNameOf(target.channel)}</span>
-        {:else}
-          <span class="dim dm-trigger-name">Выберите человека</span>
-        {/if}
-        <span class="dm-chevron" class:open={dmListOpen}><Icon name="chevron-down" size={15} /></span>
-      </button>
-      {#if dmListOpen}
-        <div
-          class="dm-dropdown panel"
-          role="listbox"
-          aria-label="Участники сервера"
-          in:fly={{ y: -8, duration: ms(200), easing: cubicOut }}
-          out:fade={{ duration: ms(110) }}
-        >
-          {#each onlinePeers as p (p.id)}
-            <button
-              class="dm-person"
-              class:selected={!!target && p.id === target.id}
-              role="option"
-              aria-selected={!!target && p.id === target.id}
-              onclick={() => pickDmPerson(p.id)}
-            >
-              <Avatar name={p.name} src={p.avatar} size={32} speaking={p.speaking} />
-              <span class="dm-person-main">
-                <span class="dm-person-name">{p.name}</span>
-                <span class="dim dm-person-channel">{channelNameOf(p.channel)}</span>
-              </span>
-              {#if (dmUnread[peerKey(p)] ?? 0) > 0}
-                <span class="scope-badge">{badgeText(dmUnread[peerKey(p)])}</span>
-              {/if}
-            </button>
-          {:else}
-            <div class="dim small-text dm-empty">Никто не в сети</div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  {/if}
-
   {#snippet richText(value: string)}
     {#each textParts(value) as part, i (i)}
       {#if part.href}
@@ -822,7 +788,13 @@
         {:else}
           {@const w = who(entry.item.from, entry.item.clientId, entry.item.name)}
           {@const dmId = currentPeerId(entry.item.from, entry.item.clientId)}
-          <div class="msg" id={`msg-${entry.item.id}`} class:direct={entry.item.direct}>
+          <div
+            class="msg"
+            id={`msg-${entry.item.id}`}
+            class:direct={entry.item.direct}
+            role="presentation"
+            ondblclick={(e) => onMsgDblClick(e, entry.item)}
+          >
             <span
               class="avatar-hit"
               role="presentation"
@@ -1032,6 +1004,10 @@
   {/if}
 </div>
 
+{#if showInvite}
+  <InviteDialog onclose={() => (showInvite = false)} />
+{/if}
+
 <style>
   .chat {
     position: relative;
@@ -1039,56 +1015,6 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-  }
-  .chat-head {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 34px;
-    padding: 0 10px;
-    border-bottom: 1px solid var(--border);
-    font-size: 14px;
-    font-weight: 600;
-  }
-  .scope-switch {
-    display: flex;
-    gap: 2px;
-    padding: 2px;
-    border-radius: 8px;
-    background: var(--bg-input);
-    flex: none;
-  }
-  .scope-switch button {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 6px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-dim);
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .scope-switch button.active {
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-  .scope-switch button.has-unread:not(.active) {
-    color: var(--accent);
-  }
-  .mu-dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin-left: 5px;
-    border-radius: 999px;
-    background: currentColor;
-    vertical-align: middle;
-    animation: lv-badge-pop 0.4s var(--ease-spring) backwards;
   }
   .scope-badge {
     min-width: 16px;
@@ -1103,114 +1029,111 @@
     text-align: center;
     flex: none;
   }
-  .dm-picker {
-    position: relative;
+  /* Unified scope strip: channel tile first, then one compact avatar
+     tile per online peer; the search button is pinned at the right end
+     of the same row. Always visible; the selected tile carries the ring. */
+  .scope-strip {
     flex: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
+    background: var(--bg-elev);
   }
-  .dm-trigger {
+  .scope-tiles {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 4px 8px 4px 5px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-input);
-    color: var(--text);
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-  }
-  .dm-trigger:hover {
-    background: var(--bg-hover);
-  }
-  .dm-trigger-name {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 600;
+    gap: 9px;
+    /* Room for the selected ring / speaking shadow, which the
+       horizontal scroller would otherwise clip — including at the
+       left edge, where the first tile sits flush with the scroller. */
+    padding: 5px 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
   }
-  .dm-trigger-channel {
-    font-size: 12px;
-    flex: none;
+  .scope-tiles::-webkit-scrollbar {
+    display: none;
   }
-  .dm-chevron {
-    display: inline-flex;
-    flex: none;
-    color: var(--text-dim);
-    transition: transform 0.12s;
-  }
-  .dm-chevron.open {
-    transform: rotate(180deg);
-  }
-  .dm-dropdown {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 10px;
-    right: 10px;
-    z-index: 40;
+  .scope-tile {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    max-height: 248px;
-    overflow-y: auto;
-    padding: 5px;
-    background: var(--bg-elev);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  }
-  .dm-person {
-    display: flex;
     align-items: center;
-    gap: 9px;
-    width: 100%;
-    padding: 5px 7px;
+    flex: none;
+    min-width: 32px;
+    padding: 0;
     border: 0;
-    border-radius: 8px;
     background: transparent;
     color: var(--text);
     cursor: pointer;
-    text-align: left;
   }
-  .dm-person:hover {
+  .tile-ava {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    transition:
+      box-shadow 0.15s ease,
+      filter 0.12s ease;
+  }
+  /* Brightness instead of a scale-up: growing the tile on hover made
+     the flush-left channel tile spill outside the scroller's clip. */
+  .scope-tile:hover .tile-ava {
+    filter: brightness(1.12);
+  }
+  .tile-ava.invite {
     background: var(--bg-hover);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
   }
-  .dm-person.selected {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  .scope-tile:hover .tile-ava.invite {
+    color: var(--accent);
+    border-color: var(--accent);
   }
-  .dm-person-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
+  .scope-tile.selected .tile-ava {
+    box-shadow:
+      0 0 0 2px var(--bg-elev),
+      0 0 0 4px var(--accent);
   }
-  .dm-person-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .tile-ava.chan {
+    border-radius: 10px;
+    background: var(--bg-hover);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+  }
+  .scope-tile.selected .tile-ava.chan {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  .tile-badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    z-index: 1;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border: 2px solid var(--bg-elev);
+    font-size: 10px;
+    line-height: 10px;
+  }
+  .strip-empty {
+    align-self: center;
+    padding: 4px 0;
     white-space: nowrap;
-    font-size: 14px;
-    font-weight: 600;
   }
-  .dm-person-channel {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11px;
-  }
-  .dm-empty {
-    padding: 8px;
-    text-align: center;
-  }
-  .head-btn {
-    margin-left: auto;
+  .strip-search {
+    flex: none;
+    align-self: center;
     width: 28px;
     height: 28px;
-    flex: none;
   }
-  .head-btn.active {
+  .strip-search.active {
     background: var(--bg-hover);
     color: var(--accent);
   }
@@ -1659,8 +1582,5 @@
     border-color: var(--accent);
     color: var(--accent-text);
     animation: lv-send-ready 0.36s var(--ease-spring);
-  }
-  .dm-chevron {
-    transition: transform 0.22s var(--ease-out);
   }
 </style>

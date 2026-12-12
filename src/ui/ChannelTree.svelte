@@ -45,6 +45,7 @@
     camera: $local.cam !== null,
     screen: $local.screen !== null,
     speaking: $local.speaking,
+    link: 'connected',
     avatar: $settings.avatar,
     about: $settings.about,
     admin: $session.admin,
@@ -69,6 +70,7 @@
             camera: p.state.camera,
             screen: p.state.screen,
             speaking: p.speaking,
+            link: p.link,
             isMe: false,
             volume: p.volume,
             watching: p.watching,
@@ -191,6 +193,7 @@
   <div class="list">
     {#each current?.members ?? [] as m (m.id)}
       {@const ping = m.isMe ? null : ($peerStats[m.id]?.rttMs ?? null)}
+      {@const pending = !m.isMe && (m.link !== 'connected' || ping === null)}
       <div
         class="member-card"
         class:speaking={m.speaking}
@@ -227,7 +230,16 @@
               </span>
             </span>
             <span class="m-meta">
-              {#if !m.isMe && ping !== null}
+              {#if pending}
+                <span
+                  class="ping pending"
+                  title={m.link === 'connected'
+                    ? 'Пинг до участника ещё не измерен'
+                    : 'Соединение с участником устанавливается или потеряно'}
+                >
+                  <span class="tdots" aria-hidden="true"><span></span><span></span><span></span></span>
+                </span>
+              {:else if !m.isMe && ping !== null}
                 <span class="ping {pingClass(ping)}" title="Пинг до участника">
                   <span class="dot"></span>{Math.round(ping)} мс
                 </span>
@@ -521,6 +533,43 @@
   }
   .ping.bad {
     color: var(--danger);
+  }
+  /* No live connection (connecting / disconnected / failed) or no ping
+   * sample yet: bouncing dots in place of the number, like the typing
+   * indicator in chat — a ghost peer whose leave was never processed
+   * must not keep showing its last held ping as if it were alive. */
+  .ping.pending {
+    color: var(--text-dim);
+  }
+  .tdots {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
+  }
+  .tdots span {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: link-bounce 1.1s infinite ease-in-out;
+  }
+  .tdots span:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .tdots span:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+  @keyframes link-bounce {
+    0%,
+    60%,
+    100% {
+      transform: translateY(0);
+      opacity: 0.45;
+    }
+    30% {
+      transform: translateY(-3px);
+      opacity: 1;
+    }
   }
   .about {
     flex: 1;

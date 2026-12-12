@@ -3,28 +3,21 @@
   import { ms } from './motion';
   import { untrack } from 'svelte';
   import {
-    cinemaMode,
     closeTile,
     ensureWindowPlacements,
     formatTileMeta,
     minimizeTile,
     normalizeAspectLockedWindows,
     setFocusKey,
-    setStageMode,
-    setStageSnap,
-    setToolbarCollapsed,
     setWindowMinimized,
     stageLayout,
-    exitStage,
     stageTiles,
     stopWatchingTile,
     streamOffers,
     tileVolumeKey,
     watchOffer,
-    type StageMode,
     type StageTile
   } from '../core/stage';
-  import { local, peers, session } from '../core/state';
   import Icon from './Icon.svelte';
   import OfferCard from './OfferCard.svelte';
   import StageWindow from './StageWindow.svelte';
@@ -40,20 +33,6 @@
   const snap = $derived(layout.snap);
   const tiles = $derived($stageTiles);
   const offers = $derived($streamOffers);
-
-  // Are we currently watching anything remote? (Mirrors the wantsWatch
-  // half of stageVisible in core/stage.)
-  const hasRemoteWatch = $derived.by(() =>
-    Object.values($peers).some(
-      (p) =>
-        p.channel === $session.channel &&
-        ((p.state.screen && p.watching) || (p.state.camera && p.camWatching))
-    )
-  );
-
-  // The exit button is enabled while there is anything to leave: watching
-  // someone else and/or broadcasting ourselves (it ends both).
-  const canExitStage = $derived(hasRemoteWatch || !!$local.cam || !!$local.screen);
 
   // Rectangles of everything currently on the stage (tiles + offer cards),
   // for snap-mode collision avoidance between free windows.
@@ -158,11 +137,6 @@
     if (tiles.length === 0 || !mainTile) exitFullscreen();
   });
 
-  const modeButtons: { mode: StageMode; icon: string; label: string }[] = [
-    { mode: 'grid', icon: 'layout-grid', label: 'Сетка' },
-    { mode: 'free', icon: 'move', label: 'Свободно' },
-    { mode: 'focus', icon: 'layout-focus', label: 'Фокус' }
-  ];
 </script>
 
 <svelte:document onfullscreenchange={onFullscreenChange} />
@@ -240,74 +214,6 @@
   role="presentation"
   onmousemove={wake}
 >
-  {#if !stageFull}
-    {#if layout.toolbarCollapsed}
-      <button
-        class="tool-btn stage-collapse-btn"
-        in:fade={{ duration: ms(200) }}
-        title="Показать функции сцены"
-        aria-expanded={false}
-        onclick={() => setToolbarCollapsed(false)}
-      >
-        <Icon name="settings" size={15} />
-      </button>
-    {:else}
-    <div class="stage-toolbar" in:fade={{ duration: ms(200) }}>
-      <div class="seg" role="group" aria-label="Режим раскладки сцены">
-        {#each modeButtons as b (b.mode)}
-          <button
-            class="seg-btn"
-            class:active={mode === b.mode}
-            title={b.label}
-            aria-pressed={mode === b.mode}
-            onclick={() => setStageMode(b.mode)}
-          >
-            <Icon name={b.icon} size={15} /><span>{b.label}</span>
-          </button>
-        {/each}
-      </div>
-      {#if mode === 'free'}
-        <button
-          class="tool-btn"
-          class:active={snap}
-          title={snap ? 'Привязка включена — нажмите, чтобы выключить' : 'Включить привязку к краям и сетке 16 px'}
-          aria-pressed={snap}
-          onclick={() => setStageSnap(!snap)}
-        >
-          <Icon name="link" size={15} />
-        </button>
-      {/if}
-      <button
-        class="tool-btn"
-        class:active={$cinemaMode}
-        title={$cinemaMode ? 'Выйти из кинорежима' : 'Кинорежим: скрыть каналы и чат'}
-        aria-pressed={$cinemaMode}
-        onclick={() => cinemaMode.set(!$cinemaMode)}
-      >
-        <Icon name="monitor" size={15} />
-      </button>
-      <button
-        class="tool-btn exit-watch"
-        disabled={!canExitStage}
-        title={canExitStage
-          ? 'Выйти со сцены: прекратить просмотр и завершить свою трансляцию (экран и камеру)'
-          : 'Вы не смотрите трансляции и не раздаёте'}
-        onclick={exitStage}
-      >
-        <Icon name="leave" size={15} />
-      </button>
-      <button
-        class="tool-btn"
-        title="Свернуть функции сцены"
-        aria-expanded={true}
-        onclick={() => setToolbarCollapsed(true)}
-      >
-        <Icon name="chevron-down" size={15} />
-      </button>
-    </div>
-    {/if}
-  {/if}
-
   {#if stageFull}
     {@render focusLayout()}
   {:else if mode === 'focus' && mainTile}
@@ -433,81 +339,6 @@
   .stage.idle {
     cursor: none;
   }
-  .stage-toolbar {
-    flex: none;
-    align-self: flex-end;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  /* In free mode the toolbar floats over the canvas corner instead of
-     taking a row in the flow — otherwise windows clamp to the canvas top
-     below the toolbar row and hit an invisible wall above it. Raising it
-     above pinned windows (z 10000+) within the stage stacking context. */
-  .stage.mode-free .stage-toolbar,
-  .stage.mode-free .stage-collapse-btn {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    z-index: 999999;
-  }
-  .stage.mode-free .stage-toolbar {
-    align-self: auto;
-  }
-  .stage-collapse-btn {
-    align-self: flex-end;
-    flex: none;
-  }
-  .seg {
-    display: flex;
-    padding: 3px;
-    gap: 2px;
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
-    border: 1px solid var(--border);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-  }
-  .seg-btn,
-  .tool-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--text-dim);
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .seg-btn:hover,
-  .tool-btn:hover {
-    color: var(--text);
-    background: var(--bg-hover);
-  }
-  .seg-btn.active,
-  .tool-btn.active {
-    background: var(--accent);
-    color: var(--accent-text);
-  }
-  .tool-btn {
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: 10px;
-    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
-    border: 1px solid var(--border);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-  }
-  .tool-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .exit-watch:not(:disabled):hover {
-    background: var(--danger);
-    color: #fff;
-  }
   .canvas {
     position: relative;
     flex: 1;
@@ -559,20 +390,5 @@
   .watch-btn {
     flex: none;
     margin-right: 2px;
-  }
-  .seg-btn,
-  .tool-btn {
-    transition:
-      background-color 0.18s ease,
-      color 0.18s ease,
-      transform 0.16s var(--ease-out),
-      box-shadow 0.18s ease;
-  }
-  .tool-btn:hover:not(:disabled) {
-    transform: translateY(-1px);
-  }
-  .tool-btn:active:not(:disabled),
-  .seg-btn:active {
-    transform: scale(0.93);
   }
 </style>

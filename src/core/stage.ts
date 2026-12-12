@@ -423,33 +423,38 @@ export interface StageLayout {
   snap: boolean;
   /** Stable key of the tile promoted in focus mode / fullscreen. */
   focusKey: string | null;
-  /** Stage toolbar (mode switcher, snap, cinema, exit) collapsed to a
-   * single expand button. Persisted like the rest of the layout. */
-  toolbarCollapsed: boolean;
 }
 
 /** Header height of a free window in px; aspect math counts on it. */
 export const WINDOW_HEADER_H = 34;
 
 const LAYOUT_KEY = 'lanvoice.stageLayout.v2';
+/** One-time flag for the default-mode change free -> focus (see loadLayout). */
+const FOCUS_DEFAULT_KEY = 'lanvoice.stageLayout.focusDefault';
 
 const clamp01 = (v: number, fallback: number): number =>
   Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
 
 function loadLayout(): StageLayout {
   const empty: StageLayout = {
-    mode: 'free',
+    mode: 'focus',
     windows: {},
     snap: true,
-    focusKey: null,
-    toolbarCollapsed: false
+    focusKey: null
   };
   try {
     const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as Record<string, unknown>;
-    const mode =
+    let mode =
       raw.mode === 'free' || raw.mode === 'focus' || raw.mode === 'grid'
         ? (raw.mode as StageMode)
-        : 'free';
+        : 'focus';
+    // One-time migration: existing installs have 'free' saved — the old
+    // default, indistinguishable from an explicit choice. Flip it to
+    // 'focus' once; after that, switching back to 'free' persists.
+    if (!localStorage.getItem(FOCUS_DEFAULT_KEY)) {
+      localStorage.setItem(FOCUS_DEFAULT_KEY, '1');
+      if (mode === 'free') mode = 'focus';
+    }
     const windows: Record<string, WindowLayout> = {};
     const rawWindows = (raw.windows ?? {}) as Record<string, Record<string, unknown>>;
     if (rawWindows && typeof rawWindows === 'object') {
@@ -472,8 +477,7 @@ function loadLayout(): StageLayout {
       mode,
       windows,
       snap: raw.snap !== false,
-      focusKey: typeof raw.focusKey === 'string' ? raw.focusKey : null,
-      toolbarCollapsed: raw.toolbarCollapsed === true
+      focusKey: typeof raw.focusKey === 'string' ? raw.focusKey : null
     };
   } catch {
     return empty;
@@ -500,12 +504,6 @@ export function setStageMode(mode: StageMode): void {
 
 export function setStageSnap(snap: boolean): void {
   stageLayout.update((l) => (l.snap === snap ? l : { ...l, snap }));
-}
-
-export function setToolbarCollapsed(collapsed: boolean): void {
-  stageLayout.update((l) =>
-    l.toolbarCollapsed === collapsed ? l : { ...l, toolbarCollapsed: collapsed }
-  );
 }
 
 export function setFocusKey(stableKey: string | null): void {

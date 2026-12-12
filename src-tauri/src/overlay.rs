@@ -58,7 +58,13 @@ fn corner_xy(mon: &Monitor, w: f64, h: f64, corner: &str) -> (i32, i32) {
     }
 }
 
-const OVERLAY_MIN: u32 = 64;
+const OVERLAY_MIN_WIDTH: u32 = 64;
+/// Must not exceed the smallest height core/overlay.ts computes
+/// (`overlayWindowHeight`): PAD 18 + one ROW_H 30 = 48 for a single
+/// participant in click-through mode. The former shared 64 minimum
+/// clamped that case up to 64, and the spare 16px pooled below the
+/// list (flex-start), making the bottom padding larger than the top.
+const OVERLAY_MIN_HEIGHT: u32 = 48;
 const OVERLAY_MAX: u32 = 1600;
 
 /// Show without activating (Windows): the game keeps keyboard/mouse focus.
@@ -109,8 +115,8 @@ pub fn overlay_apply(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let width = width.clamp(OVERLAY_MIN, OVERLAY_MAX);
-    let height = height.clamp(OVERLAY_MIN, OVERLAY_MAX);
+    let width = width.clamp(OVERLAY_MIN_WIDTH, OVERLAY_MAX);
+    let height = height.clamp(OVERLAY_MIN_HEIGHT, OVERLAY_MAX);
     let win = window(&app)?;
     if !visible {
         let _ = win.set_ignore_cursor_events(true);
@@ -139,8 +145,8 @@ pub fn overlay_resize(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let width = width.clamp(OVERLAY_MIN, OVERLAY_MAX);
-    let height = height.clamp(OVERLAY_MIN, OVERLAY_MAX);
+    let width = width.clamp(OVERLAY_MIN_WIDTH, OVERLAY_MAX);
+    let height = height.clamp(OVERLAY_MIN_HEIGHT, OVERLAY_MAX);
     let win = window(&app)?;
     let mon = monitor(&win)?;
     let scale = mon.scale_factor();

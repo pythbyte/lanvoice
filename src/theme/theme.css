@@ -568,6 +568,12 @@ input[type='checkbox']:disabled {
 
 .chat {
   isolation: isolate;
+  /* Above the level-0 positioned layer: ControlBar's .screen-wrap is
+   * position:relative, so the screen-share button paints in that layer
+   * and used to stay visible above the sticker lightbox (fixed, inside
+   * this stacking context) instead of being dimmed by it. Modals keep
+   * winning over the chat via their own positive z-indices. */
+  z-index: 1;
   /* Лента чуть приглушённее служебных баров и сайдбаров (--bg-elev),
      чтобы область сообщений не сливалась с панелью по цвету. */
   background: color-mix(in srgb, var(--bg) 55%, var(--bg-elev));
@@ -591,10 +597,9 @@ input[type='checkbox']:disabled {
 
 /* Паттерн — только под лентой сообщений: служебные бары поверх него
    непрозрачные (цвет колонки чата — .panel-col в Room.svelte). */
-.chat-head,
+.scope-strip,
 .search-row,
 .search-users,
-.dm-picker,
 .typing,
 .composer {
   background: var(--bg-elev);

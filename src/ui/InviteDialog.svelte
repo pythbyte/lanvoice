@@ -74,11 +74,6 @@
     </div>
 
     {#if $hostInvite?.code}
-      <p class="dim small-text">
-        Отправьте друзьям этот код: они вводят его в LanVoice на вкладке «Онлайн». Один код
-        подходит для всех друзей, пока эта комната открыта. Пароль комнаты, если он задан, друзья
-        вводят отдельно.
-      </p>
       <div class="code">{$hostInvite.code}</div>
       <div class="btn-row">
         <button class="btn small" onclick={() => void copy($hostInvite?.code ?? '', 'Код')}>
@@ -105,12 +100,6 @@
         />
         <span>Показывать в общем списке серверов</span>
       </label>
-      {#if $hostInvite.public}
-        <div class="dim small-text">
-          Комната видна всем пользователям LanVoice во вкладке «Подключиться» — код можно больше не
-          отправлять вручную.
-        </div>
-      {/if}
 
       <div class="guests">
         <b>Зашли по коду</b>
@@ -175,7 +164,7 @@
     {#if note}
       <div class="dim small-text">{note}</div>
     {/if}
-    <div class="dim small-text">
+    <div class="nat-hint">
       Если друг не может подключиться из мобильного интернета или из-за строгого NAT, может
       понадобиться TURN-сервер (Настройки → Сеть).
     </div>
@@ -223,6 +212,14 @@
   .small-text {
     font-size: 13px;
     margin: 0;
+  }
+  /* NAT/TURN warning: deliberately loud — red frame and bold type. */
+  .nat-hint {
+    font-size: 13px;
+    font-weight: 700;
+    padding: 10px 12px;
+    border: 2px solid var(--danger);
+    border-radius: var(--radius);
   }
   .btn-row {
     display: flex;

@@ -114,20 +114,28 @@
             <span class="bad" title="Микрофон выключен"><Icon name="mic-off" size={13} /></span>
           {/if}
         </span>
-        <!-- The ping column is always rendered (empty when there is no
-             stats sample yet, and for self): reserving its width keeps
-             the name from jumping wider/narrower as stats come and go. -->
-        <span
-          class="ping"
-          class:ok={p.pingMs !== null && p.pingMs <= 80}
-          class:warn={p.pingMs !== null && p.pingMs > 80 && p.pingMs <= 150}
-          class:bad={p.pingMs !== null && p.pingMs > 150}
-          title={p.pingMs !== null ? 'Пинг' : undefined}
-        >
-          {#if p.pingMs !== null}
-            {p.pingMs}<small>мс</small>
-          {/if}
-        </span>
+        <!-- For remote peers the ping column is always rendered (empty
+             when there is no stats sample yet): reserving its width keeps
+             the name from jumping wider/narrower as stats come and go.
+             The self row is the exception: self pingMs is always null
+             (buildParticipants in core/overlay.ts has no stats sample
+             for it), so reserving the column would leave dead space
+             where everyone else's ping is. Rendering nothing there
+             lets the badges (camera/screen/mute) slide to the right
+             edge, into the ping spot. -->
+        {#if !p.isSelf}
+          <span
+            class="ping"
+            class:ok={p.pingMs !== null && p.pingMs <= 80}
+            class:warn={p.pingMs !== null && p.pingMs > 80 && p.pingMs <= 150}
+            class:bad={p.pingMs !== null && p.pingMs > 150}
+            title={p.pingMs !== null ? 'Пинг' : undefined}
+          >
+            {#if p.pingMs !== null}
+              {p.pingMs}<small>мс</small>
+            {/if}
+          </span>
+        {/if}
       </div>
     {/each}
     {#if participants.length === 0}
@@ -204,7 +212,17 @@
   .list {
     display: flex;
     flex-direction: column;
+    flex: 1;
+    min-height: 0;
     gap: 2px;
+    /* `safe center`: rows stay vertically centered if the OS window
+       ever ends up taller than the rows need (e.g. a minimum window
+       size) instead of pooling the spare height below the list —
+       which made the bottom padding visibly larger than the top
+       with a single participant. `safe` falls back to start when
+       the rows overflow the MAX_H-capped window, keeping the first
+       rows (self) visible as before. */
+    justify-content: safe center;
     /* Breathing room for the speaking ring's pulse halo (8px spread
        around the avatar, only 5px of slack inside a 30px row):
        without it overflow:hidden clips the halo on the first/last row.
