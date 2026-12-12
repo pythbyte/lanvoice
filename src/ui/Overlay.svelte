@@ -51,6 +51,16 @@
     const unlisten = listen<OverlaySnapshot>('overlay-state', (e) => {
       const s = e.payload;
       document.documentElement.dataset.theme = s.theme;
+      // Experimental custom UI font, resolved on the main-window side
+      // (see OverlaySnapshot.font); null = theme default.
+      if (s.font) {
+        document.documentElement.style.setProperty(
+          '--font',
+          `${JSON.stringify(s.font)}, system-ui, sans-serif`
+        );
+      } else {
+        document.documentElement.style.removeProperty('--font');
+      }
       opacity = s.opacity;
       clickThrough = s.clickThrough;
       alwaysVisible = s.alwaysVisible;

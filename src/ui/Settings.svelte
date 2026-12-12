@@ -12,7 +12,8 @@
     stopMicTest,
     updateSettings
   } from '../core/controller';
-  import { resetAppToFirstRun, settings, type Settings } from '../core/settings';
+  import { ipc } from '../core/ipc';
+  import { experimentalFeaturesEnabled, resetAppToFirstRun, settings, type Settings } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor } from '../core/state';
@@ -48,6 +49,25 @@
   let confirmReset = $state(false);
   // Built-in download folder, shown in Профиль while no custom one is set.
   let defaultDir = $state('');
+  // Experimental Windows font picker (Оформление tab): families are
+  // fetched lazily the first time the experimental gate opens, once
+  // per modal mount (the modal remounts on every open).
+  const experimentalOn = $derived(experimentalFeaturesEnabled($settings));
+  let systemFonts = $state<string[]>([]);
+  let fontsStatus = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
+  $effect(() => {
+    if (!experimentalOn || fontsStatus !== 'idle') return;
+    fontsStatus = 'loading';
+    void ipc
+      .listFonts()
+      .then((fonts) => {
+        systemFonts = fonts;
+        fontsStatus = 'done';
+      })
+      .catch(() => {
+        fontsStatus = 'error';
+      });
+  });
 
   const FOCUSABLE =
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
@@ -196,9 +216,10 @@
             Экспериментальные функции
           </label>
           <div class="dim small-text">
-            Включает недоработанные возможности, включая интеграцию YouTube-плеера
+            Включает недоработанные возможности: интеграцию YouTube-плеера
             общей музыки канала (кнопка «Музыка» в панели управления и вкладка
-            «Музыка» в чате). Пока флаг выключен, YouTube-интеграция скрыта и не
+            «Музыка» в чате) и выбор системного шрифта интерфейса во вкладке
+            «Оформление». Пока флаг выключен, YouTube-интеграция скрыта и не
             запускается: плеер не играет, а yt-dlp не загружается.
           </div>
         {/if}
@@ -509,6 +530,38 @@
             </button>
           {/each}
         </div>
+        {#if experimentalOn}
+          <div class="box">
+            <label>
+              <span class="dim">Шрифт интерфейса</span>
+              <select
+                class="input"
+                value={$settings.uiFont}
+                disabled={fontsStatus === 'loading' || fontsStatus === 'error'}
+                onchange={(e) => updateSettings({ uiFont: e.currentTarget.value })}
+              >
+                <option value="">По умолчанию</option>
+                {#each systemFonts as f (f)}
+                  <option value={f} style:font-family={`"${f}", sans-serif`}>{f}</option>
+                {/each}
+                {#if $settings.uiFont && !systemFonts.includes($settings.uiFont)}
+                  <option value={$settings.uiFont}>{$settings.uiFont} (не найден в системе)</option>
+                {/if}
+              </select>
+            </label>
+            <div class="dim small-text">
+              {#if fontsStatus === 'loading'}
+                Загружаем шрифты Windows…
+              {:else if fontsStatus === 'error'}
+                Не удалось получить список шрифтов Windows.
+              {:else}
+                Применяется ко всему интерфейсу сразу, включая оверлей. Шрифт из
+                списка может ломать вёрстку отдельных элементов — это
+                экспериментальная функция.
+              {/if}
+            </div>
+          </div>
+        {/if}
       {/if}
     </div>
   </div>

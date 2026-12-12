@@ -117,6 +117,9 @@ export const ipc = {
   localIp: () => invoke<string>('local_ip'),
   /** Whether a `debug.key` file sits next to the executable (see core/debug.ts). */
   debugKeyPresent: () => invoke<boolean>('debug_key_present'),
+  /** Installed Windows font families (GDI enumeration, fonts.rs);
+   * empty on non-Windows / outside Tauri. */
+  listFonts: () => invoke<string[]>('list_fonts'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
   hostStart: (
     port: number,

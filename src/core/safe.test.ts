@@ -9,6 +9,7 @@ import {
   normalizeCountryCode,
   passwordProof,
   safeAvatar,
+  safeFontFamily,
   safeSticker,
   safeStickerImage,
   MAX_STICKER_CHARS
@@ -35,6 +36,25 @@ describe('safeAvatar', () => {
     expect(safeAvatar(null)).toBeNull();
     expect(safeAvatar(42)).toBeNull();
     expect(safeAvatar('')).toBeNull();
+  });
+});
+
+describe('safeFontFamily', () => {
+  it('accepts plain family names and trims whitespace', () => {
+    expect(safeFontFamily('Segoe UI')).toBe('Segoe UI');
+    expect(safeFontFamily('  Times New Roman  ')).toBe('Times New Roman');
+    expect(safeFontFamily('Microsoft YaHei UI')).toBe('Microsoft YaHei UI');
+  });
+
+  it('returns empty (theme default) for junk', () => {
+    expect(safeFontFamily('')).toBe('');
+    expect(safeFontFamily(null)).toBe('');
+    expect(safeFontFamily(42)).toBe('');
+    expect(safeFontFamily('Arial; background: url(x)')).toBe('');
+    expect(safeFontFamily('A{color:red}')).toBe('');
+    expect(safeFontFamily('Bad"Quote')).toBe('');
+    expect(safeFontFamily('Bad\nName')).toBe('');
+    expect(safeFontFamily('A'.repeat(81))).toBe('');
   });
 });
 

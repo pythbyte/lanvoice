@@ -23,6 +23,7 @@ fn main() {
         "reveal_file",
         "save_pasted_image",
         "cache_chat_image",
+        "list_fonts",
         "set_tray_state",
         "set_tray_icon_color",
         "take_pending_invite",

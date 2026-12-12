@@ -1,5 +1,5 @@
 import { clearAllHistory } from './history';
-import { safeAvatar } from './safe';
+import { safeAvatar, safeFontFamily } from './safe';
 import { isThemeId, type ThemeId } from '../theme/themes';
 import { writable } from './store';
 import { debugKeyPresent } from './debug';
@@ -63,9 +63,14 @@ export interface Settings {
    * both conditions are required. */
   developerMode: boolean;
   /** Experimental features gate (only reachable with developerMode on):
-   * currently the YouTube shared-music player. Hidden UI and engine
-   * stay inert while this (or developerMode) is off. */
+   * currently the YouTube shared-music player and the custom UI font
+   * (`uiFont` below). Hidden UI and engine stay inert while this (or
+   * developerMode) is off. */
   experimentalFeatures: boolean;
+  /** Custom interface font family from the Windows font picker
+   * (Settings -> Оформление, experimental only). '' = the theme's
+   * default font stack. Sanitized by `safeFontFamily` on load. */
+  uiFont: string;
   /** Optional user-configured TURN server for relaying connections where
    * direct ICE paths cannot exist (CGNAT/symmetric NAT). Empty = no relay:
    * only direct STUN/host candidates are used (see getIceServers in rtc.ts). */
@@ -159,6 +164,7 @@ const defaults: Settings = {
   themePromptSeen: false,
   developerMode: false,
   experimentalFeatures: false,
+  uiFont: '',
   turnUrl: '',
   turnUsername: '',
   turnPassword: '',
@@ -243,6 +249,7 @@ function load(): Settings {
         typeof raw.themePromptSeen === 'boolean' ? raw.themePromptSeen : migrated,
       developerMode: bool('developerMode'),
       experimentalFeatures: bool('experimentalFeatures'),
+      uiFont: safeFontFamily(raw.uiFont),
       turnUrl: str('turnUrl').trim(),
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
@@ -278,6 +285,14 @@ export function developerModeEnabled(s: Settings): boolean {
  * previously enabled (the stored value itself is left untouched). */
 export function experimentalFeaturesEnabled(s: Settings): boolean {
   return developerModeEnabled(s) && s.experimentalFeatures;
+}
+
+/** The custom UI font to actually apply: the picked family while the
+ * experimental gate is on, otherwise null (theme default `--font`).
+ * The stored pick itself is left untouched when the gate closes, so
+ * re-enabling experimental features restores it. */
+export function effectiveUiFont(s: Settings): string | null {
+  return experimentalFeaturesEnabled(s) && s.uiFont ? s.uiFont : null;
 }
 
 export function resolveScreenQuality(s: Settings): ScreenQuality {

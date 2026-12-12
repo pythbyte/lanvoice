@@ -9,6 +9,21 @@ export function safeAvatar(value: unknown): string | null {
   return AVATAR_PATTERN.test(value) ? value : null;
 }
 
+export const MAX_FONT_FAMILY_CHARS = 80;
+
+/** Validate a stored UI font family (experimental font picker): a plain
+ * family name like "Segoe UI" or "Times New Roman". Returns '' for
+ * anything else — '' means "theme default font". The structural
+ * characters are rejected so a tampered localStorage value can never
+ * break out of the CSS `font-family` value it is applied through. */
+export function safeFontFamily(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const v = value.trim();
+  if (v.length === 0 || v.length > MAX_FONT_FAMILY_CHARS) return '';
+  if (/[\u0000-\u001f\u007f;{}<>"\\]/.test(v)) return '';
+  return v;
+}
+
 /** Sticker images ride one WebSocket frame (`MAX_WS_MESSAGE` in
  * crates/server, 8 MiB on both ends), so the cap is sized for animated
  * GIFs (~4.5 MiB binary) with headroom for the JSON envelope. Mirrors
