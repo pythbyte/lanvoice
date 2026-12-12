@@ -67,6 +67,10 @@
   let showInvite = $state(false);
   let inviteCopied = $state(false);
   let inviteCopiedTimer: number | undefined;
+  let stripEl = $state<HTMLDivElement>();
+  let inviteTileEl = $state<HTMLButtonElement>();
+  let inviteToastEl = $state<HTMLDivElement>();
+  let inviteToastLeft = $state(57);
   let editorOpen = $state(false);
   let pickerEl = $state<HTMLDivElement>();
   let stickerToggleEl = $state<HTMLButtonElement>();
@@ -145,7 +149,16 @@
     if (!participantJoinValue) return;
     try {
       await navigator.clipboard.writeText(participantJoinValue);
+      // Land the toast under the plus tile (last in the strip): its
+      // offsetLeft is already in strip coordinates, then clamp so
+      // the toast never spills past the strip's right edge.
+      inviteToastLeft = inviteTileEl?.offsetLeft ?? 57;
       inviteCopied = true;
+      await tick();
+      if (inviteToastEl && stripEl) {
+        const maxLeft = Math.max(8, stripEl.clientWidth - inviteToastEl.offsetWidth - 8);
+        inviteToastLeft = Math.min(inviteToastLeft, maxLeft);
+      }
       // Restart the hide timer on repeat clicks so the toast and the
       // check icon don't vanish mid-second-click.
       if (inviteCopiedTimer !== undefined) window.clearTimeout(inviteCopiedTimer);
@@ -715,7 +728,7 @@
 <svelte:window onpointerdown={closeStickersOutside} onkeydown={closeStickersOnKey} />
 
 <div class="chat" bind:this={root}>
-  <div class="scope-strip">
+  <div class="scope-strip" bind:this={stripEl}>
     <div class="scope-tiles" role="tablist" aria-label="Выбор чата">
       <button
         class="scope-tile"
@@ -728,20 +741,6 @@
         <span class="tile-ava chan">
           <Icon name="hash" size={16} />
           {#if channelUnreadCurrent > 0}<span class="scope-badge tile-badge">{badgeText(channelUnreadCurrent)}</span>{/if}
-        </span>
-      </button>
-      <!-- Invite plus: always the second tile, for host and
-           participants alike, whether or not anyone else is online.
-           The host gets the InviteDialog; a participant copies their
-           join link/address instead (see onInviteTile). -->
-      <button
-        class="scope-tile"
-        title={inviteTileTitle}
-        aria-label={inviteTileTitle}
-        onclick={() => void onInviteTile()}
-      >
-        <span class="tile-ava invite">
-          <Icon name={!$session.hosting && inviteCopied ? 'check' : 'plus'} size={16} />
         </span>
       </button>
       {#each onlinePeers as p (p.id)}
@@ -763,6 +762,22 @@
           <span class="dim small-text strip-empty">Никто не в сети</span>
         {/if}
       {/each}
+      <!-- Invite plus: always the last tile, after the channel and
+           every online peer, for host and participants alike, whether
+           or not anyone else is online. The host gets the
+           InviteDialog; a participant copies their join link/address
+           instead (see onInviteTile). -->
+      <button
+        class="scope-tile"
+        bind:this={inviteTileEl}
+        title={inviteTileTitle}
+        aria-label={inviteTileTitle}
+        onclick={() => void onInviteTile()}
+      >
+        <span class="tile-ava invite">
+          <Icon name={!$session.hosting && inviteCopied ? 'check' : 'plus'} size={16} />
+        </span>
+      </button>
     </div>
     <button
       class="icon-btn small strip-search"
@@ -773,7 +788,13 @@
       <Icon name="search" size={14} />
     </button>
     {#if inviteCopied && !$session.hosting}
-      <div class="invite-toast panel" role="status" transition:fade={{ duration: ms(150) }}>
+      <div
+        class="invite-toast panel"
+        role="status"
+        bind:this={inviteToastEl}
+        style:left={`${inviteToastLeft}px`}
+        transition:fade={{ duration: ms(150) }}
+      >
         <span class="toast-check"><Icon name="check" size={14} /></span>
         <span>{inviteCopiedText}</span>
       </div>
@@ -1089,8 +1110,9 @@
     flex: none;
   }
   /* Unified scope strip: channel tile first, then one compact avatar
-     tile per online peer; the search button is pinned at the right end
-     of the same row. Always visible; the selected tile carries the ring. */
+     tile per online peer, invite plus tile last; the search button is
+     pinned at the right end of the same row. Always visible; the
+     selected tile carries the ring. */
   .scope-strip {
     position: relative;
     flex: none;
@@ -1101,13 +1123,12 @@
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
   }
-  /* "Copied" toast under the invite plus tile. It lives on the strip
-     (not inside .scope-tiles, whose overflow would clip it): left
-     offset lands its edge under the plus — strip padding 10px +
-     tiles padding 6px + channel tile 32px + gap 9px. */
+  /* "Copied" toast under the invite plus tile (last in the strip). It
+     lives on the strip (not inside .scope-tiles, whose overflow would
+     clip it): left is set inline from the tile's offsetLeft at click
+     time, clamped to the strip's right edge. */
   .invite-toast {
     position: absolute;
-    left: 57px;
     top: calc(100% + 6px);
     z-index: 30;
     display: flex;
