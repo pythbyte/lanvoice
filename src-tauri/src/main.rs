@@ -2,6 +2,7 @@
 
 mod debugkey;
 mod files;
+mod fonts;
 mod invite;
 mod mouse;
 mod overlay;
@@ -87,6 +88,7 @@ fn main() {
             files::reveal_file,
             files::save_pasted_image,
             files::cache_chat_image,
+            fonts::list_fonts,
             tray::set_tray_state,
             tray::set_tray_icon_color,
             invite::take_pending_invite,

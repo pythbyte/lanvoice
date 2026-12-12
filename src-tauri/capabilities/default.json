@@ -50,6 +50,7 @@
     "allow-reveal-file",
     "allow-save-pasted-image",
     "allow-cache-chat-image",
+    "allow-list-fonts",
     "allow-set-tray-state",
     "allow-set-tray-icon-color",
     "allow-take-pending-invite",

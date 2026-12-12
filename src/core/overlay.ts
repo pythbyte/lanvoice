@@ -2,7 +2,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import type { ThemeId } from '../theme/themes';
 import { ipc } from './ipc';
-import { settings } from './settings';
+import { effectiveUiFont, settings } from './settings';
 import { local, peerStats, peers, session } from './state';
 
 /**
@@ -55,6 +55,11 @@ export interface OverlaySnapshot {
   /** "Always display" setting: the card stays fully shown even when
    * nobody is speaking (the speaking-only animation is bypassed). */
   alwaysVisible: boolean;
+  /** Effective custom UI font (experimental gate already applied on
+   * the main-window side, whose debug-key store is the live one);
+   * null = theme default `--font`. The overlay applies it to :root,
+   * like the main window does in main.ts. */
+  font: string | null;
 }
 
 /** Must match the overlay window width in tauri.conf.json. */
@@ -249,7 +254,8 @@ function syncOverlay(force = false, fullAvatars = false): void {
     theme: set.theme,
     opacity: set.overlayOpacity,
     clickThrough: set.overlayClickThrough,
-    alwaysVisible: set.overlayAlwaysVisible
+    alwaysVisible: set.overlayAlwaysVisible,
+    font: effectiveUiFont(set)
   };
   const json = JSON.stringify(snapshot);
   if (json === lastJson) return;
