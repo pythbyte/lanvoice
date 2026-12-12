@@ -43,6 +43,7 @@ import {
   p2pDownload,
   pauseP2pDownload
 } from './p2pfiles';
+import { debugKeyPresent } from './debug';
 import { ensureNotificationPermission, showDesktopNotification } from './notify';
 import { playSound, setLocalSoundsSuppressed, unlockSounds } from './sounds';
 import {
@@ -1733,8 +1734,10 @@ export async function init(): Promise<void> {
     void ipc.ytWarmup().catch(() => undefined);
   };
   if (experimentalOn) warmYt();
-  settings.subscribe((s) => {
-    const on = experimentalFeaturesEnabled(s);
+  // Re-evaluated on settings changes and when the debug-key check lands
+  // after startup (effective developer mode depends on both).
+  const syncExperimental = () => {
+    const on = experimentalFeaturesEnabled(settings.get());
     if (on === experimentalOn) return;
     experimentalOn = on;
     if (on) {
@@ -1744,7 +1747,9 @@ export async function init(): Promise<void> {
       engineSetListening(false);
       if (chatView.get() === 'music') chatView.set('channel');
     }
-  });
+  };
+  settings.subscribe(syncExperimental);
+  debugKeyPresent.subscribe(syncExperimental);
   void syncDownloadDir();
   await ipc.onMessage((env, generation) => {
     queue = queue

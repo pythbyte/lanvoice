@@ -8,6 +8,7 @@ import { settings } from './core/settings';
 import { init } from './core/controller';
 import { startOverlaySync } from './core/overlay';
 import { ipc } from './core/ipc';
+import { refreshDebugKey } from './core/debug';
 import { themeAccent, themeScheme, type ThemeId } from './theme/themes';
 import { chatPatternOpacity, chatPatternUrl } from './theme/chatPatterns';
 
@@ -87,6 +88,9 @@ window.addEventListener(
 );
 
 if (!isOverlay) {
+  // Debug-key gate (debug.key next to the executable): kicked off before
+  // init so the store flips as early as the Rust check returns.
+  void refreshDebugKey();
   void init();
   startOverlaySync();
 }

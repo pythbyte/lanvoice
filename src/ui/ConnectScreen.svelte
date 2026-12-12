@@ -6,6 +6,7 @@
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
+  import { debugKeyPresent } from '../core/debug';
   import {
     LOCAL_ONLY_MESSAGE,
     cancelRoomProbes,
@@ -562,7 +563,7 @@
         Чтобы пригласить друзей самому, создайте комнату на вкладке «Создать» и нажмите «Пригласить
         друга» внутри комнаты.
       </div>
-      {#if $settings.developerMode}
+      {#if $debugKeyPresent && $settings.developerMode}
         <div>
           <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
         </div>
@@ -647,7 +648,7 @@
     {/if}
   </div>
 
-  {#if showDebug && $settings.developerMode}
+  {#if showDebug && $debugKeyPresent && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
 </div>

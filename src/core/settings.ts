@@ -2,6 +2,7 @@ import { clearAllHistory } from './history';
 import { safeAvatar } from './safe';
 import { isThemeId, type ThemeId } from '../theme/themes';
 import { writable } from './store';
+import { debugKeyPresent } from './debug';
 
 export type MicMode = 'ptt' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
@@ -57,8 +58,9 @@ export interface Settings {
   themePromptSeen: boolean;
   /** Developer mode: reveals diagnostics buttons (connect screen, invite
    * dialog) and the debug actions in Settings -> Profile (rerun first-run
-   * wizard, full profile reset). Off by default; everything debug stays
-   * hidden until the user enables it in Settings. */
+   * wizard, full profile reset). Off by default, and inert unless a
+   * `debug.key` file sits next to the executable (see core/debug.ts) —
+   * both conditions are required. */
   developerMode: boolean;
   /** Experimental features gate (only reachable with developerMode on):
    * currently the YouTube shared-music player. Hidden UI and engine
@@ -263,11 +265,19 @@ function load(): Settings {
   }
 }
 
-/** Experimental features are available only inside developer mode:
- * turning developer mode off hides them again even if the flag was
+/** Developer mode is effective only with the debug key present next to
+ * the executable: without `debug.key` every debug surface (and the
+ * experimental features below) stays hidden even if the stored setting
+ * is on (the stored value itself is left untouched). */
+export function developerModeEnabled(s: Settings): boolean {
+  return s.developerMode && debugKeyPresent.get();
+}
+
+/** Experimental features are available only inside effective developer
+ * mode: turning developer mode off hides them again even if the flag was
  * previously enabled (the stored value itself is left untouched). */
 export function experimentalFeaturesEnabled(s: Settings): boolean {
-  return s.developerMode && s.experimentalFeatures;
+  return developerModeEnabled(s) && s.experimentalFeatures;
 }
 
 export function resolveScreenQuality(s: Settings): ScreenQuality {

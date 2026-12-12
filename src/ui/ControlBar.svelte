@@ -18,6 +18,7 @@
     type QualityPreset,
     type Settings
   } from '../core/settings';
+  import { debugKeyPresent } from '../core/debug';
   import { chatView, local, localStats, musicState, session } from '../core/state';
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
@@ -226,7 +227,7 @@
     >
       <Icon name="pin" size={20} />
     </button>
-    {#if experimentalFeaturesEnabled($settings)}
+    {#if $debugKeyPresent && experimentalFeaturesEnabled($settings)}
       <button
         class="icon-btn"
         class:active={musicActive}

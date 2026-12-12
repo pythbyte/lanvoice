@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod debugkey;
 mod files;
 mod invite;
 mod mouse;
@@ -95,7 +96,8 @@ fn main() {
             youtube::yt_search,
             youtube::yt_resolve,
             youtube::yt_audio_url,
-            youtube::yt_warmup
+            youtube::yt_warmup,
+            debugkey::debug_key_present
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

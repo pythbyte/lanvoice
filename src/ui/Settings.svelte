@@ -13,6 +13,7 @@
     updateSettings
   } from '../core/controller';
   import { resetAppToFirstRun, settings, type Settings } from '../core/settings';
+  import { debugKeyPresent } from '../core/debug';
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor } from '../core/state';
   import { themes } from '../theme/themes';
@@ -176,17 +177,20 @@
           загрузкам.
         </div>
 
-        <label class="check">
-          <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
-          Режим разработчика
-        </label>
-        <div class="dim small-text">
-          Показывает отладочные элементы: кнопки «Диагностика» на экране подключения
-          и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск
-          первичной настройки и полный сброс профиля).
-        </div>
+        {#if $debugKeyPresent}
+          <label class="check">
+            <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
+            Режим разработчика
+          </label>
+          <div class="dim small-text">
+            Показывает отладочные элементы: кнопки «Диагностика» на экране подключения
+            и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск
+            первичной настройки и полный сброс профиля). Работает только при наличии
+            файла debug.key рядом с exe приложения.
+          </div>
+        {/if}
 
-        {#if $settings.developerMode}
+        {#if $debugKeyPresent && $settings.developerMode}
           <label class="check">
             <input type="checkbox" checked={$settings.experimentalFeatures} onchange={(e) => updateSettings({ experimentalFeatures: e.currentTarget.checked })} />
             Экспериментальные функции
@@ -199,7 +203,7 @@
           </div>
         {/if}
 
-        {#if ondebugfirstrun && $settings.developerMode}
+        {#if ondebugfirstrun && $debugKeyPresent && $settings.developerMode}
           <div class="box">
             <b>Отладка</b>
             <div class="dim small-text">
@@ -462,7 +466,7 @@
             Выключено: в режиме пропуска кликов оверлей плавно появляется,
             только когда кто-то говорит, и исчезает при тишине.
           </div>
-          {#if $settings.developerMode}
+          {#if $debugKeyPresent && $settings.developerMode}
             <label class="check">
               <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
               Пропускать клики мыши (click-through)

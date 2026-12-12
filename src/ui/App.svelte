@@ -5,6 +5,7 @@
   import { LogicalSize } from '@tauri-apps/api/dpi';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { settings } from '../core/settings';
+  import { debugKeyPresent } from '../core/debug';
   import { session } from '../core/state';
   import ConnectScreen from './ConnectScreen.svelte';
   import ContextMenu from './ContextMenu.svelte';
@@ -186,7 +187,7 @@
   />
 {/if}
 
-{#if debugFirstRun && $settings.developerMode}
+{#if debugFirstRun && $debugKeyPresent && $settings.developerMode}
   <div class="debug-first-run" transition:fade={{ duration: ms(180) }}>
     <FirstRunSetup onexit={closeDebugFirstRun} onfinish={closeDebugFirstRun} />
   </div>

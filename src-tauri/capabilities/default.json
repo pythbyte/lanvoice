@@ -59,6 +59,7 @@
     "allow-yt-search",
     "allow-yt-resolve",
     "allow-yt-audio-url",
-    "allow-yt-warmup"
+    "allow-yt-warmup",
+    "allow-debug-key-present"
   ]
 }

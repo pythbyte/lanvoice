@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "lanvoice"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3899,7 +3899,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "axum-server",

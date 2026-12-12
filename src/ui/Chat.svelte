@@ -19,6 +19,7 @@
   } from '../core/controller';
   import type { StickerInfo } from '../core/bindings';
   import { experimentalFeaturesEnabled, settings } from '../core/settings';
+  import { debugKeyPresent } from '../core/debug';
   import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
@@ -77,7 +78,7 @@
   // YouTube music lives behind Settings → «Экспериментальные функции»
   // (inside developer mode); without it the tab, panel and player
   // do not exist in the UI at all.
-  const musicEnabled = $derived(experimentalFeaturesEnabled($settings));
+  const musicEnabled = $derived($debugKeyPresent && experimentalFeaturesEnabled($settings));
   const currentChannelName = $derived(
     $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
   );

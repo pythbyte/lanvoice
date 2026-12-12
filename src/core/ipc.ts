@@ -115,6 +115,8 @@ const PROTOCOL_VERSION = 2;
 
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
+  /** Whether a `debug.key` file sits next to the executable (see core/debug.ts). */
+  debugKeyPresent: () => invoke<boolean>('debug_key_present'),
   scanLan: () => invoke<DiscoveredServer[]>('scan_lan'),
   hostStart: (
     port: number,

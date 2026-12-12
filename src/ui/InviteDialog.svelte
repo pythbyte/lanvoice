@@ -3,6 +3,7 @@
   import { fade, scale } from 'svelte/transition';
   import { ms } from './motion';
   import { settings } from '../core/settings';
+  import { debugKeyPresent } from '../core/debug';
   import { closeInvite, hostInvite, inviteLink, setHostPublic, startHosting } from '../core/signaling';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
@@ -126,7 +127,7 @@
 
       <div class="btn-row">
         <button class="btn small" onclick={closeAccess}>Закрыть доступ по коду</button>
-        {#if $settings.developerMode}
+        {#if $debugKeyPresent && $settings.developerMode}
           <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
         {/if}
       </div>
@@ -162,7 +163,7 @@
         <button class="btn primary" disabled={creating} onclick={() => void createCode()}>
           {creating ? 'Создание кода…' : 'Создать код'}
         </button>
-        {#if $settings.developerMode}
+        {#if $debugKeyPresent && $settings.developerMode}
           <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
         {/if}
       </div>
@@ -180,7 +181,7 @@
     </div>
   </div>
 
-  {#if showDebug && $settings.developerMode}
+  {#if showDebug && $debugKeyPresent && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
 </div>
