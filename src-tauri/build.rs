@@ -33,6 +33,7 @@ fn main() {
         "yt_resolve",
         "yt_audio_url",
         "yt_warmup",
+        "debug_key_present",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()
