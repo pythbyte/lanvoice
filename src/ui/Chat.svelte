@@ -20,6 +20,7 @@
   import type { StickerInfo } from '../core/bindings';
   import { experimentalFeaturesEnabled, settings } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
+  import { inviteLink } from '../core/signaling';
   import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
   import {
     authorAvatars,
@@ -64,6 +65,7 @@
   let searchInput = $state<HTMLInputElement>();
   let pickerOpen = $state(false);
   let showInvite = $state(false);
+  let inviteCopied = $state(false);
   let editorOpen = $state(false);
   let pickerEl = $state<HTMLDivElement>();
   let stickerToggleEl = $state<HTMLButtonElement>();
@@ -106,6 +108,45 @@
     if (!id) return;
     dmTarget.set(id);
     chatView.set('dm');
+  }
+
+  /** What a non-host participant copies from the invite plus tile: the
+   * full invite link when they joined by room code, otherwise the
+   * direct address they joined by (mirrors the server-block value in
+   * ChannelTree). The host never copies — their plus tile opens the
+   * InviteDialog instead, since only the hosting process can mint a
+   * code. */
+  const participantJoinValue = $derived(
+    $session.inviteCode
+      ? inviteLink($session.inviteCode)
+      : $session.addr && $session.addr !== 'p2p'
+        ? $session.addr
+        : ''
+  );
+  const inviteTileTitle = $derived(
+    $session.hosting
+      ? 'Пригласить друга'
+      : inviteCopied
+        ? 'Ссылка на вход скопирована'
+        : $session.inviteCode
+          ? 'Скопировать ссылку на вход'
+          : 'Скопировать адрес входа'
+  );
+
+  async function onInviteTile(): Promise<void> {
+    if ($session.hosting) {
+      showInvite = true;
+      return;
+    }
+    if (!participantJoinValue) return;
+    try {
+      await navigator.clipboard.writeText(participantJoinValue);
+      inviteCopied = true;
+      setTimeout(() => (inviteCopied = false), 1500);
+    } catch {
+      // Clipboard unavailable: the same value stays visible (and
+      // copyable) in the ChannelTree server block.
+    }
   }
 
   function closeStickersOutside(e: PointerEvent): void {
@@ -682,6 +723,20 @@
           {#if channelUnreadCurrent > 0}<span class="scope-badge tile-badge">{badgeText(channelUnreadCurrent)}</span>{/if}
         </span>
       </button>
+      <!-- Invite plus: always the second tile, for host and
+           participants alike, whether or not anyone else is online.
+           The host gets the InviteDialog; a participant copies their
+           join link/address instead (see onInviteTile). -->
+      <button
+        class="scope-tile"
+        title={inviteTileTitle}
+        aria-label={inviteTileTitle}
+        onclick={() => void onInviteTile()}
+      >
+        <span class="tile-ava invite">
+          <Icon name={!$session.hosting && inviteCopied ? 'check' : 'plus'} size={16} />
+        </span>
+      </button>
       {#each onlinePeers as p (p.id)}
         <button
           class="scope-tile"
@@ -697,16 +752,7 @@
           </span>
         </button>
       {:else}
-        {#if $session.hosting}
-          <button
-            class="scope-tile"
-            title="Пригласить друга"
-            aria-label="Пригласить друга"
-            onclick={() => (showInvite = true)}
-          >
-            <span class="tile-ava invite"><Icon name="plus" size={16} /></span>
-          </button>
-        {:else}
+        {#if !$session.hosting}
           <span class="dim small-text strip-empty">Никто не в сети</span>
         {/if}
       {/each}
