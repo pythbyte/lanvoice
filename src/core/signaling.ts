@@ -40,7 +40,7 @@ export interface PublicRoom {
   password_protected: boolean;
   /** Host-reported ISO country code ('' = unknown, no flag shown). */
   country_code: string;
-  /** Host app version ('0.4.1'; '' = unknown from an older host/server). */
+  /** Host app version ('0.4.2'; '' = unknown from an older host/server). */
   version: string;
   peers: number;
 }
