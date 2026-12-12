@@ -66,6 +66,7 @@
   let pickerOpen = $state(false);
   let showInvite = $state(false);
   let inviteCopied = $state(false);
+  let inviteCopiedTimer: number | undefined;
   let editorOpen = $state(false);
   let pickerEl = $state<HTMLDivElement>();
   let stickerToggleEl = $state<HTMLButtonElement>();
@@ -123,11 +124,14 @@
         ? $session.addr
         : ''
   );
+  const inviteCopiedText = $derived(
+    $session.inviteCode ? 'Ссылка на вход скопирована' : 'Адрес входа скопирован'
+  );
   const inviteTileTitle = $derived(
     $session.hosting
       ? 'Пригласить друга'
       : inviteCopied
-        ? 'Ссылка на вход скопирована'
+        ? inviteCopiedText
         : $session.inviteCode
           ? 'Скопировать ссылку на вход'
           : 'Скопировать адрес входа'
@@ -142,7 +146,10 @@
     try {
       await navigator.clipboard.writeText(participantJoinValue);
       inviteCopied = true;
-      setTimeout(() => (inviteCopied = false), 1500);
+      // Restart the hide timer on repeat clicks so the toast and the
+      // check icon don't vanish mid-second-click.
+      if (inviteCopiedTimer !== undefined) window.clearTimeout(inviteCopiedTimer);
+      inviteCopiedTimer = window.setTimeout(() => (inviteCopied = false), 2000);
     } catch {
       // Clipboard unavailable: the same value stays visible (and
       // copyable) in the ChannelTree server block.
@@ -765,6 +772,12 @@
     >
       <Icon name="search" size={14} />
     </button>
+    {#if inviteCopied && !$session.hosting}
+      <div class="invite-toast panel" role="status" transition:fade={{ duration: ms(150) }}>
+        <span class="toast-check"><Icon name="check" size={14} /></span>
+        <span>{inviteCopiedText}</span>
+      </div>
+    {/if}
   </div>
 
   {#if showSearch}
@@ -1079,6 +1092,7 @@
      tile per online peer; the search button is pinned at the right end
      of the same row. Always visible; the selected tile carries the ring. */
   .scope-strip {
+    position: relative;
     flex: none;
     display: flex;
     align-items: flex-start;
@@ -1086,6 +1100,31 @@
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-elev);
+  }
+  /* "Copied" toast under the invite plus tile. It lives on the strip
+     (not inside .scope-tiles, whose overflow would clip it): left
+     offset lands its edge under the plus — strip padding 10px +
+     tiles padding 6px + channel tile 32px + gap 9px. */
+  .invite-toast {
+    position: absolute;
+    left: 57px;
+    top: calc(100% + 6px);
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+    animation: lv-rise-in 0.18s var(--ease-out) backwards;
+  }
+  .invite-toast .toast-check {
+    display: inline-flex;
+    color: var(--ok);
   }
   .scope-tiles {
     display: flex;
