@@ -9,7 +9,7 @@
 // and joined by guests from any network without port forwarding.
 //
 // Environment:
-//   SIGNALING_URL           wss://lanvoice.run.place/signal (default)
+//   SIGNALING_URL           wss://lanvoice-signaling.fly.dev/signal (default)
 //   LOCAL_WS_URL            ws://127.0.0.1:7777/ws          (default)
 //   LOCAL_HEALTH_URL        http://127.0.0.1:7777/health    (default)
 //   ROOM_NAME               public listing name             (default "LanVoice")
@@ -23,7 +23,7 @@ import WebSocket from 'ws';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 
-const SIGNALING_URL = process.env.SIGNALING_URL || 'wss://lanvoice.run.place/signal';
+const SIGNALING_URL = process.env.SIGNALING_URL || 'wss://lanvoice-signaling.fly.dev/signal';
 const LOCAL_WS_URL = process.env.LOCAL_WS_URL || 'ws://127.0.0.1:7777/ws';
 const LOCAL_HEALTH_URL = process.env.LOCAL_HEALTH_URL || 'http://127.0.0.1:7777/health';
 const ROOM_NAME = process.env.ROOM_NAME || 'LanVoice';
