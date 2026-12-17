@@ -33,11 +33,12 @@ services:
   # 3478 as fallback) and the relay range UDP 50000-50099.
   turn:
     image: coturn/coturn:4.19.2-r0
+    profiles: ["turn"]
     network_mode: host
     command:
       - --realm=${TURN_REALM:-turn.example.com}
       - --lt-cred-mech
-      - --user=${TURN_USERNAME:?set TURN_USERNAME in .env}:${TURN_PASSWORD:?set TURN_PASSWORD in .env}
+      - --user=${TURN_USERNAME:-}:${TURN_PASSWORD:-}
       - --min-port=50000
       - --max-port=50099
       - --no-multicast-peers

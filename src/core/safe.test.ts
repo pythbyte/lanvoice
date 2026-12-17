@@ -125,7 +125,7 @@ describe('isPlausibleFileUrl', () => {
 describe('extractRoomCodeInput', () => {
   it('pulls the code out of invite links', () => {
     expect(extractRoomCodeInput('lanvoice://join/K7QX-9M2P')).toBe('K7QX-9M2P');
-    expect(extractRoomCodeInput('https://lanvoice-signaling.fly.dev/join/K7QX-9M2P')).toBe('K7QX-9M2P');
+    expect(extractRoomCodeInput('https://lanvoice.run.place/join/K7QX-9M2P')).toBe('K7QX-9M2P');
     expect(extractRoomCodeInput('  https://x.example/join/k7qx9m2p  ')).toBe('k7qx9m2p');
   });
 
