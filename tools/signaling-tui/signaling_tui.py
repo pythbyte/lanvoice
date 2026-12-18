@@ -136,8 +136,21 @@ try:
     from textual.app import App, ComposeResult
     from textual.binding import Binding
     from textual.widgets import DataTable, Footer, Static
+
+    _TEXTUAL_OK = True
 except ImportError:  # pragma: no cover - handled in main()
-    App = None  # type: ignore[assignment]
+    _TEXTUAL_OK = False
+
+    class _Stub:  # minimal stand-ins so the class below still defines
+        def __init__(self, *args, **kwargs):
+            pass
+
+    App = _Stub  # type: ignore[assignment,misc]
+    ComposeResult = object  # type: ignore[assignment]
+    DataTable = Static = Footer = _Stub  # type: ignore[assignment]
+
+    def Binding(*args, **kwargs):  # noqa: N802 - stub
+        return None
 
 
 class SignalingTui(App):  # type: ignore[valid-type,misc]
@@ -273,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     detail = bool(token) and not args.no_detail
     if args.once:
         return print_once(base, token, detail, args.json)
-    if App is None:
+    if not _TEXTUAL_OK:
         print("textual is required for the TUI: pip install textual", file=sys.stderr)
         return 2
     app = SignalingTui(base, token, args.interval)
