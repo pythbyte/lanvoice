@@ -113,10 +113,13 @@
     if (el && el.srcObject !== stream) el.srcObject = stream;
   });
 
+  // Keep the sampler stable when the stage rebuilds its tile objects.
+  const sampleKey = $derived(fpsKey);
+
+  // Frame callbacks follow the video element across srcObject changes.
   $effect(() => {
     const video = el;
-    const key = fpsKey;
-    void stream;
+    const key = sampleKey;
     if (!video || !key || !('requestVideoFrameCallback' in video)) return;
     let frames: number | null = null;
     let handle = 0;
@@ -126,14 +129,14 @@
       handle = video.requestVideoFrameCallback(onFrame);
     };
     const publish = (fps: number | null) => {
-      presentedFps.update((all) => {
-        if (fps === null) {
-          if (!(key in all)) return all;
-          const { [key]: _gone, ...rest } = all;
-          return rest;
-        }
-        return all[key] === fps ? all : { ...all, [key]: fps };
-      });
+      const all = presentedFps.get();
+      if (fps === null) {
+        if (!(key in all)) return;
+        const { [key]: _gone, ...rest } = all;
+        presentedFps.set(rest);
+      } else if (all[key] !== fps) {
+        presentedFps.set({ ...all, [key]: fps });
+      }
     };
     handle = video.requestVideoFrameCallback(onFrame);
     const timer = window.setInterval(() => {
