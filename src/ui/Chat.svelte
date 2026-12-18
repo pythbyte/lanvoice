@@ -1154,7 +1154,10 @@
       {/if}
       {#if entry.kind === 'chat'}
         {#if entry.item.system}
-          <div class="system dim">{@render richText(entry.item.text)}</div>
+          <div class="system dim">
+            <span class="sys-time" title={formatDay(entry.item.ts)}>{formatTime(entry.item.ts)}</span>
+            {@render richText(entry.item.text)}
+          </div>
         {:else}
           {@const w = who(entry.item.from, entry.item.clientId, entry.item.name)}
           {@const dmId = currentPeerId(entry.item.from, entry.item.clientId)}
@@ -1865,6 +1868,11 @@
   .system {
     font-size: 13px;
     text-align: center;
+  }
+  .sys-time {
+    margin-right: 6px;
+    font-size: 11px;
+    white-space: nowrap;
   }
   .msg {
     position: relative;

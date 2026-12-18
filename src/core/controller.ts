@@ -191,15 +191,21 @@ const PING_HOLD_MS = 60_000;
 let lastConnectParams: ConnectParams | null = null;
 let reconnectToken = 0;
 let attemptWaiter: { generation: number; settle: (welcomed: boolean) => void } | null = null;
+/** Generation whose Welcome was already handled. Generations only ever
+ * increase, so a stale latch can never match a later attempt; it covers
+ * a Welcome that lands before waitForWelcome() runs (fast loopback). */
+let welcomedGeneration = 0;
 // Snapshot taken when a session drops, consumed by the next Welcome to
 // restore channel, per-peer volume/mute, and chat history.
 let restoringSession = false;
 let restoreChannelId = '';
 let peerPrefsSnapshot = new Map<string, PeerPrefs>();
 
-function settleAttempt(welcomed: boolean): void {
+function settleAttempt(welcomed: boolean, generation?: number): void {
   const waiter = attemptWaiter;
   if (!waiter) return;
+  // A cleanup for a superseded attempt must not settle a newer attempt's waiter.
+  if (generation !== undefined && waiter.generation !== generation) return;
   attemptWaiter = null;
   waiter.settle(welcomed);
 }
@@ -924,7 +930,10 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   }));
   playSound('connect');
   // Wake the reconnect loop: this attempt succeeded. The snapshot is
-  // consumed into the locals above, so clear it right away.
+  // consumed into the locals above, so clear it right away. The latch
+  // remembers the Welcome even when no waiter exists yet (it beat the
+  // reconnect attempt to waitForWelcome on a fast connection).
+  welcomedGeneration = activeGeneration;
   settleAttempt(true);
   clearRestoreState();
   channels.set(p.channels);
@@ -1602,6 +1611,10 @@ async function teardown(
 }
 
 function waitForWelcome(generation: number): Promise<boolean> {
+  if (welcomedGeneration === generation) {
+    welcomedGeneration = 0;
+    return Promise.resolve(true);
+  }
   return new Promise<boolean>((resolve) => {
     const timer = window.setTimeout(() => {
       if (attemptWaiter?.generation === generation) attemptWaiter = null;
@@ -1641,17 +1654,31 @@ function sleepCountdown(ms: number, token: number): Promise<void> {
 }
 
 /** One reconnect attempt: open the socket, then report whether a Welcome
- * arrived before the socket closed or the welcome timeout elapsed. */
+ * arrived before the socket closed or the welcome timeout elapsed. The
+ * waiter is registered BEFORE the socket opens: on a fast (loopback)
+ * connection the Welcome can be handled while openSocket is still in
+ * flight, and a waiter created afterwards would sit out the full timeout
+ * on an already-established session, then tear it down and retry —
+ * replaying the connect sound every cycle. */
 async function attemptReconnectOnce(
   o: ConnectParams,
   generation: number
 ): Promise<'welcome' | 'failed' | 'aborted'> {
   await ensureEngine().resume();
   if (generation !== activeGeneration) return 'aborted';
-  const opened = await openSocket(o, generation);
-  if (!opened) return 'aborted';
-  const welcomed = await waitForWelcome(generation);
-  if (!welcomed) {
+  const welcomed = waitForWelcome(generation);
+  let opened: boolean;
+  try {
+    opened = await openSocket(o, generation);
+  } catch (e) {
+    settleAttempt(false, generation);
+    throw e;
+  }
+  if (!opened) {
+    settleAttempt(false, generation);
+    return 'aborted';
+  }
+  if (!(await welcomed)) {
     // Close/timeout/denied: kill anything still open and make sure late
     // frames from this attempt cannot be mistaken for the next one.
     if (generation === activeGeneration) activeGeneration = ++sessionGeneration;
