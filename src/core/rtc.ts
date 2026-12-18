@@ -71,6 +71,7 @@ export interface TrackStats {
   bitrateKbps: number | null;
   lossPct: number | null;
   sentFps: number | null;
+  sentFpsMax: number | null;
   sentBitrateKbps: number | null;
 }
 
@@ -95,6 +96,7 @@ function emptyTrackStats(): TrackStats {
     bitrateKbps: null,
     lossPct: null,
     sentFps: null,
+    sentFpsMax: null,
     sentBitrateKbps: null
   };
 }
@@ -435,20 +437,19 @@ class PeerLink {
     let outLost = 0;
     let outPackets = 0;
 
-    const delta = (key: string, cur: Omit<StatCounters, 'ts'>) => {
-      const now = Date.now();
+    const delta = (key: string, ts: number, cur: Omit<StatCounters, 'ts'>) => {
       const prev = this.statPrev.get(key);
-      this.statPrev.set(key, { ts: now, ...cur });
-      if (!prev || now <= prev.ts) return null;
-      const dt = (now - prev.ts) / 1000;
+      this.statPrev.set(key, { ts, ...cur });
+      if (!prev || ts <= prev.ts) return null;
       return {
-        dt,
+        dt: (ts - prev.ts) / 1000,
         bytes: Math.max(0, cur.bytes - prev.bytes),
         packets: Math.max(0, cur.packets - prev.packets),
         lost: Math.max(0, cur.lost - prev.lost),
-        frames: Math.max(0, cur.frames - prev.frames)
+        frames: cur.frames >= prev.frames ? cur.frames - prev.frames : null
       };
     };
+    const debugStats = settings.get().developerMode;
     const bitrateKbps = (bytesDelta: number, dt: number) =>
       Math.round((bytesDelta * 8) / dt / 1000);
     const lossPct = (lost: number, packets: number) =>
@@ -472,12 +473,24 @@ class PeerLink {
       if (!role) continue;
       const track = tracks[role];
 
+      const at = num(s.timestamp) ?? Date.now();
+      if (debugStats) {
+        console.debug('[rtc-stats]', this.id, type, s.kind, mid, {
+          fps: s.framesPerSecond,
+          received: s.framesReceived,
+          decoded: s.framesDecoded,
+          sent: s.framesSent,
+          encoded: s.framesEncoded
+        });
+      }
+
       if (type === 'inbound-rtp') {
-        const d = delta(`in:${mid}`, {
+        const frames = num(s.framesDecoded) ?? num(s.framesReceived);
+        const d = delta(`in:${String(s.id)}`, at, {
           bytes: num(s.bytesReceived) ?? 0,
           packets: num(s.packetsReceived) ?? 0,
           lost: num(s.packetsLost) ?? 0,
-          frames: num(s.framesReceived) ?? 0
+          frames: frames ?? 0
         });
         if (d) {
           // screenA (audio) and screenV share the role: keep the larger
@@ -490,38 +503,41 @@ class PeerLink {
           inLost += d.lost;
           inPackets += d.packets;
         }
-        const fps = num(s.framesPerSecond);
-        if (fps !== null) track.fps = Math.round(fps);
-        else if (d && d.frames > 0) track.fps = Math.round(d.frames / d.dt);
-        track.width = num(s.frameWidth) ?? track.width;
-        track.height = num(s.frameHeight) ?? track.height;
+        if (s.kind === 'video') {
+          const fps =
+            d && frames !== null && d.frames !== null ? d.frames / d.dt : num(s.framesPerSecond);
+          if (fps !== null) track.fps = Math.round(fps);
+          track.width = num(s.frameWidth) ?? track.width;
+          track.height = num(s.frameHeight) ?? track.height;
+        }
         const jitter = num(s.jitter);
         if (jitter !== null && s.kind === 'audio') jitterMs = jitter * 1000;
       } else if (type === 'outbound-rtp') {
-        const d = delta(`out:${mid}`, {
+        const frames = num(s.framesSent) ?? num(s.framesEncoded);
+        const d = delta(`out:${String(s.id)}`, at, {
           bytes: num(s.bytesSent) ?? 0,
           packets: num(s.packetsSent) ?? 0,
           lost: 0,
-          frames: num(s.frameCount) ?? 0
+          frames: frames ?? 0
         });
         if (d) {
           const kbps = bitrateKbps(d.bytes, d.dt);
           if (track.sentBitrateKbps === null || kbps > track.sentBitrateKbps) {
             track.sentBitrateKbps = kbps;
           }
-          if (track.sentFps === null && d.frames > 0) {
-            track.sentFps = Math.round(d.frames / d.dt);
-          }
         }
-        const fps = num(s.framesPerSecond);
-        if (fps !== null) track.sentFps = Math.round(fps);
-        track.width = num(s.frameWidth) ?? track.width;
-        track.height = num(s.frameHeight) ?? track.height;
+        if (s.kind === 'video') {
+          const fps =
+            d && frames !== null && d.frames !== null ? d.frames / d.dt : num(s.framesPerSecond);
+          if (fps !== null) track.sentFps = Math.round(fps);
+          track.width = num(s.frameWidth) ?? track.width;
+          track.height = num(s.frameHeight) ?? track.height;
+        }
       } else if (type === 'remote-inbound-rtp') {
         // The receiver's view of *our* sending: RTT + loss on our streams.
         const rtt = num(s.roundTripTime);
         if (rtt !== null) remoteRttMs = Math.max(remoteRttMs ?? 0, rtt * 1000);
-        const d = delta(`remote:${mid}`, {
+        const d = delta(`remote:${String(s.id)}`, at, {
           bytes: 0,
           packets: num(s.packetsReceived) ?? 0,
           lost: num(s.packetsLost) ?? 0,

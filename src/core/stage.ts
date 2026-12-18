@@ -1,6 +1,6 @@
 import { toggleCamera, toggleScreen, watch, watchCam } from './controller';
 import { resolveScreenQuality, settings } from './settings';
-import { broadcastViewers, local, localStats, peers, peerStats, session } from './state';
+import { broadcastViewers, local, localStats, peers, peerStats, presentedFps, session } from './state';
 import { writable } from './store';
 
 /**
@@ -33,6 +33,8 @@ export interface TileStats {
   rttMs: number | null;
   lossPct: number | null;
   fps: number | null;
+  sentFps?: number | null;
+  sentFpsMax?: number | null;
   width: number | null;
   height: number | null;
   bitrateKbps: number | null;
@@ -122,6 +124,7 @@ function recomputeStage(): void {
   const loc = local.get();
   const ls = localStats.get();
   const psAll = peerStats.get();
+  const shown = presentedFps.get();
   const here = Object.values(peers.get()).filter((p) => p.channel === ses.channel);
 
   // The local badge shows the captured source height; per-viewer
@@ -150,7 +153,9 @@ function recomputeStage(): void {
       stats: {
         rttMs: ls.rttMs,
         lossPct: ls.lossPct,
-        fps: s.sentFps ?? s.fps,
+        fps: shown['local-screen'] ?? null,
+        sentFps: s.sentFps,
+        sentFpsMax: s.sentFpsMax,
         width: s.width,
         height: s.height,
         bitrateKbps: s.sentBitrateKbps
@@ -173,7 +178,9 @@ function recomputeStage(): void {
       stats: {
         rttMs: ls.rttMs,
         lossPct: ls.lossPct,
-        fps: s.sentFps ?? s.fps,
+        fps: shown['local-cam'] ?? null,
+        sentFps: s.sentFps,
+        sentFpsMax: s.sentFpsMax,
         width: s.width,
         height: s.height,
         bitrateKbps: s.sentBitrateKbps
@@ -206,7 +213,7 @@ function recomputeStage(): void {
           ? {
               rttMs: ps?.rttMs ?? null,
               lossPct: s.lossPct,
-              fps: s.fps,
+              fps: shown[`${p.id}:screen`] ?? s.fps,
               width: s.width,
               height: s.height,
               bitrateKbps: s.bitrateKbps
@@ -230,7 +237,7 @@ function recomputeStage(): void {
           ? {
               rttMs: ps?.rttMs ?? null,
               lossPct: s.lossPct,
-              fps: s.fps,
+              fps: shown[`${p.id}:cam`] ?? s.fps,
               width: s.width,
               height: s.height,
               bitrateKbps: s.bitrateKbps
@@ -296,7 +303,7 @@ function recomputeStage(): void {
   stageVisible.set(tiles.length > 0 || wantsWatch);
 }
 
-for (const store of [peers, session, local, localStats, peerStats, settings, broadcastViewers]) {
+for (const store of [peers, session, local, localStats, peerStats, presentedFps, settings, broadcastViewers]) {
   store.subscribe(recomputeStage);
 }
 
@@ -306,7 +313,12 @@ export function formatTileMeta(tile: Pick<StageTile, 'stats' | 'preset'>): strin
   const parts: string[] = [];
   if (tile.preset) parts.push(tile.preset);
   if (stats?.rttMs !== null && stats?.rttMs !== undefined) parts.push(`${Math.round(stats.rttMs)} мс`);
-  if (stats?.fps) parts.push(`${stats.fps} к/с`);
+  if (stats?.fps !== null && stats?.fps !== undefined) parts.push(`${stats.fps} к/с`);
+  if (stats?.sentFps !== null && stats?.sentFps !== undefined) {
+    const max = stats.sentFpsMax ?? stats.sentFps;
+    const range = max > stats.sentFps ? `${stats.sentFps}–${max}` : `${max}`;
+    parts.push(`зрителям ${range} к/с`);
+  }
   if (stats?.lossPct !== null && stats?.lossPct !== undefined && stats.lossPct >= 0.5) {
     parts.push(`потери ${stats.lossPct.toFixed(stats.lossPct < 10 ? 1 : 0)}%`);
   }

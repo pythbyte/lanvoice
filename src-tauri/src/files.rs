@@ -1366,21 +1366,88 @@ pub async fn cache_chat_image(app: AppHandle, path: String) -> Result<String, St
         "png" => "png",
         _ => return Err("Поддерживаются только изображения".into()),
     };
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| e.to_string())?
-        .join("chat-images");
+    let dir = chat_image_dir(&app)?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    sweep_old_files(&dir, CHAT_IMAGE_MAX_AGE).await;
-    let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4().simple()));
-    tokio::fs::copy(&src, &dest).await.map_err(|e| e.to_string())?;
+    let data = tokio::fs::read(&src).await.map_err(|e| e.to_string())?;
+    let name: String = Sha256::digest(&data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dest = dir.join(format!("{name}.{ext}"));
+    tokio::fs::write(&dest, data)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(dest.to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+pub async fn clear_chat_image_cache(app: AppHandle) -> Result<(), String> {
+    match tokio::fs::remove_dir_all(chat_image_dir(&app)?).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+#[tauri::command]
+pub async fn prune_chat_image_cache(app: AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
+    let dir = chat_image_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pinned = paths.into_iter().collect();
+        prune_image_cache(&dir, &pinned, CHAT_IMAGE_MAX_FILES, CHAT_IMAGE_MAX_TOTAL);
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn chat_image_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("chat-images"))
+}
+
 const CHAT_IMAGE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const CHAT_IMAGE_MAX_FILES: usize = 500;
+const CHAT_IMAGE_MAX_TOTAL: u64 = 512 * 1024 * 1024;
+
+fn prune_image_cache(
+    dir: &Path,
+    keep: &std::collections::HashSet<PathBuf>,
+    max_files: usize,
+    max_total: u64,
+) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(bool, std::time::SystemTime, u64, PathBuf)> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let path = entry.path();
+            let kept = keep.contains(&path);
+            Some((kept, meta.modified().ok()?, meta.len(), path))
+        })
+        .collect();
+    files.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    let cutoff = std::time::SystemTime::now() - CHAT_IMAGE_MAX_AGE;
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for (kept, modified, len, path) in files {
+        let fits = modified >= cutoff && count < max_files && total + len <= max_total;
+        if kept || fits {
+            count += 1;
+            total += len;
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 async fn sweep_old_files(dir: &Path, max_age: Duration) {
     let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
@@ -1418,6 +1485,25 @@ pub fn reveal_file(path: String) {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn image_cache_is_capped_and_keeps_newest_copy() {
+        let dir = std::env::temp_dir().join(format!("lv-cache-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("{i}.png")), [0u8; 100]).unwrap();
+        }
+        let keep = dir.join("0.png");
+        let pinned = [keep.clone()].into_iter().collect();
+        prune_image_cache(&dir, &pinned, 10, 250);
+        assert!(keep.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        prune_image_cache(&dir, &pinned, 1, 10_000);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        prune_image_cache(&dir, &pinned, 0, 0);
+        assert!(keep.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

@@ -156,6 +156,7 @@
           idle={idle}
           stats={mainTile.stats ?? null}
           preset={mainTile.preset ?? ''}
+          fpsKey={mainTile.key}
           viewers={mainTile.viewers ?? []}
           streamKind={mainTile.kind}
           onFullscreen={stageFull
@@ -189,6 +190,7 @@
               streamKind={t.kind}
               stats={t.stats ?? null}
               preset={t.preset ?? ''}
+              fpsKey={t.key}
               viewers={t.viewers ?? []}
               onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
             />
@@ -256,6 +258,7 @@
               streamKind={t.kind}
               stats={t.stats ?? null}
               preset={t.preset ?? ''}
+              fpsKey={t.key}
               viewers={t.viewers ?? []}
             />
           </StageWindow>
@@ -294,6 +297,7 @@
           streamKind={t.kind}
           stats={t.stats ?? null}
           preset={t.preset ?? ''}
+          fpsKey={t.key}
           viewers={t.viewers ?? []}
           onFullscreen={t.peerId ? () => enterFullscreen(t) : undefined}
           onMinimize={t.peerId ? () => minimizeTile(t) : undefined}

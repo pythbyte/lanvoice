@@ -1,5 +1,6 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { createFrameReader, sendOverChannel } from './dcframe';
+import { dropP2pTransport, P2P_CONTROL, setP2pControlHandler } from './ipc';
 import { getIceServers } from './rtc';
 import { DEFAULT_SIGNALING_URL, settings } from './settings';
 import { extractRoomCodeInput, normalizeCountryCode } from './safe';
@@ -109,6 +110,30 @@ interface HostPairing extends Link {
    * never listed in the invite dialog and never bridged to the local
    * room server (the prober only reads its own ICE round-trip). */
   probe: boolean;
+  migrates: boolean;
+  canHost: boolean;
+}
+
+interface ControlMsg {
+  t: 'ready' | 'prepare' | 'prepared' | 'unprepared' | 'plan' | 'bye' | 'drop';
+  code?: string;
+  canHost?: boolean;
+  me?: boolean;
+  public?: boolean;
+}
+
+export interface Succession {
+  me: boolean;
+  code: string;
+  public: boolean;
+}
+
+interface Standby {
+  ws: WebSocket | null;
+  peerId: string;
+  code: string;
+  waiting: Set<string>;
+  live: boolean;
 }
 
 interface DebugEntry {
@@ -509,6 +534,113 @@ let hostLocalUrl = '';
 let guestCounter = 0;
 let hostWait: { resolve: (code: string) => void; reject: (e: Error) => void } | null = null;
 const hostPairings = new Map<string, HostPairing>();
+let roomPublic = false;
+let heirId = '';
+let heirCode = '';
+let heirTimer = 0;
+let hostLeaving = false;
+const heirFailed = new Set<string>();
+
+function sendControl(dc: RTCDataChannel | null, msg: ControlMsg): Promise<void> {
+  if (!dc || dc.readyState !== 'open') return Promise.resolve();
+  return sendOverChannel(dc, P2P_CONTROL + JSON.stringify(msg)).catch((e) =>
+    dbg('succession', `send ${msg.t} failed: ${String(e)}`)
+  );
+}
+
+function parseControl(text: string): ControlMsg | null {
+  try {
+    const msg = JSON.parse(text) as ControlMsg | null;
+    return msg && typeof msg.t === 'string' ? msg : null;
+  } catch {
+    return null;
+  }
+}
+
+function openGuests(): HostPairing[] {
+  return [...hostPairings.values()].filter((p) => p.open && !p.probe);
+}
+
+function announcePlan(): void {
+  for (const p of openGuests()) {
+    if (!p.migrates) continue;
+    void sendControl(p.dc, {
+      t: 'plan',
+      code: heirCode,
+      me: p.peerId === heirId,
+      public: roomPublic
+    });
+  }
+}
+
+function resetHeir(): void {
+  window.clearTimeout(heirTimer);
+  heirId = '';
+  heirCode = '';
+}
+
+function rejectHeir(peerId: string): void {
+  if (heirId !== peerId) return;
+  heirFailed.add(peerId);
+  window.setTimeout(() => {
+    heirFailed.delete(peerId);
+    planSuccession();
+  }, 30000);
+  resetHeir();
+  planSuccession();
+}
+
+function planSuccession(): void {
+  if (hostLeaving || !hostInvite.get()?.code || hostSock?.readyState !== WebSocket.OPEN) return;
+  if (heirId && hostPairings.get(heirId)?.open) {
+    if (heirCode) announcePlan();
+    return;
+  }
+  resetHeir();
+  announcePlan();
+  const next = openGuests().find((p) => p.canHost && !heirFailed.has(p.peerId));
+  if (!next) return;
+  heirId = next.peerId;
+  void sendControl(next.dc, { t: 'prepare' });
+  heirTimer = window.setTimeout(() => rejectHeir(next.peerId), 12000);
+}
+
+function onGuestControl(p: HostPairing, text: string): void {
+  const msg = parseControl(text);
+  if (!msg) return;
+  if (msg.t === 'ready') {
+    p.migrates = true;
+    p.canHost = msg.canHost === true;
+    if (!p.canHost && heirId === p.peerId) resetHeir();
+    planSuccession();
+  } else if (msg.t === 'prepared' && p.peerId === heirId) {
+    const code = normalizeRoomCode(String(msg.code ?? ''));
+    if (!code) return;
+    window.clearTimeout(heirTimer);
+    heirCode = code;
+    announcePlan();
+  } else if (msg.t === 'unprepared') {
+    rejectHeir(p.peerId);
+  }
+}
+
+export async function announceHostLeaving(): Promise<void> {
+  if (hostLeaving) return;
+  hostLeaving = true;
+  const code = hostInvite.get()?.code && hostSock?.readyState === WebSocket.OPEN ? heirCode : '';
+  const heir = heirId;
+  resetHeir();
+  const guests = openGuests();
+  if (guests.length === 0) return;
+  const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+  await Promise.race([
+    Promise.all(guests.map((p) => sendControl(p.dc, {
+      t: 'bye', code, me: p.peerId === heir, public: roomPublic
+    }))),
+    wait(1000)
+  ]);
+  await wait(300);
+}
 
 /** Participants in the host's embedded room server: the host itself plus
  * everyone in the peers store (LAN-direct and bridged guests alike). */
@@ -562,6 +694,8 @@ let hostPublicSeq = 0;
  * country lookup is async, so a generation counter keeps a slow
  * lookup from a superseded toggle overwriting the latest state. */
 export function setHostPublic(isPublic: boolean): void {
+  roomPublic = isPublic;
+  announcePlan();
   const cur = hostInvite.get();
   if (cur) hostInvite.set({ ...cur, public: isPublic });
   lastReportedPeers = roomPeerCount();
@@ -609,6 +743,8 @@ function closeHostPairing(peerId: string): void {
   safeClose(p.dc);
   safeClose(p.pc);
   publishHost();
+  if (peerId === heirId) resetHeir();
+  planSuccession();
 }
 
 function bridgeToLocalServer(p: HostPairing): void {
@@ -629,7 +765,9 @@ function bridgeToLocalServer(p: HostPairing): void {
   ws.onclose = () => {
     if (p.ws !== ws) return;
     p.ws = null;
-    if (p.dc.readyState === 'open') safeClose(p.dc);
+    if (hostLeaving || p.dc.readyState !== 'open') return;
+    void sendControl(p.dc, { t: 'drop' });
+    window.setTimeout(() => safeClose(p.dc), 500);
   };
 }
 
@@ -647,7 +785,9 @@ async function hostAddGuest(peerId: string, probe = false): Promise<void> {
     open: false,
     label: probe ? 'Проверка пинга' : `Друг ${guestCounter}`,
     status: 'Устанавливаем соединение…',
-    probe
+    probe,
+    migrates: false,
+    canHost: false
   };
   hostPairings.set(peerId, p);
   dbg('host', `guest ${peerId} joined, creating offer`);
@@ -688,6 +828,10 @@ async function hostAddGuest(peerId: string, probe = false): Promise<void> {
     bridgeToLocalServer(p);
   };
   const readGuestFrame = createFrameReader((text) => {
+    if (text.startsWith(P2P_CONTROL)) {
+      onGuestControl(p, text.slice(P2P_CONTROL.length));
+      return;
+    }
     const ws = p.ws;
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(text);
     else if (!ws || ws.readyState === WebSocket.CONNECTING) p.wsQueue.push(text);
@@ -711,6 +855,7 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
       const code = m.room ?? '';
       const cur = hostInvite.get();
       if (cur) hostInvite.set({ ...cur, code, status: 'Код действует, пока открыта эта комната' });
+      planSuccession();
       dbg('host', `room registered ${code}`);
       hostWait?.resolve(code);
       hostWait = null;
@@ -756,6 +901,7 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
 
 function onHostSocketClosed(ws: WebSocket): void {
   if (hostSock !== ws) return;
+  cancelSuccession();
   hostSock = null;
   if (hostWait) {
     hostWait.reject(new Error('Соединение с сервером сигналинга потеряно'));
@@ -781,6 +927,7 @@ export async function startHosting(
   hostLocalUrl = localWsUrl;
   hostPeerId = newId();
   guestCounter = 0;
+  roomPublic = meta.public ?? false;
   lastReportedPeers = roomPeerCount();
   hostInvite.set({
     code: null,
@@ -843,7 +990,15 @@ export async function startHosting(
   }
 }
 
+function cancelSuccession(): void {
+  ++hostPublicSeq;
+  roomPublic = false;
+  resetHeir();
+  announcePlan();
+}
+
 export function closeInvite(): void {
+  cancelSuccession();
   const ws = hostSock;
   hostSock = null;
   lastReportedPeers = -1;
@@ -862,8 +1017,13 @@ export function closeInvite(): void {
 }
 
 export function closeAllHosting(): void {
+  hostLeaving = true;
   closeInvite();
   for (const peerId of [...hostPairings.keys()]) closeHostPairing(peerId);
+  resetHeir();
+  heirFailed.clear();
+  roomPublic = false;
+  hostLeaving = false;
 }
 
 let guestPc: RTCPeerConnection | null = null;
@@ -872,6 +1032,184 @@ let guestSock: WebSocket | null = null;
 /** Normalized code of the room the guest joined ('' when none). Kept so
  * the room UI can show participants the invitation code they came by. */
 let guestRoomCode = '';
+let succession: Succession | null = null;
+let committedCode = '';
+let guestReady = false;
+function willingToHost(): boolean {
+  const s = settings.get();
+  return s.allowHostHandover && !s.localNetworkOnly;
+}
+
+let lastWilling = willingToHost();
+settings.subscribe(() => {
+  const willing = willingToHost();
+  if (willing === lastWilling) return;
+  lastWilling = willing;
+  if (!guestReady) return;
+  if (!willing) closeStandby();
+  announceGuestReady();
+});
+let standby: Standby | null = null;
+let abortJoin: (() => void) | null = null;
+
+export function takeSuccession(): Succession | null {
+  const plan = succession;
+  succession = null;
+  const code = committedCode;
+  committedCode = '';
+  if (!plan || !code || plan.code !== code || settings.get().localNetworkOnly) return null;
+  if (plan.me && (!willingToHost() || standby?.code !== code ||
+      standby.ws?.readyState !== WebSocket.OPEN)) return null;
+  return plan;
+}
+
+export function announceGuestReady(): void {
+  guestReady = true;
+  void sendControl(guestDc, { t: 'ready', canHost: willingToHost() });
+}
+
+function closeStandby(): void {
+  const s = standby;
+  standby = null;
+  if (!s?.ws) return;
+  sendSignal(s.ws, { type: 'leave' });
+  safeClose(s.ws);
+}
+
+async function openStandby(): Promise<string> {
+  closeStandby();
+  const state: Standby = { ws: null, peerId: newId(), code: '', waiting: new Set(), live: false };
+  standby = state;
+  let resolve!: (code: string) => void;
+  let reject!: (e: Error) => void;
+  const hosted = new Promise<string>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  hosted.catch(() => undefined);
+  const handler = serial(async (m) => {
+    if (state.live) return state.ws === hostSock ? onHostMessage(m) : undefined;
+    if (m.type === 'hosted' && m.room) {
+      state.code = normalizeRoomCode(m.room) ?? '';
+      resolve(state.code);
+    } else if (m.type === 'peer_joined' && m.peer_id && !m.probe) {
+      state.waiting.add(m.peer_id);
+    } else if (m.type === 'peer_left' && m.peer_id) {
+      state.waiting.delete(m.peer_id);
+    } else if (m.type === 'error') {
+      reject(new Error(humanError(m.message)));
+    }
+  });
+  const ws = await openSignal(handler, (closed) => {
+    if (state.live) {
+      onHostSocketClosed(closed);
+    } else if (standby === state) {
+      standby = null;
+      reject(new Error('Соединение с сервером сигналинга потеряно'));
+      void sendControl(guestDc, { t: 'unprepared' });
+    }
+  });
+  if (standby !== state) {
+    safeClose(ws);
+    throw new Error('Отменено');
+  }
+  state.ws = ws;
+  sendSignal(ws, {
+    type: 'host',
+    peer_id: state.peerId,
+    public: false,
+    peers: 1,
+    client_version: appVersion || undefined
+  });
+  const timer = window.setTimeout(() => reject(new Error('Сервер сигналинга не ответил')), 10000);
+  try {
+    return await hosted;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function promoteStandby(
+  localWsUrl: string,
+  meta: { public: boolean; name: string; passwordProtected: boolean }
+): Promise<boolean> {
+  const s = standby;
+  if (!s?.ws || s.ws.readyState !== WebSocket.OPEN) {
+    closeStandby();
+    return false;
+  }
+  standby = null;
+  s.live = true;
+  roomPublic = meta.public;
+  hostSock = s.ws;
+  hostPeerId = s.peerId;
+  hostLocalUrl = localWsUrl;
+  guestCounter = 0;
+  lastReportedPeers = roomPeerCount();
+  hostInvite.set({
+    code: s.code,
+    status: 'Роль хоста передана вам — у комнаты новый код',
+    guests: [],
+    public: meta.public
+  });
+  sendSignal(hostSock, {
+    type: 'update',
+    name: meta.name,
+    password_protected: meta.passwordProtected,
+    peers: lastReportedPeers
+  });
+  setHostPublic(meta.public);
+  for (const peerId of s.waiting) {
+    if (s.ws !== hostSock) return false;
+    await hostAddGuest(peerId);
+  }
+  s.waiting.clear();
+  return true;
+}
+
+function onHostControl(text: string): void {
+  const msg = parseControl(text);
+  if (!msg) return;
+  if (!guestReady) return;
+  if (msg.t === 'prepare') {
+    if (!willingToHost()) {
+      void sendControl(guestDc, { t: 'unprepared' });
+      return;
+    }
+    const dc = guestDc;
+    const opening = openStandby();
+    const expected = standby;
+    opening.then(
+      (code) => {
+        if (guestDc === dc && standby === expected && willingToHost())
+          void sendControl(dc, { t: 'prepared', code });
+      },
+      () => {
+        if (guestDc !== dc || standby !== expected) return;
+        closeStandby();
+        void sendControl(dc, { t: 'unprepared' });
+      }
+    );
+  } else if (msg.t === 'plan') {
+    const code = normalizeRoomCode(String(msg.code ?? ''));
+    succession = code ? { me: msg.me === true, code, public: msg.public === true } : null;
+    if (msg.me !== true) closeStandby();
+  } else if (msg.t === 'bye') {
+    // A transport failure alone cannot prove that the host left.
+    const code = normalizeRoomCode(String(msg.code ?? ''));
+    if (code && succession?.code === code && succession.me === (msg.me === true)) {
+      committedCode = code;
+      succession.public = msg.public === true;
+    }
+    dropP2pTransport();
+  } else if (msg.t === 'drop') {
+    succession = null;
+    closeStandby();
+    dropP2pTransport();
+  }
+}
+
+setP2pControlHandler(onHostControl);
 
 export function getActiveP2pChannel(): RTCDataChannel | null {
   return guestDc;
@@ -882,7 +1220,27 @@ export function getActiveRoomCode(): string {
   return guestDc ? guestRoomCode : '';
 }
 
+export function releaseGuestLink(): void {
+  closeGuest();
+}
+
+export function leaveP2pGuest(): void {
+  succession = null;
+  abortJoin?.();
+  closeStandby();
+  const pc = guestPc;
+  if (pc) stopPairWatch(pc, 'guest');
+  safeClose(guestDc);
+  guestDc = null;
+  guestPc = null;
+  closeGuest();
+  window.setTimeout(() => safeClose(pc), 500);
+}
+
 function closeGuest(): void {
+  guestReady = false;
+  committedCode = '';
+  succession = null;
   const ws = guestSock;
   guestSock = null;
   safeClose(ws);
@@ -898,6 +1256,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
   if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
   const code = normalizeRoomCode(codeRaw);
   if (!code) throw new Error('Код должен состоять из 8 символов, например K7QX-9M2P');
+  abortJoin?.();
   closeGuest();
   guestRoomCode = code;
   const myId = newId();
@@ -920,6 +1279,8 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     closeGuest();
     rejectOpen(new Error(msg));
   };
+  const abort = () => fail('Отменено');
+  abortJoin = abort;
   const send = (c: RTCIceCandidateInit) => {
     sendSignal(guestSock, { type: 'candidate', to: hostId, data: c });
   };
@@ -936,6 +1297,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     };
     pc.ondatachannel = (e) => {
       const dc = e.channel;
+      if (pc !== guestPc || settled) return safeClose(dc);
       guestDc = dc;
       dbg('guest', `datachannel received label=${dc.label}`);
       dc.onopen = () => {
@@ -946,6 +1308,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
         onStatus?.('Соединение установлено');
         resolveOpen();
         window.setTimeout(() => {
+          if (pc !== guestPc || dc !== guestDc) return;
           const ws = guestSock;
           guestSock = null;
           safeClose(ws);
@@ -956,8 +1319,19 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
         fail('P2P-канал закрыт');
       };
     };
+    let lostTimer = 0;
     pc.onconnectionstatechange = () => {
       dbg('guest', `connectionState=${pc.connectionState} ice=${pc.iceConnectionState}`);
+      window.clearTimeout(lostTimer);
+      if (settled && pc === guestPc) {
+        if (pc.connectionState === 'failed') dropP2pTransport();
+        else if (pc.connectionState === 'disconnected') {
+          lostTimer = window.setTimeout(() => {
+            if (pc === guestPc && pc.connectionState !== 'connected') dropP2pTransport();
+          }, 8000);
+        }
+        return;
+      }
       if (pc.connectionState === 'failed') fail(iceFailMessage());
       else if (pc.connectionState === 'connected' && !settled) onStatus?.('Открываем канал…');
     };
@@ -966,15 +1340,18 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       noteIceState(pc, 'guest');
     };
     await applyRemote(l, offer);
+    if (pc !== guestPc || settled) return;
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     const local = pc.localDescription;
+    if (pc !== guestPc || settled) return;
     if (local) sendSignal(guestSock, { type: 'answer', to: hostId, data: local.toJSON() });
     releaseLocal(l, send);
     onStatus?.('Устанавливаем прямое соединение…');
   };
 
   const handler = serial(async (m) => {
+    if (settled || abortJoin !== abort) return;
     switch (m.type) {
       case 'joined':
         hostId = m.peers?.[0] ?? '';
@@ -1009,6 +1386,10 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       fail('Соединение с сервером сигналинга потеряно');
     }
   });
+  if (settled || abortJoin !== abort) {
+    safeClose(ws);
+    throw new Error('Отменено');
+  }
   guestSock = ws;
   timer = window.setTimeout(() => fail('Время ожидания соединения истекло'), 30000);
   sendSignal(ws, { type: 'join', room: code, peer_id: myId, client_version: appVersion || undefined });

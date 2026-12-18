@@ -1115,10 +1115,43 @@ pub async fn serve(
     admin_client_id: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    serve_with_channels(listener, password, server_name, admin_client_id, vec![], shutdown).await
+}
+
+// Keep channel identity across handover. Owners are session IDs from the
+// previous server and must never grant permissions in the new session.
+fn restore_channels(hub: &mut Hub, channels: Vec<ChannelInfo>) {
+    for mut channel in channels {
+        if hub.channels.len() >= 64 {
+            break;
+        }
+        channel.name = clean(&channel.name, 32);
+        if channel.name.is_empty()
+            || channel.id.len() != 32
+            || !channel.id.bytes().all(|b| b.is_ascii_hexdigit())
+            || hub.channels.iter().any(|c| c.id == channel.id)
+        {
+            continue;
+        }
+        channel.owner.clear();
+        hub.channels.push(channel);
+    }
+}
+
+pub async fn serve_with_channels(
+    listener: TcpListener,
+    password: Option<String>,
+    server_name: Option<String>,
+    admin_client_id: Option<String>,
+    channels: Vec<ChannelInfo>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let mut hub = Hub::new(password, server_name, admin_client_id);
+    restore_channels(&mut hub, channels);
     let tcp_port = listener.local_addr().map(|a| a.port()).unwrap_or(7777);
     let (stop_tx, stop_rx) = watch::channel(false);
     let shared = Shared {
-        hub: Arc::new(Mutex::new(Hub::new(password, server_name, admin_client_id))),
+        hub: Arc::new(Mutex::new(hub)),
         stop: stop_rx,
         id: uuid::Uuid::new_v4().simple().to_string(),
         failures: Arc::new(Mutex::new(HashMap::new())),
@@ -1835,6 +1868,23 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handover_keeps_distinct_ids_and_drops_old_owners() {
+        let mut hub = Hub::new(None, None, None);
+        let channel = |id: &str| ChannelInfo {
+            id: id.into(),
+            name: "same".into(),
+            owner: "old".into(),
+        };
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        restore_channels(&mut hub, vec![channel(LOBBY), channel(&a), channel(&b), channel(&a)]);
+        assert_eq!(hub.channels.len(), 3);
+        assert_eq!(hub.channels[1].id, a);
+        assert_eq!(hub.channels[2].id, b);
+        assert!(hub.channels.iter().all(|c| c.owner.is_empty()));
+    }
 
     fn test_shared(stop: watch::Receiver<bool>) -> Shared {
         Shared {

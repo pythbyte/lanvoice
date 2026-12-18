@@ -69,6 +69,23 @@ const msgCallbacks = new Set<MsgCb>();
 const closedCallbacks = new Set<ClosedCb>();
 let rustListenersAttached = false;
 let p2pDc: RTCDataChannel | null = null;
+let p2pGeneration = 0;
+let p2pControl: (text: string) => void = () => undefined;
+export const P2P_CONTROL = '~h|';
+
+export function setP2pControlHandler(handler: (text: string) => void): void {
+  p2pControl = handler;
+}
+
+export function dropP2pTransport(): void {
+  const dc = p2pDc;
+  if (!dc) return;
+  p2pDc = null;
+  dc.onmessage = null;
+  dc.onclose = null;
+  dc.close();
+  dispatchClosed(p2pGeneration);
+}
 
 function dispatchMessage(text: string, generation: number): void {
   let env: Envelope;
@@ -93,7 +110,12 @@ function ensureRustListeners(): void {
 
 export function setP2pTransport(dc: RTCDataChannel, generation: number): void {
   p2pDc = dc;
-  const read = createFrameReader((text) => dispatchMessage(text, generation));
+  p2pGeneration = generation;
+  const read = createFrameReader((text) => {
+    if (p2pDc !== dc || generation !== p2pGeneration) return;
+    if (text.startsWith(P2P_CONTROL)) p2pControl(text.slice(P2P_CONTROL.length));
+    else dispatchMessage(text, generation);
+  });
   dc.onmessage = (e) => read(e.data);
   dc.onclose = () => {
     if (p2pDc === dc) p2pDc = null;
@@ -125,9 +147,10 @@ export const ipc = {
     port: number,
     password: string | null,
     name: string | null,
-    clientId: string | null
+    clientId: string | null,
+    channels: import('./bindings').ChannelInfo[] = []
   ) =>
-    invoke<number>('host_start', { port, password, name, clientId }),
+    invoke<number>('host_start', { port, password, name, clientId, channels }),
   hostStop: () => invoke<void>('host_stop'),
   connect: (
     addr: string,
@@ -181,6 +204,8 @@ export const ipc = {
   savePastedImage: (data: Uint8Array, ext: string) =>
     invoke<string>('save_pasted_image', data, { headers: { 'x-ext': ext } }),
   cacheImage: (path: string) => invoke<string>('cache_chat_image', { path }),
+  pruneImageCache: (paths: string[]) => invoke<void>('prune_chat_image_cache', { paths }),
+  clearImageCache: () => invoke<void>('clear_chat_image_cache'),
   /** YouTube search via the Rust side (page scrape; no API key, and the
    * WebView fetch would be CORS-blocked anyway). */
   ytSearch: (query: string) => invoke<YtVideo[]>('yt_search', { query }),

@@ -88,6 +88,8 @@ fn main() {
             files::reveal_file,
             files::save_pasted_image,
             files::cache_chat_image,
+            files::clear_chat_image_cache,
+            files::prune_chat_image_cache,
             fonts::list_fonts,
             tray::set_tray_state,
             tray::set_tray_icon_color,

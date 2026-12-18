@@ -491,6 +491,7 @@ pub async fn host_start(
     password: Option<String>,
     name: Option<String>,
     client_id: Option<String>,
+    channels: Option<Vec<protocol::ChannelInfo>>,
 ) -> Result<u16, String> {
     if state.host.lock().unwrap().is_some() {
         return Err("Сервер уже запущен".into());
@@ -506,9 +507,16 @@ pub async fn host_start(
         // The launching client's stable id designates the room admin:
         // only a peer whose Hello carries it gets admin — connecting
         // first (or staying longest) confers nothing.
-        let _ = server::serve(listener, password, name, client_id, async move {
-            let _ = rx.await;
-        })
+        let _ = server::serve_with_channels(
+            listener,
+            password,
+            name,
+            client_id,
+            channels.unwrap_or_default(),
+            async move {
+                let _ = rx.await;
+            },
+        )
         .await;
         let state = app.state::<AppState>();
         let mut host = state.host.lock().unwrap();

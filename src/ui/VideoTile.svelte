@@ -1,7 +1,7 @@
 <script lang="ts">
   import { setScreenVolume, setVolume } from '../core/controller';
-  import type { StreamKind, TileStats, TileViewer } from '../core/stage';
-  import { peers } from '../core/state';
+  import { formatTileMeta, type StreamKind, type TileStats, type TileViewer } from '../core/stage';
+  import { peers, presentedFps } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import TileContextMenu from './TileContextMenu.svelte';
@@ -29,6 +29,7 @@
     hideMeta = false,
     stats = null,
     preset = '',
+    fpsKey = '',
     viewers = [],
     streamKind,
     onFullscreen,
@@ -50,6 +51,7 @@
     hideMeta?: boolean;
     stats?: TileStats | null;
     preset?: string;
+    fpsKey?: string;
     /** Own-broadcast tile only: who is watching right now, shown as a tiny
      * overlapping avatar stack in the top-right corner. */
     viewers?: TileViewer[];
@@ -96,25 +98,7 @@
     };
   }
 
-  // Compact one-line summary: active screen preset (when known) plus the
-  // live numbers for this tile, e.g. "1080p · 42 мс · 30 к/с · 1%".
-  const meta = $derived.by(() => {
-    const parts: string[] = [];
-    if (preset) parts.push(preset);
-    if (stats?.rttMs !== null && stats?.rttMs !== undefined) parts.push(`${Math.round(stats.rttMs)} мс`);
-    if (stats?.fps) parts.push(`${stats.fps} к/с`);
-    if (stats?.lossPct !== null && stats?.lossPct !== undefined && stats.lossPct >= 0.5) {
-      parts.push(`потери ${stats.lossPct.toFixed(stats.lossPct < 10 ? 1 : 0)}%`);
-    }
-    if (stats?.bitrateKbps) {
-      parts.push(
-        stats.bitrateKbps >= 1000
-          ? `${(stats.bitrateKbps / 1000).toFixed(1)} Мбит/с`
-          : `${stats.bitrateKbps} кбит/с`
-      );
-    }
-    return parts.join(' · ');
-  });
+  const meta = $derived(formatTileMeta({ stats, preset }));
 
   // Very small viewer thumbnails on our own broadcast: at most 5 avatars,
   // the rest collapse into a "+N" chip; names live in the tooltip.
@@ -127,6 +111,48 @@
 
   $effect(() => {
     if (el && el.srcObject !== stream) el.srcObject = stream;
+  });
+
+  $effect(() => {
+    const video = el;
+    const key = fpsKey;
+    void stream;
+    if (!video || !key || !('requestVideoFrameCallback' in video)) return;
+    let frames: number | null = null;
+    let handle = 0;
+    let last: { frames: number; at: number } | null = null;
+    const onFrame = (_now: number, info: VideoFrameCallbackMetadata) => {
+      frames = info.presentedFrames;
+      handle = video.requestVideoFrameCallback(onFrame);
+    };
+    const publish = (fps: number | null) => {
+      presentedFps.update((all) => {
+        if (fps === null) {
+          if (!(key in all)) return all;
+          const { [key]: _gone, ...rest } = all;
+          return rest;
+        }
+        return all[key] === fps ? all : { ...all, [key]: fps };
+      });
+    };
+    handle = video.requestVideoFrameCallback(onFrame);
+    const timer = window.setInterval(() => {
+      const at = performance.now();
+      if (document.hidden || video.clientHeight === 0 || frames === null) {
+        last = null;
+        publish(null);
+        return;
+      }
+      if (last && frames >= last.frames) {
+        publish(Math.round(((frames - last.frames) * 1000) / (at - last.at)));
+      }
+      last = { frames, at };
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+      video.cancelVideoFrameCallback(handle);
+      publish(null);
+    };
   });
 
   function onDblClick(): void {

@@ -15,6 +15,7 @@ export interface Session {
    * direct (IP) joins and for the host. Shown in the server block so a
    * participant can share the code they were invited with. */
   inviteCode: string;
+  historyKey: string;
   serverName: string;
   /** Whether the current room requires a password (from Welcome). The
    * hosting client publishes this flag in its public listing. */
@@ -161,6 +162,7 @@ export const initialSession: Session = {
   addr: '',
   shareAddr: '',
   inviteCode: '',
+  historyKey: '',
   serverName: '',
   passwordProtected: false,
   meId: '',
@@ -189,6 +191,7 @@ export const emptyTrackStats: TrackStats = {
   bitrateKbps: null,
   lossPct: null,
   sentFps: null,
+  sentFpsMax: null,
   sentBitrateKbps: null
 };
 
@@ -213,6 +216,7 @@ export const initialLocalStats: LocalStats = {
 export const session = writable<Session>({ ...initialSession });
 export const peers = writable<Record<string, PeerView>>({});
 export const peerStats = writable<Record<string, PeerStats>>({});
+export const presentedFps = writable<Record<string, number>>({});
 export const localStats = writable<LocalStats>({ ...initialLocalStats });
 export const channels = writable<ChannelInfo[]>([]);
 /** Last-seen profile per stable client id for the current server, so

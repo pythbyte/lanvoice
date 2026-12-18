@@ -19,6 +19,7 @@ import {
   stopStream
 } from './media';
 import {
+  compactStoredHistories,
   historyKeyFor,
   loadAuthors,
   loadHistory,
@@ -34,9 +35,22 @@ import {
   setMusicPlayerVolume,
   stopMusicLocal
 } from './music';
-import { closeAllHosting, getActiveP2pChannel, getActiveRoomCode, normalizeRoomCode } from './signaling';
+import {
+  announceGuestReady,
+  announceHostLeaving,
+  closeAllHosting,
+  getActiveP2pChannel,
+  getActiveRoomCode,
+  joinRoom,
+  leaveP2pGuest,
+  normalizeRoomCode,
+  promoteStandby,
+  releaseGuestLink,
+  takeSuccession,
+  type Succession
+} from './signaling';
 import { isPlausibleFileUrl, passwordProof, safeAvatar, safeSticker } from './safe';
-import type { LocalStickerPack } from './stickers';
+import { loadLocalStickerPacks, localStickerPacks, type LocalStickerPack } from './stickers';
 import {
   attachFileChannel,
   cancelP2pDownload,
@@ -108,6 +122,7 @@ const DEFAULT_PORT = 7777;
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000];
 /** A reconnect attempt that produced no Welcome within this window failed. */
 const RECONNECT_WELCOME_TIMEOUT_MS = 10_000;
+const MIGRATION_DELAYS_MS = [1_000, 2_000, 3_000, 5_000, 5_000, 5_000];
 
 interface ConnectParams {
   addr: string;
@@ -115,6 +130,7 @@ interface ConnectParams {
   password: string;
   host: boolean;
   port: number;
+  channels?: import('./bindings').ChannelInfo[];
   serverName: string;
 }
 
@@ -697,18 +713,21 @@ function aggregateLocalStats(stats: Record<string, PeerStats>): typeof initialLo
     }
     return best;
   };
-  const mergeTrack = (pick: (s: PeerStats) => TrackStats): TrackStats => {
+  const mergeTrack = (
+    pick: (s: PeerStats) => TrackStats,
+    watching: (id: string) => boolean
+  ): TrackStats => {
     const out: TrackStats = { ...initialLocalStats.screen };
-    for (const s of all) {
+    for (const [id, s] of Object.entries(stats)) {
       const t = pick(s);
+      if (t.sentFps !== null && watching(id)) {
+        out.sentFps = out.sentFps === null ? t.sentFps : Math.min(out.sentFps, t.sentFps);
+        out.sentFpsMax = out.sentFpsMax === null ? t.sentFps : Math.max(out.sentFpsMax, t.sentFps);
+      }
       // Viewers get different shares/scales of the same track since the
       // total-budget split, so per-peer numbers differ: the displayed
-      // bitrate is the summed upload, fps/dimensions the maximum (the
-      // least-reduced encoding, i.e. closest to the captured source).
-      out.sentFps =
-        out.sentFps === null || t.sentFps === null
-          ? (out.sentFps ?? t.sentFps)
-          : Math.max(out.sentFps, t.sentFps);
+      // bitrate is the summed upload, fps the min..max over watchers,
+      // dimensions the maximum.
       out.sentBitrateKbps =
         t.sentBitrateKbps === null
           ? out.sentBitrateKbps
@@ -729,8 +748,8 @@ function aggregateLocalStats(stats: Record<string, PeerStats>): typeof initialLo
   return {
     rttMs: worst((s) => s.rttMs),
     lossPct: worst((s) => s.outboundLossPct),
-    cam: mergeTrack((s) => s.cam),
-    screen: mergeTrack((s) => s.screen),
+    cam: mergeTrack((s) => s.cam, (id) => rtc?.isCamViewer(id) === true),
+    screen: mergeTrack((s) => s.screen, (id) => rtc?.isViewer(id) === true),
     adaptLevel: maxAdaptLevel
   };
 }
@@ -996,6 +1015,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   ) {
     void post({ type: 'join_channel', payload: { channel: channelToRestore } });
   }
+  if (session.get().addr === 'p2p') announceGuestReady();
   notice(
     returning
       ? 'Соединение восстановлено'
@@ -1561,7 +1581,9 @@ async function teardown(
   // Stop our own embedded server BEFORE going idle: the connect screen
   // mounts (and rescans) as soon as status flips to idle, and must not
   // find the room we just left still answering discovery/health probes.
+  leaveP2pGuest();
   if (before.hosting) {
+    await announceHostLeaving();
     closeAllHosting();
     await ipc.hostStop().catch(() => undefined);
   }
@@ -1681,12 +1703,36 @@ async function reconnectLoop(token: number): Promise<void> {
 async function beginReconnect(generation: number): Promise<void> {
   if (generation !== activeGeneration) return;
   const before = session.get();
-  // A P2P room-code session cannot re-pair by itself yet:
-  // a closed channel is terminal, not a reconnect attempt.
-  if (before.status !== 'online' || !lastConnectParams || before.addr === 'p2p') {
+  if (before.status === 'online' && before.addr === 'p2p') {
+    const plan = takeSuccession();
+    if (!plan || !lastConnectParams) {
+      await teardown('Соединение с хостом закрыто', generation);
+      return;
+    }
+    const token = ++reconnectToken;
+    void migrateHost(plan, token).catch((e) => {
+      if (token !== reconnectToken) return;
+      console.error('host migration failed', e);
+      void teardown('Не удалось передать роль хоста', activeGeneration);
+    });
+    return;
+  }
+  if (before.status !== 'online' || !lastConnectParams) {
     await teardown('Соединение закрыто', generation);
     return;
   }
+  if (!(await suspendSession('Соединение потеряно'))) return;
+  const token = ++reconnectToken;
+  void reconnectLoop(token).catch((e) => {
+    console.error('reconnect loop failed', e);
+    if (token === reconnectToken && session.get().status === 'reconnecting') {
+      void teardown('Не удалось восстановить соединение', activeGeneration);
+    }
+  });
+}
+
+async function suspendSession(message: string): Promise<boolean> {
+  const before = session.get();
   restoringSession = true;
   restoreChannelId = before.channel;
   peerPrefsSnapshot = new Map(
@@ -1701,7 +1747,7 @@ async function beginReconnect(generation: number): Promise<void> {
   session.update((s) => ({
     ...s,
     status: 'reconnecting',
-    error: 'Соединение потеряно',
+    error: message,
     reconnectAttempt: 1,
     reconnectDelayMs: RECONNECT_DELAYS_MS[0]
   }));
@@ -1728,14 +1774,126 @@ async function beginReconnect(generation: number): Promise<void> {
   await ipc.disconnect().catch(() => undefined);
   // NOTE: no hostStop here — when we host, the embedded server must stay
   // up so we (and everyone else) can reconnect to it.
-  if (session.get().status !== 'reconnecting') return;
-  const token = ++reconnectToken;
-  void reconnectLoop(token).catch((e) => {
-    console.error('reconnect loop failed', e);
-    if (token === reconnectToken && session.get().status === 'reconnecting') {
-      void teardown('Не удалось восстановить соединение', activeGeneration);
+  return session.get().status === 'reconnecting';
+}
+
+async function republishPacks(ids: string[], token: number): Promise<void> {
+  if (ids.length === 0) return;
+  await loadLocalStickerPacks();
+  for (const pack of localStickerPacks.get()) {
+    if (token !== reconnectToken) return;
+    if (ids.includes(pack.id)) await publishStickerPack(pack);
+  }
+}
+
+async function migrateHost(plan: Succession, token: number): Promise<void> {
+  const before = session.get();
+  const params = lastConnectParams!;
+  const oldChannels = channels.get();
+  const ownPacks = stickerPacks
+    .get()
+    .filter((p) => p.owner_client_id === settings.get().clientId)
+    .map((p) => p.id);
+  const historyKey = historyKeyFor(before);
+  releaseGuestLink();
+  const suspended = await suspendSession(
+    plan.me
+      ? 'Хост вышел — роль хоста переходит к вам…'
+      : 'Хост вышел — переходим к новому хосту…'
+  );
+  if (!suspended || token !== reconnectToken) return;
+
+  if (plan.me) {
+    if (!settings.get().allowHostHandover || settings.get().localNetworkOnly) {
+      await teardown('Передача роли хоста отменена', activeGeneration);
+      return;
     }
-  });
+    const hostParams: ConnectParams = {
+      addr: '',
+      name: params.name,
+      password: params.password,
+      host: true,
+      port: DEFAULT_PORT,
+      serverName: before.serverName,
+      channels: oldChannels
+    };
+    lastConnectParams = hostParams;
+    session.update((s) => ({ ...s, hosting: true, inviteCode: '', historyKey }));
+    for (let i = 0; i < 3; i += 1) {
+      const generation = ++sessionGeneration;
+      activeGeneration = generation;
+      let outcome: 'welcome' | 'failed' | 'aborted' = 'failed';
+      try {
+        outcome = await attemptReconnectOnce(hostParams, generation);
+      } catch (e) {
+        console.error('host takeover failed', e);
+        hostParams.port = 0;
+      }
+      if (token !== reconnectToken) return;
+      if (outcome !== 'welcome') continue;
+      const promoted = await promoteStandby(`ws://${session.get().addr}/ws`, {
+        public: plan.public,
+        name: before.serverName,
+        passwordProtected: before.passwordProtected
+      });
+      if (token !== reconnectToken) return;
+      notice(
+        promoted
+          ? 'Теперь вы хост комнаты'
+          : 'Вы хост комнаты, но запасной код потерян — создайте новое приглашение'
+      );
+      await republishPacks(ownPacks, token);
+      return;
+    }
+    await teardown('Не удалось запустить комнату на этом компьютере', activeGeneration);
+    return;
+  }
+
+  for (let i = 0; i < MIGRATION_DELAYS_MS.length; i += 1) {
+    session.update((s) => ({
+      ...s,
+      reconnectAttempt: i + 1,
+      reconnectDelayMs: MIGRATION_DELAYS_MS[i]
+    }));
+    await sleepCountdown(MIGRATION_DELAYS_MS[i], token);
+    if (token !== reconnectToken) return;
+    try {
+      await joinRoom(plan.code);
+    } catch (e) {
+      if (token !== reconnectToken) return;
+      console.warn('join of the new host failed', e);
+      continue;
+    }
+    const dc = getActiveP2pChannel();
+    if (token !== reconnectToken || !dc) return;
+    const generation = ++sessionGeneration;
+    activeGeneration = generation;
+    session.update((s) => ({ ...s, inviteCode: plan.code }));
+    const welcomed = waitForWelcome(generation);
+    setP2pTransport(dc, generation);
+    const profile = settings.get();
+    await post({
+      type: 'hello',
+      payload: {
+        name: params.name,
+        proof: null,
+        avatar: profile.avatar,
+        about: profile.about,
+        color: '',
+        client_id: profile.clientId
+      }
+    });
+    if (await welcomed) {
+      await republishPacks(ownPacks, token);
+      return;
+    }
+    if (token !== reconnectToken) return;
+    activeGeneration = ++sessionGeneration;
+    await ipc.disconnect().catch(() => undefined);
+    if (token !== reconnectToken) return;
+    releaseGuestLink();
+  }
+  await teardown('Не удалось перейти к новому хосту', activeGeneration);
 }
 
 /** Manual reconnect (Settings → «Сеть»): drop the current socket and run
@@ -1863,6 +2021,7 @@ export async function init(): Promise<void> {
     syncTrayState();
     document.title = n > 0 ? `(${n > 99 ? '99+' : n}) LanVoice` : 'LanVoice';
   });
+  void compactStoredHistories();
   chat.subscribe(queueHistorySave);
   transfers.subscribe(queueHistorySave);
   await ipc.onTrayToggle((kind) => {
@@ -1924,9 +2083,11 @@ async function resolveConnectAddr(
         o.serverName || null,
         // Designates this client (by stable client_id) as the room
         // admin on the embedded server we are about to start.
-        settings.get().clientId
+        settings.get().clientId,
+        o.channels
       );
       startedHere = true;
+      o.port = port;
     } catch (e) {
       if (!String(e).includes('Сервер уже запущен')) throw e;
     }
@@ -2055,6 +2216,7 @@ export async function leave(): Promise<void> {
  * the window — which main.rs intercepts to hide into the tray — this
  * terminates the process, tray icon included. */
 export async function quitApp(): Promise<void> {
+  if (session.get().hosting) await announceHostLeaving();
   if (isTauri()) {
     await exit(0).catch(() => undefined);
     return;

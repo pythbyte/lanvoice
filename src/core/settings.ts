@@ -1,3 +1,4 @@
+import { ipc } from './ipc';
 import { clearAllHistory } from './history';
 import { safeAvatar, safeFontFamily } from './safe';
 import { isThemeId, type ThemeId } from '../theme/themes';
@@ -80,6 +81,7 @@ export interface Settings {
   /** Local-network-only mode: no STUN/TURN servers, no signaling server,
    * no online room codes. Nothing leaves the LAN/VPN the user is on. */
   localNetworkOnly: boolean;
+  allowHostHandover: boolean;
   /** Participants overlay: a separate always-on-top transparent window
    * (avatars + status of the current channel) shown over other apps,
    * including borderless-fullscreen games. Avatar/status only — a live
@@ -170,6 +172,7 @@ const defaults: Settings = {
   turnUsername: '',
   turnPassword: '',
   localNetworkOnly: false,
+  allowHostHandover: false,
   overlayEnabled: false,
   overlayPosition: 'top-left',
   overlayClickThrough: true,
@@ -255,6 +258,7 @@ function load(): Settings {
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
       localNetworkOnly: bool('localNetworkOnly'),
+      allowHostHandover: bool('allowHostHandover'),
       overlayEnabled: bool('overlayEnabled'),
       overlayPosition: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).includes(
         raw.overlayPosition as OverlayPosition
@@ -362,7 +366,7 @@ settings.subscribe((value) => {
  * app. load() then falls back to defaults with onboardingDone=false, so
  * the next start behaves like a fresh first launch (wizard, theme
  * prompt, generated client id, empty history). Cached chat-image files
- * on disk become orphaned but unreachable. */
+ * on disk are removed too. */
 export function resetAppToFirstRun(): void {
   try {
     const keys: string[] = [];
@@ -374,5 +378,7 @@ export function resetAppToFirstRun(): void {
   } catch {
     // Storage unavailable: nothing sensible to fall back to but reload.
   }
-  void clearAllHistory().finally(() => window.location.reload());
+  void Promise.allSettled([clearAllHistory(), ipc.clearImageCache()]).then(() =>
+    window.location.reload()
+  );
 }

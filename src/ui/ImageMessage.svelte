@@ -53,7 +53,7 @@
 {:else}
   <div class="image-broken">
     <Icon name="image" size={22} />
-    <span>{name}</span>
+    <span>{name} · Изображение недоступно</span>
   </div>
 {/if}
 

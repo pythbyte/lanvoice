@@ -424,6 +424,19 @@
           VPN. Применяется к новым соединениям.
         </div>
         {#if !$settings.localNetworkOnly}
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={$settings.allowHostHandover}
+              onchange={(e) => updateSettings({ allowHostHandover: e.currentTarget.checked })}
+            />
+            Разрешить мне принимать роль хоста
+          </label>
+          <div class="dim small-text">
+            Когда хост выйдет из комнаты по коду, на этом компьютере может запуститься
+            сервер, доступный в локальной сети. У комнаты появится новый код.
+            Публичная комната останется публичной.
+          </div>
         <div class="dim small-text">
           TURN-релей нужен для подключений вне локальной сети, где прямой путь
           невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео
