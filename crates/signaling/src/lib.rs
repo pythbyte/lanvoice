@@ -59,6 +59,10 @@ pub struct Config {
     pub latest_version: String,
     pub min_supported_version: String,
     pub download_url: String,
+    /// Optional shared secret for the detailed `/stats` view (room list
+    /// incl. private codes, per-IP connection counts). Empty = detailed
+    /// stats disabled; the basic counters stay public like `/health`.
+    pub admin_token: String,
 }
 
 impl Default for Config {
@@ -77,6 +81,7 @@ impl Default for Config {
             latest_version: String::new(),
             min_supported_version: String::new(),
             download_url: DEFAULT_DOWNLOAD_URL.to_string(),
+            admin_token: String::new(),
         }
     }
 }
@@ -116,6 +121,9 @@ impl Config {
                 c.download_url = v.trim().to_string();
             }
         }
+        c.admin_token = env_parse::<String>("ADMIN_TOKEN")
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
         c
     }
 }
@@ -168,6 +176,7 @@ pub struct AppState {
     probe_limiter: Mutex<HashMap<String, (u32, Instant)>>,
     conns: Mutex<Conns>,
     cfg: Config,
+    started_at: Instant,
 }
 
 struct ConnGuard {
@@ -261,6 +270,7 @@ pub fn new_state(cfg: Config) -> Arc<AppState> {
         probe_limiter: Mutex::new(HashMap::new()),
         conns: Mutex::new(Conns::default()),
         cfg,
+        started_at: Instant::now(),
     })
 }
 
@@ -332,6 +342,7 @@ fn valid_peer_id(id: &str) -> bool {
 pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/stats", get(stats))
         .route("/version", get(version_info))
         .route("/rooms", get(public_rooms))
         .route("/signal", get(ws_handler))
@@ -353,6 +364,130 @@ async fn version_info(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         "min_supported_version": st.cfg.min_supported_version,
         "download_url": st.cfg.download_url,
     }))
+}
+
+#[derive(Deserialize)]
+struct StatsQuery {
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+fn token_matches(expected: &str, provided: &str) -> bool {
+    // Constant-time-ish equality: avoids leaking the token via timing
+    // on a public endpoint (length still leaks, which is fine).
+    let (a, b) = (expected.as_bytes(), provided.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u32;
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= (x ^ y) as u32;
+    }
+    diff == 0
+}
+
+/// Operator snapshot for the debug TUI (`tools/signaling-tui`): basic
+/// counters (rooms, guests, live WebSocket connections) are always
+/// available, like `/health` — no identities. `?detail=1` additionally
+/// lists every room (incl. private codes) and per-IP connection counts,
+/// and requires `ADMIN_TOKEN` (env) presented as
+/// `Authorization: Bearer <token>` or `X-Admin-Token: <token>`.
+async fn stats(
+    State(st): State<Arc<AppState>>,
+    axum::extract::Query(q): axum::extract::Query<StatsQuery>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let want_detail = q
+        .detail
+        .as_deref()
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let authorized = !st.cfg.admin_token.is_empty()
+        && (headers.get("authorization").and_then(|v| v.to_str().ok()).is_some_and(|v| {
+            v.strip_prefix("Bearer ")
+                .is_some_and(|t| token_matches(&st.cfg.admin_token, t.trim()))
+        }) || headers.get("x-admin-token").and_then(|v| v.to_str().ok()).is_some_and(|t| {
+            token_matches(&st.cfg.admin_token, t.trim())
+        }));
+    if want_detail && !authorized {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "admin token required",
+                "hint": "set ADMIN_TOKEN on the server and send Authorization: Bearer <token>",
+            })),
+        )
+            .into_response();
+    }
+    let now = Instant::now();
+    let (rooms_total, public_rooms, guests, probes, rooms_detail) = {
+        let rooms = st.rooms.lock().unwrap();
+        let mut guests = 0usize;
+        let mut probes = 0usize;
+        let mut public_rooms = 0usize;
+        let mut detail = Vec::new();
+        if want_detail {
+            detail.reserve(rooms.len());
+        }
+        for (code, r) in rooms.iter() {
+            guests += r.guests.len();
+            probes += r.probes.len();
+            if r.public {
+                public_rooms += 1;
+            }
+            if want_detail {
+                detail.push(json!({
+                    "code": code,
+                    "public": r.public,
+                    "name": r.name,
+                    "password_protected": r.password_protected,
+                    "country_code": r.country_code,
+                    "version": r.version,
+                    "peers_reported": r.peers_reported,
+                    "guests": r.guests.len(),
+                    "probes": r.probes.len(),
+                    "host_ip": r.host_ip,
+                    "idle_secs": now.duration_since(r.last_seen).as_secs(),
+                }));
+            }
+        }
+        detail.sort_by(|a, b| {
+            b["guests"]
+                .as_u64()
+                .cmp(&a["guests"].as_u64())
+                .then_with(|| a["code"].as_str().cmp(&b["code"].as_str()))
+        });
+        (rooms.len(), public_rooms, guests, probes, detail)
+    };
+    let (connections, per_ip) = {
+        let conns = st.conns.lock().unwrap();
+        let mut per_ip: Vec<(String, usize)> = conns
+            .per_ip
+            .iter()
+            .map(|(ip, n)| (ip.clone(), *n))
+            .collect();
+        per_ip.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        (conns.total, per_ip)
+    };
+    let mut body = json!({
+        "status": "ok",
+        "uptime_secs": st.started_at.elapsed().as_secs(),
+        "rooms": rooms_total,
+        "public_rooms": public_rooms,
+        "guests": guests,
+        "probes": probes,
+        "connections": connections,
+        "latest_version": st.cfg.latest_version,
+        "min_supported_version": st.cfg.min_supported_version,
+        "detail": authorized && want_detail,
+    });
+    if want_detail {
+        body["connections_per_ip"] = json!(per_ip
+            .iter()
+            .map(|(ip, n)| json!({"ip": ip, "connections": n}))
+            .collect::<Vec<_>>());
+        body["rooms_detail"] = json!(rooms_detail);
+    }
+    Json(body).into_response()
 }
 
 /// Public lobby listing for the desktop client's server list: only rooms

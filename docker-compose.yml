@@ -14,6 +14,9 @@ services:
       LATEST_VERSION: "0.4.4"
       MIN_SUPPORTED_VERSION: "0.4.0"
       DOWNLOAD_URL: "https://github.com/pythbyte/lanvoice/releases/latest"
+      # Enables ?detail=1 on /stats for the debug TUI (room list + per-IP
+      # connection counts). Set in .env on the host; empty = disabled.
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
     # Internal only: reachable from Caddy over the compose network,
     # never published on the host (8080 must not face the internet).
     expose:

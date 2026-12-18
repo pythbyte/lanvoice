@@ -237,16 +237,29 @@ async fn invalid_message_gets_error() {
 }
 
 async fn http_get(addr: SocketAddr, path: &str) -> String {
+    http_get_auth(addr, path, None).await
+}
+
+async fn http_get_auth(addr: SocketAddr, path: &str, bearer: Option<&str>) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = TcpStream::connect(addr).await.unwrap();
+    let auth = bearer
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
     s.write_all(
-        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes(),
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n")
+            .as_bytes(),
     )
     .await
     .unwrap();
     let mut buf = String::new();
     s.read_to_string(&mut buf).await.unwrap();
     buf
+}
+
+fn http_body(raw: &str) -> Value {
+    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+    serde_json::from_str(body).unwrap_or(Value::Null)
 }
 
 #[tokio::test]
@@ -617,4 +630,50 @@ async fn outdated_clients_get_update_notice() {
     let n = recv(&mut g).await;
     assert_eq!(n["type"], "update_available");
     assert_eq!(n["force"], true);
+}
+
+#[tokio::test]
+async fn stats_basic_public_detail_needs_admin_token() {
+    let addr = start_with(Config {
+        admin_token: "secret123".into(),
+        ..Config::default()
+    })
+    .await;
+    let (mut host_ws, code) = host(addr, "stats-host").await;
+    let _guest_ws = guest(addr, &code, "stats-guest", &mut host_ws).await;
+
+    // Basic counters: public, no identities.
+    let raw = http_get(addr, "/stats").await;
+    assert!(raw.contains("200"), "got: {raw}");
+    let body = http_body(&raw);
+    assert_eq!(body["rooms"], 1);
+    assert_eq!(body["guests"], 1);
+    assert_eq!(body["public_rooms"], 0);
+    assert!(body["connections"].as_u64().unwrap() >= 2, "got: {body}");
+    assert!(body.get("rooms_detail").is_none(), "got: {body}");
+
+    // Detail without/with wrong token: forbidden, no room codes leak.
+    for token in [None, Some("wrong")] {
+        let raw = http_get_auth(addr, "/stats?detail=1", token).await;
+        assert!(raw.contains("403"), "token={token:?} got: {raw}");
+        assert!(!raw.contains(&code), "code leaked, got: {raw}");
+    }
+
+    // Detail with the configured token: rooms + per-IP connections.
+    let raw = http_get_auth(addr, "/stats?detail=1", Some("secret123")).await;
+    assert!(raw.contains("200"), "got: {raw}");
+    let body = http_body(&raw);
+    assert_eq!(body["detail"], true);
+    let rooms = body["rooms_detail"].as_array().unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0]["code"], code);
+    assert_eq!(rooms[0]["guests"], 1);
+    let per_ip = body["connections_per_ip"].as_array().unwrap();
+    assert!(!per_ip.is_empty(), "got: {body}");
+    assert!(per_ip[0]["ip"].as_str().unwrap().contains("127.0.0.1"));
+
+    // No token configured at all: detail stays disabled.
+    let addr = start().await;
+    let raw = http_get_auth(addr, "/stats?detail=1", Some("anything")).await;
+    assert!(raw.contains("403"), "got: {raw}");
 }
