@@ -133,13 +133,16 @@ def print_once(base: str, token: str | None, detail: bool, as_json: bool) -> int
 # --------------------------------------------------------------------------
 
 try:
+    from rich.text import Text
     from textual.app import App, ComposeResult
     from textual.binding import Binding
-    from textual.widgets import DataTable, Footer, Static
+    from textual.containers import VerticalScroll
+    from textual.widgets import Footer, Static
 
     _TEXTUAL_OK = True
 except ImportError:  # pragma: no cover - handled in main()
     _TEXTUAL_OK = False
+    Text = str  # type: ignore[assignment]
 
     class _Stub:  # minimal stand-ins so the class below still defines
         def __init__(self, *args, **kwargs):
@@ -147,7 +150,7 @@ except ImportError:  # pragma: no cover - handled in main()
 
     App = _Stub  # type: ignore[assignment,misc]
     ComposeResult = object  # type: ignore[assignment]
-    DataTable = Static = Footer = _Stub  # type: ignore[assignment]
+    Static = Footer = VerticalScroll = _Stub  # type: ignore[assignment]
 
     def Binding(*args, **kwargs):  # noqa: N802 - stub
         return None
@@ -158,8 +161,8 @@ class SignalingTui(App):  # type: ignore[valid-type,misc]
     Screen { layout: vertical; }
     #header { height: 1; background: $primary; color: $text; padding: 0 1; }
     #counters { height: 3; padding: 0 1; border-bottom: solid $primary-darken-2; }
-    #rooms { height: 2fr; }
-    #conns { height: 1fr; }
+    #rooms-wrap { height: 2fr; }
+    #conns-wrap { height: 1fr; }
     """
 
     BINDINGS = [
@@ -180,20 +183,17 @@ class SignalingTui(App):  # type: ignore[valid-type,misc]
         self._last: dict | None = None
 
     def compose(self) -> ComposeResult:
+        # Plain Static text instead of DataTable on purpose: Textual 8.2.x
+        # DataTable has an LRU offset-cache race (KeyError in _y_offsets)
+        # when rows are cleared/re-added on a poll timer. A static text
+        # table cannot crash that way; lists are capped below.
         yield Static("connecting…", id="header")
         yield Static("", id="counters")
-        yield DataTable(id="rooms", cursor_type="row")
-        yield DataTable(id="conns", cursor_type="row")
+        yield VerticalScroll(Static("(loading…)", id="rooms"), id="rooms-wrap")
+        yield VerticalScroll(Static("(loading…)", id="conns"), id="conns-wrap")
         yield Footer()
 
     def on_mount(self) -> None:
-        rooms = self.query_one("#rooms", DataTable)
-        rooms.add_columns(
-            "Code", "Public", "Name", "Guests", "Probes",
-            "Peers", "Country", "Version", "Host IP", "Idle",
-        )
-        conns = self.query_one("#conns", DataTable)
-        conns.add_columns("IP", "Connections")
         self.set_interval(self.interval, self._poll)
         self._poll()
 
@@ -248,26 +248,46 @@ class SignalingTui(App):  # type: ignore[valid-type,misc]
             f"Uptime: {fmt_uptime(data.get('uptime_secs'))}   "
             f"App latest/min: {data.get('latest_version') or '-'} / {data.get('min_supported_version') or '-'}"
         )
-        rooms_table = self.query_one("#rooms", DataTable)
-        rooms_table.clear()
-        for r in data.get("rooms_detail") or []:
-            rooms_table.add_row(
-                str(r.get("code")), "yes" if r.get("public") else "—",
-                str(r.get("name") or ""), str(r.get("guests")), str(r.get("probes")),
-                str(r.get("peers_reported")), str(r.get("country_code") or "—"),
-                str(r.get("version") or "—"), str(r.get("host_ip")),
-                f"{r.get('idle_secs')}s", key=str(r.get("code")),
+        rooms_widget = self.query_one("#rooms", Static)
+        rooms_widget.update(Text(self._rooms_text(data)))
+        conns_widget = self.query_one("#conns", Static)
+        conns_widget.update(Text(self._conns_text(data)))
+
+    @staticmethod
+    def _rooms_text(data: dict) -> str:
+        head = f"{'Code':<9} {'Pub':<3} {'Name':<18} {'Guests':>6} {'Probes':>6} {'Peers':>5} {'CC':<2} {'Version':<8} {'Host IP':<16} Idle"
+        lines = [head, "-" * len(head)]
+        rooms = data.get("rooms_detail") or []
+        if not rooms:
+            return "\n".join(
+                lines
+                + ["(no rooms)" if data.get("detail") else "(detail off — press d / set token)"]
             )
-        if not data.get("rooms_detail"):
-            hint = "(no rooms)" if data.get("detail") else "(detail off — press d / set token)"
-            rooms_table.add_row(hint, "", "", "", "", "", "", "", "", "")
-        conns_table = self.query_one("#conns", DataTable)
-        conns_table.clear()
-        for row in data.get("connections_per_ip") or []:
-            conns_table.add_row(str(row.get("ip")), str(row.get("connections")))
-        if not data.get("connections_per_ip"):
+        for r in rooms[:100]:
+            name = str(r.get("name") or "")[:18]
+            lines.append(
+                f"{str(r.get('code')):<9} {'yes' if r.get('public') else '—':<3} "
+                f"{name:<18} {r.get('guests')!s:>6} {r.get('probes')!s:>6} "
+                f"{r.get('peers_reported')!s:>5} {str(r.get('country_code') or '—'):<2} "
+                f"{str(r.get('version') or '—'):<8} {str(r.get('host_ip')):<16} {r.get('idle_secs')}s"
+            )
+        if len(rooms) > 100:
+            lines.append(f"… and {len(rooms) - 100} more rooms")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _conns_text(data: dict) -> str:
+        head = f"{'IP':<18} Connections"
+        lines = [head, "-" * len(head)]
+        rows = data.get("connections_per_ip") or []
+        if not rows:
             hint = "(none)" if data.get("detail") else "(set ADMIN_TOKEN + --token for per-IP)"
-            conns_table.add_row(hint, "")
+            return "\n".join(lines + [hint])
+        for row in rows[:100]:
+            lines.append(f"{str(row.get('ip')):<18} {row.get('connections')}")
+        if len(rows) > 100:
+            lines.append(f"… and {len(rows) - 100} more IPs")
+        return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
