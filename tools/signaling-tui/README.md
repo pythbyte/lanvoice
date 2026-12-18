@@ -24,6 +24,14 @@ python signaling_tui.py --once --token <ADMIN_TOKEN>
 python signaling_tui.py --once --json
 ```
 
+## На самом сервере
+
+`install-server.sh` (запуск от root на хосте сигналинга) ставит копию в
+`/opt/signaling-tui` с venv, команду `signaling-tui` в `/usr/local/bin`
+(токен читает из `/opt/lanvoice-signaling/.env`) и локальную запись в
+`/etc/hosts` — после этого на сервере: `ssh root@<host> signaling-tui`
+(или просто `signaling-tui` в серверной сессии).
+
 ## Клавиши (TUI)
 
 | Клавиша | Действие |
