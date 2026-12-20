@@ -38,6 +38,150 @@ pub fn local_ip() -> String {
         .unwrap_or_default()
 }
 
+/// One local interface address a guest can dial to reach this room: the
+/// hosted server binds 0.0.0.0, so it answers on every adapter — physical
+/// LAN, VPN tunnel, or a VLAN sub-interface of a NIC alike.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct LocalInterfaceAddr {
+    pub name: String,
+    pub addr: String,
+    /// Noise for the invite UI: hypervisor/service adapters, APIPA
+    /// (169.254/16, adapter without DHCP) and IPv6 addresses. The UI
+    /// collapses these behind a "show all interfaces" toggle instead of
+    /// dropping them — a user who really serves guests over one of them
+    /// can still reveal and copy it.
+    pub hidden: bool,
+}
+
+/// Upper bounds on the addresses handed to the invite UI, visible ones
+/// first (machines with many hypervisor adapters would otherwise flood
+/// it). The primary address counts towards the visible cap.
+const MAX_SHAREABLE_LOCAL_ADDRS: usize = 8;
+const MAX_HIDDEN_LOCAL_ADDRS: usize = 8;
+
+/// Adapters no guest will ever dial: hypervisor switches/host-only nets,
+/// container/WSL bridges, PAN/direct/virtual pseudo-interfaces. Matched
+/// against the OS friendly name, case-insensitively.
+fn is_service_adapter(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SERVICE: [&str; 14] = [
+        "vmware",
+        "virtualbox",
+        "vethernet",
+        "hyper-v",
+        "default switch",
+        "virtual switch",
+        "docker",
+        "wsl",
+        "bluetooth",
+        "wi-fi direct",
+        "wifi direct",
+        "kernel debug",
+        "teredo",
+        "isatap",
+    ];
+    SERVICE.iter().any(|k| lower.contains(k))
+}
+
+fn is_apipa(ip: &IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[..2] == [169, 254])
+}
+
+/// Sort tier within the visible set: primary first, then VLAN
+/// sub-interfaces, then VPN/tunnel adapters, then plain physical ones.
+/// Hidden rows sort last regardless.
+fn shareable_rank(name: &str, is_primary: bool, hidden: bool) -> u8 {
+    if is_primary {
+        return 0;
+    }
+    if hidden {
+        return 4;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("vlan") || lower.contains("влан") {
+        return 1;
+    }
+    const TUNNEL: [&str; 9] = [
+        "vpn",
+        "tap",
+        "tun",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "radmin",
+        "hamachi",
+        "softether",
+    ];
+    if TUNNEL.iter().any(|k| lower.contains(k)) {
+        2
+    } else {
+        3
+    }
+}
+
+/// Filter/dedupe interface entries into the addresses worth showing as
+/// join targets: loopback/unspecified dropped, IPv6 link-local dropped
+/// (it needs a zone index nobody can type), duplicates collapsed. The
+/// primary (default-route) address is always visible and first; service
+/// adapters, APIPA and IPv6 rows are flagged `hidden` for the UI's
+/// "show all" toggle. Visible rows are capped separately from hidden.
+fn shareable_local_addrs(
+    entries: &[(String, IpAddr)],
+    primary: Option<IpAddr>,
+) -> Vec<LocalInterfaceAddr> {
+    let mut filtered: Vec<(String, IpAddr, bool)> = Vec::new();
+    for (name, ip) in entries {
+        if ip.is_loopback() || ip.is_unspecified() {
+            continue;
+        }
+        if matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local()) {
+            continue;
+        }
+        if filtered.iter().any(|(_, existing, _)| existing == ip) {
+            continue;
+        }
+        let is_primary = primary == Some(*ip);
+        let hidden = !is_primary
+            && (ip.is_ipv6() || is_apipa(ip) || is_service_adapter(name));
+        filtered.push((name.clone(), *ip, hidden));
+    }
+    filtered.sort_by_key(|(name, ip, hidden)| {
+        shareable_rank(name, primary == Some(*ip), *hidden)
+    });
+    let mut out: Vec<LocalInterfaceAddr> = Vec::new();
+    let mut extend_capped = |want_hidden: bool, cap: usize| {
+        out.extend(
+            filtered
+                .iter()
+                .filter(|(_, _, hidden)| *hidden == want_hidden)
+                .take(cap)
+                .map(|(name, ip, hidden)| LocalInterfaceAddr {
+                    name: name.clone(),
+                    addr: ip.to_string(),
+                    hidden: *hidden,
+                }),
+        );
+    };
+    extend_capped(false, MAX_SHAREABLE_LOCAL_ADDRS);
+    extend_capped(true, MAX_HIDDEN_LOCAL_ADDRS);
+    out
+}
+
+/// Every shareable local address (see `shareable_local_addrs`), read
+/// fresh on each call so a VLAN/VPN adapter brought up after hosting
+/// started shows up in the invite dialog without a reconnect.
+#[tauri::command]
+pub fn local_ips() -> Vec<LocalInterfaceAddr> {
+    let mut entries = local_ip_address::list_afinet_netifas().unwrap_or_default();
+    let primary = local_ip_address::local_ip().ok();
+    if let Some(ip) = primary {
+        if !entries.iter().any(|(_, existing)| existing == &ip) {
+            entries.push(("local".to_string(), ip));
+        }
+    }
+    shareable_local_addrs(&entries, primary)
+}
+
 /// One discovered LanVoice room from a LAN scan.
 #[derive(Serialize, Clone)]
 pub struct DiscoveredServer {
@@ -65,9 +209,11 @@ const MAX_SCAN_NETWORKS: usize = 8;
 /// be reachable there than behind a hypervisor switch nobody uses.
 fn interface_priority(name: &str) -> u8 {
     let lower = name.to_ascii_lowercase();
-    const VIRTUAL: [&str; 15] = [
+    const VIRTUAL: [&str; 17] = [
         "virtual",
         "виртуал",
+        "vlan",
+        "влан",
         "vpn",
         "tap",
         "tun",
@@ -722,6 +868,65 @@ mod tests {
         assert_eq!(prefixes[0], [172, 31, 7]);
         assert_eq!(prefixes[1], [192, 168, 56]);
         assert_eq!(prefixes[2], [192, 168, 1]);
+    }
+
+    #[test]
+    fn shareable_local_addrs_primary_first_then_vlan_before_physical() {
+        // Primary (default-route) LAN address first; the VLAN sub-interface
+        // must jump ahead of the second physical adapter even though it was
+        // enumerated after it, VPN tunnels between them. Loopback, IPv6
+        // link-local and the duplicate of the primary are dropped outright;
+        // hypervisor/Bluetooth adapters, APIPA and IPv6 rows come back
+        // flagged hidden (behind the UI's "show all" toggle), after every
+        // visible row.
+        let entries = vec![
+            entry("Ethernet", "192.168.1.10"),
+            entry("Ethernet 2", "10.0.0.5"),
+            entry("VLAN 20", "10.20.0.5"),
+            entry("Tailscale", "100.64.0.1"),
+            entry("vEthernet (Default Switch)", "172.22.192.1"),
+            entry("Bluetooth PAN", "169.254.78.158"),
+            entry("Ethernet", "fd00::5"),
+            entry("Loopback Pseudo-Interface", "127.0.0.1"),
+            entry("Ethernet", "192.168.1.10"),
+            entry("Ethernet", "fe80::1"),
+        ];
+        let primary: IpAddr = "192.168.1.10".parse().unwrap();
+        let out = shareable_local_addrs(&entries, Some(primary));
+        let visible: Vec<&str> = out
+            .iter()
+            .filter(|a| !a.hidden)
+            .map(|a| a.addr.as_str())
+            .collect();
+        assert_eq!(
+            visible,
+            vec!["192.168.1.10", "10.20.0.5", "100.64.0.1", "10.0.0.5"]
+        );
+        assert_eq!(out[1].name, "VLAN 20");
+        assert_eq!(interface_priority("VLAN 20"), 0);
+        // Every hidden row trails the visible block.
+        assert!(out[..visible.len()].iter().all(|a| !a.hidden));
+        let hidden: Vec<&str> = out
+            .iter()
+            .filter(|a| a.hidden)
+            .map(|a| a.addr.as_str())
+            .collect();
+        assert_eq!(hidden, vec!["172.22.192.1", "169.254.78.158", "fd00::5"]);
+        assert!(is_service_adapter("vEthernet (WSL (Hyper-V firewall))"));
+        assert!(is_service_adapter("VMware Network Adapter VMnet8"));
+        assert!(!is_service_adapter("VLAN 20"));
+        assert!(!is_service_adapter("Tailscale"));
+    }
+
+    #[test]
+    fn shareable_local_addrs_are_capped() {
+        let entries: Vec<(String, IpAddr)> = (0..12u8)
+            .map(|i| entry("Ethernet", &format!("10.0.{i}.5")))
+            .collect();
+        assert_eq!(
+            shareable_local_addrs(&entries, None).len(),
+            MAX_SHAREABLE_LOCAL_ADDRS
+        );
     }
 
     fn found(addr: &str, instance_id: &str) -> DiscoveredServer {

@@ -1,6 +1,7 @@
 fn main() {
     let commands: &[&str] = &[
         "local_ip",
+        "local_ips",
         "scan_lan",
         "host_start",
         "host_stop",

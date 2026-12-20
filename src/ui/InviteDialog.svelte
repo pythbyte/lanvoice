@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import RoomMark from './RoomMark.svelte';
+  import { ipc, type LocalInterfaceAddr } from '../core/ipc';
   import { settings } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
   import { closeInvite, hostInvite, inviteLink, setHostPublic, startHosting } from '../core/signaling';
@@ -15,6 +16,18 @@
   let note = $state('');
   let showDebug = $state(false);
   let publishPublic = $state(false);
+  // Id of the copy button that just succeeded ('code' | 'link' | an
+  // address value): the button itself flashes a check instead of a
+  // note at the bottom of the dialog.
+  let copiedId = $state('');
+  let copyTimer: number | undefined;
+  // Fresh interface list (every adapter the hosted server answers on:
+  // physical LAN, VPN, VLAN sub-interfaces), fetched on open so adapters
+  // brought up after hosting started are included. Rows the backend
+  // flags hidden (hypervisor/service adapters, APIPA, IPv6) stay behind
+  // the "show all interfaces" toggle until asked for.
+  let localIfaces = $state<LocalInterfaceAddr[]>([]);
+  let showAllIfaces = $state(false);
 
   async function createCode() {
     if (creating) return;
@@ -36,6 +49,7 @@
 
   function closeAccess() {
     closeInvite();
+    copiedId = '';
     note = 'Доступ по коду закрыт. Уже подключённые друзья остаются в комнате.';
   }
 
@@ -44,13 +58,66 @@
   const published = $derived(code ? !!$hostInvite?.public : publishPublic);
   const address = $derived($session.shareAddr || $session.addr);
 
-  onMount(() => dialog.showModal());
+  function withPort(ip: string, port: string): string {
+    if (!port) return ip;
+    return ip.includes(':') && !ip.startsWith('[') ? `[${ip}]:${port}` : `${ip}:${port}`;
+  }
 
-  async function copy(text: string, success: string) {
+  /** Join targets for the same-network section: local interface
+   * addresses with the room's port (the hosted server binds 0.0.0.0, so a
+   * guest in a VLAN/VPN segment reaches it via that segment's address).
+   * Backend-flagged hidden rows (hypervisor/service adapters, APIPA,
+   * IPv6) appear only once `showAllIfaces` is on. Falls back to the
+   * single session address when the fresh interface list is unavailable
+   * (browser dev, older build, non-host). */
+  const displayAddrs = $derived.by(() => {
+    const port = address.match(/:(\d+)$/)?.[1] ?? '';
+    const rows = localIfaces
+      .filter((a) => showAllIfaces || !a.hidden)
+      .map((a) => ({ name: a.name, value: withPort(a.addr, port) }));
+    if (address && !rows.some((r) => r.value === address)) {
+      rows.unshift({ name: '', value: address });
+    }
+    return rows;
+  });
+
+  /** Hidden rows not already shown via the session-address fallback. */
+  const hiddenIfaceCount = $derived.by(() => {
+    const port = address.match(/:(\d+)$/)?.[1] ?? '';
+    return localIfaces.filter(
+      (a) => a.hidden && withPort(a.addr, port) !== address
+    ).length;
+  });
+
+  onMount(() => {
+    dialog.showModal();
+    // Only the host's own interfaces are valid join targets; a guest's
+    // local adapters would point at the guest, not the room.
+    if ($session.hosting) {
+      void ipc
+        .localIps()
+        .then((list) => {
+          localIfaces = list;
+        })
+        .catch(() => undefined);
+    }
+  });
+
+  onDestroy(() => {
+    if (copyTimer !== undefined) window.clearTimeout(copyTimer);
+  });
+
+  async function copy(id: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      note = success;
+      copiedId = id;
+      if (copyTimer !== undefined) window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
+        copiedId = '';
+        copyTimer = undefined;
+      }, 1600);
     } catch {
+      copiedId = '';
       note = 'Не удалось скопировать. Выделите текст и нажмите Ctrl+C.';
     }
   }
@@ -66,6 +133,11 @@
 
 <dialog bind:this={dialog} {onclose} aria-labelledby="invite-label" onclick={outside}
   oncancel={(e) => { if (showDebug) { e.preventDefault(); showDebug = false; } }}>
+  <!-- Scrolling lives on this inner wrapper, not the dialog itself: the
+       dialog clips with overflow:hidden + its radius, and the scrollbar
+       sits inside the dialog padding instead of hugging (and poking past)
+       the frame's rounded corners. -->
+  <div class="win-scroll">
   <header>
     <RoomMark icon={$session.roomIcon} />
     <div>
@@ -81,15 +153,37 @@
         <div class="status"><i></i> Код активен</div>
         <div class="code">{code}</div>
         <div class="actions">
-          <button class="btn" onclick={() => copy(code, 'Код скопирован')}><Icon name="copy" size={15} />Код</button>
-          <button class="btn primary" onclick={() => copy(inviteLink(code), 'Ссылка скопирована')}>
-            <Icon name="link" size={16} />Копировать ссылку
+          <button
+            class="btn"
+            class:copied={copiedId === 'code'}
+            title="Скопировать код"
+            onclick={() => copy('code', code)}
+          >
+            {#if copiedId === 'code'}
+              <span class="check"><Icon name="check" size={15} /></span>Скопировано
+            {:else}
+              <Icon name="copy" size={15} />Код
+            {/if}
+          </button>
+          <button
+            class="btn primary"
+            class:copied={copiedId === 'link'}
+            title="Скопировать ссылку"
+            onclick={() => copy('link', inviteLink(code))}
+          >
+            {#if copiedId === 'link'}
+              <span class="check"><Icon name="check" size={16} /></span>Ссылка скопирована
+            {:else}
+              <Icon name="link" size={16} />Копировать ссылку
+            {/if}
           </button>
         </div>
-        <details>
-          <summary>Показать ссылку</summary>
-          <div class="selectable">{inviteLink(code)}</div>
-        </details>
+        <button class="revoke" onclick={closeAccess}>
+          <Icon name="lock" size={15} />Закрыть доступ по коду
+        </button>
+        <p class="revoke-hint">
+          Новые друзья не смогут войти по этому коду. Уже подключённые останутся в комнате.
+        </p>
       {:else}
         <h3><Icon name="globe" size={17} /> Через интернет</h3>
         <p>Отправьте другу ссылку или код. Его можно ввести на экране входа в LanVoice.</p>
@@ -129,16 +223,37 @@
     <p>Включён режим «Только локальная сеть». Для приглашений через интернет отключите его в настройках сети.</p>
   {/if}
 
-  {#if address}
-    <div class="local">
-      <div>
-        <p>В одной сети или VPN</p>
-        <strong class="selectable">{address}</strong>
-      </div>
-      <button class="btn small" title="Скопировать адрес" onclick={() => copy(address, 'Адрес скопирован')}>
-        <Icon name="copy" size={15} /> Адрес
-      </button>
-    </div>
+  {#if displayAddrs.length}
+    <section class="local-block">
+      <p class="local-title">В одной сети, VPN или VLAN</p>
+      {#each displayAddrs as a (a.value)}
+        <div class="local">
+          <div>
+            {#if a.name}<span class="iface">{a.name}</span>{/if}
+            <strong class="selectable">{a.value}</strong>
+          </div>
+          <button
+            class="btn small"
+            class:copied={copiedId === a.value}
+            title="Скопировать адрес"
+            onclick={() => copy(a.value, a.value)}
+          >
+            {#if copiedId === a.value}
+              <span class="check"><Icon name="check" size={15} /></span>Скопировано
+            {:else}
+              <Icon name="copy" size={15} /> Адрес
+            {/if}
+          </button>
+        </div>
+      {/each}
+      {#if hiddenIfaceCount}
+        <button class="btn small show-all" onclick={() => (showAllIfaces = !showAllIfaces)}>
+          {showAllIfaces
+            ? 'Скрыть лишние интерфейсы'
+            : `Показать все интерфейсы · ${hiddenIfaceCount}`}
+        </button>
+      {/if}
+    </section>
   {/if}
 
   {#if error}<div class="error" role="alert">{error}</div>{/if}
@@ -150,11 +265,11 @@
         <p>Проверьте код и пароль комнаты. В мобильных сетях и при строгом NAT может понадобиться TURN-сервер. Его можно указать в разделе «Настройки → Сеть».</p>
       </details>
     {/if}
-    {#if code}<button class="revoke" onclick={closeAccess}>Закрыть доступ по коду</button>{/if}
     {#if $debugKeyPresent && $settings.developerMode}
       <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
     {/if}
   </footer>
+  </div>
   {#if showDebug && $debugKeyPresent && $settings.developerMode}
     <P2pDebug onclose={() => (showDebug = false)} />
   {/if}
@@ -162,11 +277,15 @@
 
 <style>
   dialog {
-    width:min(456px, 94%); max-height:92%; overflow:auto; color:var(--text);
+    width:min(456px, 94%); max-height:92%; overflow:hidden;
+    display:flex; flex-direction:column; color:var(--text);
     background:var(--bg-elev); border:1px solid var(--border); border-radius:20px;
     padding:20px; box-shadow:0 18px 60px #0004;
   }
   dialog::backdrop { background:var(--backdrop); }
+  /* Scrolling itself is the shared .win-scroll pattern in theme.css
+     (inner area inset from the frame by the dialog padding); there is
+     nothing window-specific left to style here. */
   header, .actions, .visibility, footer, .status, .guest, .local, h3 {
     display:flex; gap:10px; align-items:center;
   }
@@ -177,9 +296,9 @@
   h3 { font-size:15px; }
   p, .room-name, .guest { color:var(--text-dim); font-size:13px; line-height:1.45; }
   .room-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .dismiss, .revoke { background:none; border:0; padding:6px; color:var(--text-dim); cursor:pointer; border-radius:9px; }
+  .dismiss { background:none; border:0; padding:6px; color:var(--text-dim); cursor:pointer; border-radius:9px; }
   .dismiss { display:grid; place-items:center; width:32px; height:32px; }
-  .dismiss:hover, .revoke:hover { background:var(--bg-hover); }
+  .dismiss:hover { background:var(--bg-hover); }
   .ticket {
     background:linear-gradient(120deg,var(--soft),color-mix(in srgb,var(--accent) 5%,var(--bg-elev)));
     border:1px solid color-mix(in srgb,var(--accent) 25%,var(--border)); padding:15px; border-radius:15px;
@@ -191,16 +310,59 @@
   .status { font-size:12px; color:var(--live); font-weight:600; gap:6px; }
   .status i { width:7px; height:7px; border-radius:50%; background:currentColor; }
   .code { text-align:center; font:700 33px/1.7 Consolas,monospace; letter-spacing:4px; user-select:all; }
-  .status-text, .ticket details { text-align:center; margin-top:9px; }
+  .status-text { text-align:center; margin-top:9px; }
   .visibility { margin-top:16px; font-size:14px; font-weight:600; cursor:pointer; }
   .visibility input { margin:0; }
   .privacy { margin:6px 0 0 25px; }
-  .local { border:1px solid var(--border); padding:10px 12px; border-radius:12px; margin-top:14px; background:var(--bg); }
+  .local-block { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+  .local-title { font-size:13px; color:var(--text-dim); }
+  .local { border:1px solid var(--border); padding:10px 12px; border-radius:12px; background:var(--bg); }
+  .iface {
+    display:block; font-size:11px; font-weight:600; color:var(--text-dim);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .show-all { align-self:flex-start; }
   .selectable { user-select:all; overflow-wrap:anywhere; font-size:14px; }
   .guests, .note, .error, footer { margin-top:12px; }
   summary { font-size:13px; color:var(--text-dim); cursor:pointer; }
   summary:hover, .note { color:var(--accent); }
   .guest, footer { justify-content:space-between; flex-wrap:wrap; overflow-wrap:anywhere; }
-  .revoke { color:var(--danger); font-size:13px; }
   footer:empty { display:none; }
+  /* Closing code access: a full-width danger button inside the code
+     ticket, so it cannot be mistaken for a secondary footer link. */
+  .revoke {
+    display:flex; align-items:center; justify-content:center; gap:8px; width:100%;
+    margin-top:14px; padding:10px 16px; border-radius:var(--radius); cursor:pointer;
+    border:1px solid color-mix(in srgb,var(--danger) 60%,transparent);
+    background:color-mix(in srgb,var(--danger) 12%,transparent);
+    color:var(--danger); font:inherit; font-size:14px; font-weight:700;
+    transition:background-color .15s ease,border-color .15s ease,transform .05s ease;
+  }
+  .revoke:hover {
+    background:color-mix(in srgb,var(--danger) 22%,transparent);
+    border-color:var(--danger);
+  }
+  .revoke:active { transform:scale(.985); }
+  .revoke-hint { text-align:center; font-size:12px; }
+  /* Copy feedback lives on the button itself: a live-tinted state with a
+     popping check, held briefly then faded back by the timer in copy(). */
+  .actions .btn, .local .btn { transition:background-color .18s ease,border-color .18s ease; }
+  .btn.copied {
+    border-color:var(--live);
+    background:color-mix(in srgb,var(--live) 18%,var(--bg-hover));
+  }
+  .btn.primary.copied {
+    border-color:var(--live);
+    background:color-mix(in srgb,var(--live) 35%,var(--accent));
+  }
+  .check { display:inline-flex; animation:copy-pop .28s cubic-bezier(.2,1.6,.4,1); }
+  @keyframes copy-pop {
+    0% { transform:scale(.4) rotate(-20deg); opacity:.4; }
+    60% { transform:scale(1.2) rotate(4deg); }
+    100% { transform:scale(1) rotate(0deg); opacity:1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .check { animation:none; }
+    .revoke:active { transform:none; }
+  }
 </style>

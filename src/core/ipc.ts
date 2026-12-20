@@ -41,6 +41,18 @@ export interface YtAudioStream {
   bitrate: number;
 }
 
+/** One local interface address a room guest can dial (the hosted server
+ * binds 0.0.0.0, so every adapter — physical LAN, VPN, VLAN sub-interface
+ * — answers). `name` is the OS adapter friendly name. */
+export interface LocalInterfaceAddr {
+  name: string;
+  addr: string;
+  /** Service/hypervisor adapters, APIPA and IPv6 rows: collapsed behind
+   * the invite dialog's "show all interfaces" toggle by default. Absent
+   * when talking to an older backend (treated as visible). */
+  hidden?: boolean;
+}
+
 export interface DiscoveredServer {
   room_icon?: string;
   addr: string;
@@ -138,6 +150,10 @@ const PROTOCOL_VERSION = 2;
 
 export const ipc = {
   localIp: () => invoke<string>('local_ip'),
+  /** All shareable local interface addresses (primary first, then
+   * virtual/VPN/VLAN adapters); read fresh so adapters brought up after
+   * hosting started still appear. Empty outside Tauri / on failure. */
+  localIps: () => invoke<LocalInterfaceAddr[]>('local_ips'),
   /** Whether a `debug.key` file sits next to the executable (see core/debug.ts). */
   debugKeyPresent: () => invoke<boolean>('debug_key_present'),
   /** Installed Windows font families (GDI enumeration, fonts.rs);

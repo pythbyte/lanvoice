@@ -1,7 +1,7 @@
 <script lang="ts">
   import { changeRoomIcon, createChannel, deleteChannel, joinChannel, openDmWith } from '../core/controller';
   import { hostInvite } from '../core/signaling';
-  import { channels, chatView, dmTarget, menu, peerStats, peers, session } from '../core/state';
+  import { channels, chatView, dmTarget, LONG_SERVER_NAME_CHARS, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import RoomIconPicker from './RoomIconPicker.svelte';
@@ -74,6 +74,10 @@
           : '')
   );
   const serverBlockIsCode = $derived(!!($hostInvite?.code || $session.inviteCode));
+  // A name longer than the sidebar block can hold moves up to the title
+  // bar (TitleBar's longServerName) — hide it here so it is not shown
+  // truncated in both places; the address/code below stays.
+  const showServerName = $derived($session.serverName.length <= LONG_SERVER_NAME_CHARS);
 
   async function copyValue(value: string) {
     try {
@@ -94,12 +98,14 @@
       <RoomMark icon={$session.roomIcon} />
     {/if}
     <div class="info">
-      <strong title={$session.serverName}>{$session.serverName || 'LanVoice'}</strong>
+      {#if showServerName}
+        <strong title={$session.serverName}>{$session.serverName || 'LanVoice'}</strong>
+      {/if}
       {#if serverBlockValue}
-        <button class="address" onclick={() => copyValue(serverBlockValue)}
+        <button class="address" class:prominent={!showServerName} onclick={() => copyValue(serverBlockValue)}
           title={serverBlockIsCode ? 'Скопировать код приглашения' : 'Скопировать адрес'}>
           <span>{copied ? 'Скопировано' : serverBlockValue}</span>
-          <Icon name={copied ? 'check' : 'copy'} size={13} />
+          <Icon name={copied ? 'check' : 'copy'} size={showServerName ? 13 : 16} />
         </button>
       {:else}
         <small>Локальная комната</small>
@@ -195,6 +201,9 @@
   .confirm .btn { display:inline-flex; }
   button:hover, .person.selected { background:var(--bg-hover); color:var(--text); }
   .address { color:var(--text-dim); font-size:12px; max-width:100%; margin-top:3px; gap:6px; }
+  /* Name moved up to the title bar: the address/code is now the only
+     line in the block, so it takes the heading's place at full size. */
+  .address.prominent { color:var(--text); font-size:15px; font-weight:600; margin-top:0; }
   .address:hover { color:var(--accent); background:none; }
   .heading { font-size:11px; text-transform:uppercase; letter-spacing:1px; font-weight:650; color:var(--text-dim); justify-content:space-between; padding:16px 12px 8px 19px; }
   .mini { flex:none; height:28px; width:28px; justify-content:center; }

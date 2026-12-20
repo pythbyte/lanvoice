@@ -643,6 +643,9 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* No scrollbar-gutter here (see .win-scroll in theme.css): a stable
+       gutter would shift every field left even on tabs that fit without
+       scrolling. The 6px paddings below stay symmetric instead. */
     display: flex;
     flex-direction: column;
     gap: 14px;

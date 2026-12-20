@@ -24,7 +24,10 @@
   import P2pDebug from './P2pDebug.svelte';
 
   let mode = $state<'join' | 'host'>('join');
-  let addr = $state($settings.lastAddr);
+  // Deliberately not persisted: the join field always starts empty
+  // (the in-memory recent-rooms list below is the way back to a
+  // previous address, not a prefilled input).
+  let addr = $state('');
   let port = $state($settings.hostPort);
   let password = $state('');
   let showPassword = $state(false);
@@ -279,9 +282,11 @@
       await joinByCode(roomCode);
       return;
     }
-    const target = mode === 'host' ? $settings.lastAddr : targetAddr;
+    // Hosting ignores the join address (the controller connects to the
+    // embedded server on 127.0.0.1:<port>), so only a join target is
+    // passed along — and, like the field above, it is not persisted.
+    const target = mode === 'host' ? '' : targetAddr;
     await updateSettings({
-      lastAddr: target,
       roomIcon: mode === 'host' ? roomIcon : $settings.roomIcon,
       hostPort: mode === 'host' ? port : $settings.hostPort,
       serverName: mode === 'host' ? serverName.trim() : $settings.serverName
@@ -299,6 +304,7 @@
 
 <div class="screen">
   <div class="card panel">
+    <div class="win-scroll stack">
     <h1>{mode === 'join' ? 'Куда подключиться?' : 'Создать комнату'}</h1>
 
     {#if inviteCode}
@@ -316,7 +322,7 @@
       </div>
     {/if}
 
-    <div class="tabs">
+    <div class="tabs" style:--tab-i={mode === 'join' ? 0 : 1}>
       <button class:active={mode === 'join'} disabled={busy || codeBusy} onclick={() => switchMode('join')}>Войти</button>
       <button class:active={mode === 'host'} disabled={busy || codeBusy} onclick={() => switchMode('host')}>Создать</button>
     </div>
@@ -545,6 +551,7 @@
       {#if busy || codeBusy}<span class="btn-spin" aria-hidden="true"></span>{/if}
       <span>{busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : selectedName ? `Войти · ${selectedName}` : 'Войти'}</span>
     </button>
+    </div>
   </div>
 
   {#if showDebug && $debugKeyPresent && $settings.developerMode}
@@ -568,8 +575,13 @@
     width: min(450px, 100%);
     border-radius: 20px;
     max-height: 100%;
-    overflow-y: auto;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow: hidden;
     padding: 20px;
+    display: flex;
+    flex-direction: column;
+  }
+  .stack {
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -578,9 +590,10 @@
   .as-host { padding:0; color:var(--accent); background:none; border:none; text-align:left; font-size:12px; cursor:pointer; }
   .as-host:hover { text-decoration:underline; }
   .destination { position:relative; display:block; }
-  .destination .input { height:54px; width:100%; padding:0 15px; font-size:19px; }
+  .destination .input { height:54px; width:100%; padding:0 15px; font-size:19px; text-align:center; }
   .examples {
-    position:absolute; inset:0 16px; display:grid; align-items:center; pointer-events:none;
+    position:absolute; inset:0 16px; display:grid; align-items:center; justify-items:center;
+    text-align:center; pointer-events:none;
     font-size:19px; letter-spacing:0.6px; font-variant-numeric:tabular-nums; color:var(--text-dim);
   }
   .examples span { grid-area:1/1; }
@@ -596,7 +609,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .examples span { animation:none; }
-    .examples { display:flex; flex-wrap:wrap; gap:10px; font-size:16px; }
+    .examples { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; font-size:16px; }
     .address-example { opacity:1; }
   }
   .entry-label { display: flex; justify-content: space-between; font-size: 13px; }
@@ -611,12 +624,29 @@
     gap: 5px;
   }
   .tabs {
+    /* Equal columns so the sliding pill can be positioned purely in
+       CSS: width is one column, (100% - padding 8px - gap 6px) / 2,
+       and each step shifts it by a column plus the 6px gap. Same
+       treatment as .seg::before in StageControls. */
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 6px;
     background: var(--side);
     padding: 4px;
     border-radius: var(--radius);
+    position: relative;
+  }
+  .tabs::before {
+    content: '';
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 14px) / 2);
+    border-radius: 8px;
+    background: var(--accent);
+    transform: translateX(calc(var(--tab-i, 0) * (100% + 6px)));
+    transition: transform 0.36s var(--ease-spring);
   }
   .tabs button {
     padding: 7px 8px;
@@ -631,9 +661,17 @@
     align-items: center;
     justify-content: center;
     white-space: nowrap;
+    position: relative;
+    color: var(--text-dim);
+    transition: color 0.22s ease;
   }
+  .tabs button:not(.active):hover {
+    color: var(--text);
+  }
+  /* The active state is the sliding pill (.tabs::before), not the
+     button's own background — keep the accent text colour only. */
   .tabs button.active {
-    background: var(--accent);
+    background: transparent;
     color: var(--accent-text);
   }
   .section-head {

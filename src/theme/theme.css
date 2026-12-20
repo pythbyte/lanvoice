@@ -497,14 +497,29 @@ textarea {
   color: inherit;
 }
 
+/* Reference scrollbar for the whole app (single source of truth —
+   components must not redefine it): a floating pill thumb on a
+   transparent track. The transparent thumb border with
+   background-clip: padding-box insets the visible pill inside its
+   track, so it never touches the edges/corners of its container. */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 4px;
+  background-color: var(--border);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .btn {
@@ -1088,7 +1103,53 @@ input[type='checkbox']:checked::after {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-dim);
+  /* background-color only: the shorthand would reset background-clip and
+     let the pill fill its whole track again. */
+  background-color: var(--accent);
+}
+
+/* Framed windows below are column-flex containers (for .win-scroll),
+   but an author `display: flex` beats the UA stylesheet's
+   `dialog:not([open]) { display: none }` regardless of specificity —
+   without this guard, always-mounted dialogs (conversations, room icon
+   picker) would render in the page flow while closed. Restore it. */
+dialog:not([open]) {
+  display: none !important;
+}
+
+/* Reference scrolling for framed windows (pattern from InviteDialog):
+   the frame itself gets overflow:hidden and keeps the padding/radius,
+   while an inner .win-scroll does the actual scrolling — so the global
+   pill thumb sits inset from the frame and can never poke out past its
+   rounded corners. Frame must be a column flex container capped by
+   max-height so this child can shrink and scroll, with right padding
+   greater than the 10px scrollbar width (all current frames: 14px+).
+   No `scrollbar-gutter: stable`: it reserves the gutter even when
+   nothing overflows, so right-aligned/centred content sat shifted
+   left (right inset grew by the gutter on top of padding-right).
+   Instead the negative margin extends the scroller 10px into the
+   frame's right padding, cancelling padding-right while no scrollbar
+   is shown (content aligns with the frame padding, centred text is
+   centred); when a scrollbar does appear it occupies that extended
+   strip over the frame padding and padding-right keeps content off
+   the thumb — at the price of the usual one-time 10px narrowing when
+   overflow starts, same as the chat feed / channel list.
+   The 6px side / 4px block insets on top of that are breathing room
+   for effects that paint outside a child's box: the hover lift
+   (translateY(-1px)) on icon buttons and the focus glow (spread 3px)
+   on inputs were clipped flush against the scroller's edges (close
+   buttons in Mixer/Переписки, fields on the connect screen) — the
+   same reason Settings' .content pads by 6px. Right padding is the
+   10px scrollbar strip plus the 6px breathing room, so a focus ring
+   never lands under the thumb either; with the -10px margin the two
+   side insets stay symmetric (6px each) while no scrollbar shows. */
+.win-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 4px 16px 4px 6px;
+  margin-right: -10px;
 }
 
 .btn:hover:not(:disabled) {

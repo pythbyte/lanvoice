@@ -43,6 +43,7 @@
       onkeydown={(e) => e.key === 'Escape' && dismiss()}
       tabindex="-1"
     >
+      <div class="win-scroll stack">
       <div class="head">
         <h2>{$appUpdate.force ? 'Требуется обновление' : 'Доступно обновление'}</h2>
         <button class="icon-btn small" title="Закрыть" onclick={dismiss}>
@@ -76,6 +77,7 @@
           {$appUpdate.force ? 'Продолжить без обновления' : 'Позже'}
         </button>
       </div>
+      </div>
     </div>
   </div>
 {/if}
@@ -93,8 +95,13 @@
   .modal {
     width: min(440px, 100%);
     max-height: 92vh;
-    overflow-y: auto;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow: hidden;
     padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+  }
+  .stack {
     display: flex;
     flex-direction: column;
     gap: 12px;

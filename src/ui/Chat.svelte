@@ -726,7 +726,8 @@
   // count unseen messages and offer a jump button instead of yanking the
   // scroll position away from history being read. The button appears
   // whenever the reader is away from the bottom — with the counter when
-  // new messages arrived below, plain ('К последним') otherwise.
+  // new messages arrived below, plain ('К последним') otherwise. The one
+  // exception is my own message: sending it always puts me at the end.
   let stick = $state(true);
   let belowUnread = $state(0);
 
@@ -763,10 +764,23 @@
     if (count === shown) return;
     const added = shown < 0 ? 0 : count - shown;
     const firstAdded = added > 0 && shown >= 0 ? scopedFeed[shown] : undefined;
+    // My own message (sent here or pasted/dropped in) always lands at the
+    // end, even when I had scrolled up to read history; somebody else's
+    // only bumps the counter below.
+    const ownAdded =
+      added > 0 &&
+      scopedFeed
+        .slice(shown)
+        .some((e) => (e.kind === 'chat' ? isMine(e.item) : e.item.direction === 'out'));
     shown = count;
-    // First message landing below a scrolled-up reader becomes the
-    // 'Новые сообщения' divider until the reader catches up.
-    if (!stick && firstAdded && !newFromKey) newFromKey = firstAdded.key;
+    if (ownAdded) {
+      stick = true;
+      newFromKey = null;
+    } else if (!stick && firstAdded && !newFromKey) {
+      // First message landing below a scrolled-up reader becomes the
+      // 'Новые сообщения' divider until the reader catches up.
+      newFromKey = firstAdded.key;
+    }
     void tick().then(() => {
       if (!box || showSearch) return;
       if (stick) {
@@ -849,6 +863,9 @@
           ? await sendDirect(composerTarget, value, reply)
           : await sendChat(value, reply);
       if (!ok) return;
+      // Sending puts me at the end right away (stick stays on for the
+      // echo landing in the feed, which scrolls again — see above).
+      jumpToBottom();
       if (quoted && replies[key]?.id === quoted.id) delete replies[key];
       if (sticker) pickerOpen = false;
       else if (drafts[key] === value) {
@@ -937,9 +954,10 @@
   {/if}
 
   <dialog class="conversations" bind:this={conversations} aria-label="Переписки" onclose={() => (showChats = false)}>
+    <div class="win-scroll">
     <header>
       <strong>Переписки</strong>
-      <button class="action" title="Закрыть" onclick={() => conversations.close()}><Icon name="close" size={17} /></button>
+      <button class="icon-btn small" title="Закрыть" aria-label="Закрыть" onclick={() => conversations.close()}><Icon name="close" size={16} /></button>
     </header>
     <button class="user-hit" onclick={() => { showChats = false; backToChannel(); }}>
       <Icon name="hash" size={20} /><span class="user-name">{currentChannelName}</span>
@@ -956,6 +974,7 @@
     {:else}
       <p class="dim">Пока в комнате только вы.</p>
     {/each}
+    </div>
   </dialog>
 
   {#if view === 'channel' && !showSearch}
@@ -1279,7 +1298,9 @@
   .action .scope-badge { position:absolute; top:-6px; right:-4px; }
   .invite-toast { position:absolute; top:calc(100% + 6px); padding:8px; z-index:4; color:var(--live); font-size:12px; }
   .conversations {
-    width:min(390px,90%); max-height:80%; padding:15px; border-radius:18px; overflow:auto;
+    width:min(390px,90%); max-height:80%; padding:15px; border-radius:18px;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow:hidden; display:flex; flex-direction:column;
     color:var(--text); background:var(--bg-elev); border:1px solid var(--border);
     box-shadow:0 16px 42px #0005;
   }

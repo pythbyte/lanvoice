@@ -14,6 +14,7 @@
 </script>
 
 <div class="sheet panel" out:sheetOut|global={{ duration: 220 }}>
+  <div class="win-scroll stack">
   <div class="head">
     <b>Выберите оформление</b>
     <button class="icon-btn small" title="Закрыть" onclick={dismiss}>
@@ -59,6 +60,7 @@
     <button class="btn primary" onclick={dismiss}>Готово</button>
     <button class="btn" onclick={dismiss}>Позже</button>
   </div>
+  </div>
 </div>
 
 <style>
@@ -73,12 +75,17 @@
     /* Safety net for very short windows only: the compact sizing below
        (4-column grid, tighter cards) fits a full-size window without
        scrolling. */
-    overflow-y: auto;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow: hidden;
     padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
     box-shadow: 0 14px 44px rgba(0, 0, 0, 0.45);
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
   .head {
     display: flex;

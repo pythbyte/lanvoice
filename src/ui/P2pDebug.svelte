@@ -57,6 +57,7 @@
     onkeydown={(e) => e.key === 'Escape' && onclose()}
     tabindex="-1"
   >
+    <div class="win-scroll stack">
     <div class="head">
       <h2>Диагностика P2P</h2>
       <button class="icon-btn small" title="Закрыть" onclick={onclose}>
@@ -87,6 +88,7 @@
         <span class="dim small-text">{copied}</span>
       {/if}
     </div>
+    </div>
   </div>
 </div>
 
@@ -103,8 +105,13 @@
   .modal {
     width: min(720px, 100%);
     max-height: 92vh;
-    overflow-y: auto;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow: hidden;
     padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+  }
+  .stack {
     display: flex;
     flex-direction: column;
     gap: 12px;

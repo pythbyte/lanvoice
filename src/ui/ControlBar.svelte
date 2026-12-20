@@ -154,6 +154,7 @@
             if (e.key !== 'Escape') e.stopPropagation();
           }}
         >
+          <div class="win-scroll stack">
           <div class="pop-title">Трансляция экрана</div>
 
           <label>
@@ -217,6 +218,7 @@
           <div class="pop-actions">
             <button class="btn small" onclick={() => (showStreamMenu = false)}>Отмена</button>
             <button class="btn small primary" onclick={startStream}>Начать трансляцию</button>
+          </div>
           </div>
         </div>
       {/if}
@@ -286,32 +288,72 @@
   }
   .profile, .group, .stage-center { display:flex; align-items:center; gap:8px; }
   .profile {
-    flex:1; min-width:0; border:0; background:none; cursor:pointer;
+    flex:1 1 0%; min-width:0; border:0; background:none; cursor:pointer;
     text-align:left; padding:3px; gap:12px;
+    /* Spring (see .has-stage below): the profile's flex share is the
+       space that pushes the mic group toward the centre when there is
+       no stage; the transition glides it back to the corner. */
+    transition:
+      flex-grow 0.5s var(--ease-out),
+      flex-basis 0.5s var(--ease-out);
   }
   .profile:hover strong { color:var(--accent); }
   .profile span { min-width:0; }
   strong, small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   small { color:var(--live); margin-top:3px; font-size:11.5px; }
   small.off { color:var(--text-dim); }
-  .right { flex:1; justify-content:flex-end; }
+  .right {
+    flex:1 1 0%; justify-content:flex-end;
+    transition:
+      flex-grow 0.5s var(--ease-out),
+      flex-basis 0.5s var(--ease-out);
+  }
+  /* Centre slot for the stage controls. Always mounted at width 0
+     (display:none would make flex-grow snap instead of glide), with
+     a negative right margin cancelling one container gap so the
+     empty slot does not sandwich two gaps into the mic/right spacing
+     while closed — the pre-Renew bar solved the same hole with
+     margins on the groups. */
+  .stage-center {
+    flex:0 1 0%; min-width:0; justify-content:center;
+    margin-right:-14px;
+    transition:
+      flex-grow 0.5s var(--ease-out),
+      flex-basis 0.5s var(--ease-out),
+      margin-right 0.5s var(--ease-out);
+  }
+  .bar.narrow .stage-center { margin-right:-8px; }
+  .bar.tiny .stage-center { margin-right:-6px; }
   .icon-btn { width:42px; height:42px; border-radius:13px; background:var(--surface); }
   .icon-btn:hover { background:var(--bg-hover); }
   .icon-btn.active { color:var(--accent); background:var(--soft); }
   .icon-btn.danger { color:var(--danger); background:color-mix(in srgb,var(--danger) 12%,var(--side)); border-color:transparent; }
   .icon-btn.danger:hover { border-color:var(--danger); }
   .icon-btn.leave-btn { width:auto; gap:8px; font-weight:600; padding:0 13px; font-size:13px; }
-  .has-stage .profile, .has-stage .right { flex:0 1 auto; }
-  .has-stage .profile span { display:none; }
-  .has-stage .stage-center { flex:1; justify-content:center; }
-  .bar:not(.has-stage) .stage-center, .narrow .profile span, .narrow .leave-btn span { display:none; }
+  /* Stage open: the springs collapse into the centre slot — the
+     profile narrows to the avatar alone (its basis is the avatar box,
+     36px + 3px padding each side; the name span truncates away as
+     the width animates instead of vanishing), the mic group glides
+     left toward it, the stage controls grow into the middle, and
+     the right group stays pinned to the right edge (its 240px basis
+     leaves the slack to the centre slot; buttons justify to the
+     edge, so extra basis is invisible). Closing reverses all of it:
+     the mic group — mixer last — glides back right to the centre
+     cluster. */
+  .has-stage .profile { flex:0 1 42px; }
+  .has-stage .right { flex:0 1 240px; }
+  .bar.has-stage .stage-center { flex-grow:1; margin-right:0; }
+  .narrow .profile span, .narrow .leave-btn span { display:none; }
   .bar.narrow { gap:8px; padding:10px; }
   .narrow .icon-btn { width:38px; height:38px; padding:0; }
   .narrow .group { gap:5px; }
   .tiny .profile { display:none; }
   .bar.tiny { flex-wrap:wrap; justify-content:center; gap:6px; }
   .tiny .icon-btn { width:34px; height:34px; }
-  .tiny .stage-center { order:-1; flex-basis:100%; }
+  .tiny.has-stage .stage-center { order:-1; flex-basis:100%; }
+  /* Wrapped layout: the fixed 240px right basis would crowd the row;
+     the group's own width is the right size there. */
+  .tiny.has-stage .right { flex-basis:auto; }
   .swap {
     display: inline-grid;
     place-items: center;
@@ -334,12 +376,17 @@
     width: 300px;
     max-width: calc(100vw - 24px);
     max-height: calc(100% + var(--popover-room, 340px));
-    overflow-y: auto;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow: hidden;
     padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
   .pop-title {
     font-weight: 600;

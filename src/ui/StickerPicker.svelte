@@ -110,6 +110,8 @@
   }
   .picker-body {
     overflow-y: auto;
+    /* No stable gutter (see .win-scroll in theme.css): it would keep a
+       phantom scrollbar strip on the right even when everything fits. */
     padding: 8px 10px 10px;
   }
   .pack-name {

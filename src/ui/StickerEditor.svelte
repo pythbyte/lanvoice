@@ -457,6 +457,8 @@
     padding: 10px;
     gap: 10px;
     overflow-y: auto;
+    /* No stable gutter (see .win-scroll in theme.css): phantom strip
+       on the right even when the pack list fits without scrolling. */
   }
   .pack-list {
     display: flex;
@@ -514,6 +516,7 @@
     flex: 1;
     min-width: 0;
     overflow-y: auto;
+    /* No stable gutter (see .win-scroll in theme.css). */
     padding: 12px 14px;
     display: flex;
     flex-direction: column;

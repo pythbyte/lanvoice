@@ -197,6 +197,7 @@
 
 <div class="screen">
   <div class="card panel">
+    <div class="win-scroll stack">
     <div class="head">
       <h1>LanVoice</h1>
       <span class="dim">
@@ -462,6 +463,7 @@
         </aside>
       {/if}
     </div>
+    </div>
   </div>
 
   <!-- While getUserMedia is pending, the native WebView2 permission
@@ -498,8 +500,13 @@
     margin: auto 0;
     width: min(680px, 100%);
     max-height: 100%;
-    overflow-y: auto;
+    /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
+    overflow: hidden;
     padding: 20px;
+    display: flex;
+    flex-direction: column;
+  }
+  .stack {
     display: flex;
     flex-direction: column;
     gap: 14px;

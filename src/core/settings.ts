@@ -15,7 +15,6 @@ export interface Settings {
   name: string;
   avatar: string | null;
   about: string;
-  lastAddr: string;
   hostPort: number;
   micId: string;
   speakerId: string;
@@ -135,7 +134,6 @@ const defaults: Settings = {
   name: 'User',
   avatar: null,
   about: '',
-  lastAddr: '',
   hostPort: 7777,
   micId: '',
   speakerId: '',
@@ -217,7 +215,6 @@ function load(): Settings {
       name: str('name'),
       avatar: safeAvatar(raw.avatar),
       about: str('about'),
-      lastAddr: str('lastAddr'),
       hostPort: Math.round(num('hostPort', 1, 65_535)),
       micId: str('micId'),
       speakerId: str('speakerId'),

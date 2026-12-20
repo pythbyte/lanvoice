@@ -57,6 +57,7 @@
 </button>
 
 <dialog bind:this={dialog} aria-label="Иконка комнаты" oncancel={(e) => { if (busy) e.preventDefault(); }}>
+  <div class="win-scroll">
   <h2>Иконка комнаты</h2>
   <div class="sample"><RoomMark icon={draft} /></div>
   <p>Выберите PNG, JPEG или WebP до 8 МБ. В центре картинки вырежем квадрат. Иконку увидят участники и те, кому доступен сервер в списке.</p>
@@ -70,13 +71,17 @@
     <button class="btn" disabled={busy} onclick={() => dialog.close()}>Отмена</button>
     <button class="btn primary" disabled={busy || draft === icon} onclick={apply}>Сохранить</button>
   </div>
+  </div>
 </dialog>
 
 <style>
   .edit { position:relative; display:flex; gap:14px; align-items:center; background:none; padding:0; border:0; color:var(--accent); font-size:13px; cursor:pointer; }
   .edit:hover span { text-decoration:underline; }
-  i { position:absolute; left:21px; bottom:-2px; display:grid; place-items:center; background:var(--accent); color:var(--accent-text); width:18px; height:18px; border-radius:50%; }
-  dialog { width:min(380px,92%); padding:20px; max-height:90%; color:var(--text); background:var(--bg-elev); border:1px solid var(--border); border-radius:18px; text-align:center; }
+  /* The pencil badge stays hidden until the avatar is hovered (or the
+     button is tabbed to) so it does not sit on the room mark at rest. */
+  i { position:absolute; left:21px; bottom:-2px; display:grid; place-items:center; background:var(--accent); color:var(--accent-text); width:18px; height:18px; border-radius:50%; opacity:0; transition:opacity .15s ease; }
+  .edit:hover i, .edit:focus-visible i { opacity:1; }
+  dialog { width:min(380px,92%); padding:20px; max-height:90%; overflow:hidden; display:flex; flex-direction:column; color:var(--text); background:var(--bg-elev); border:1px solid var(--border); border-radius:18px; text-align:center; }
   dialog::backdrop { background:var(--backdrop); }
   h2 { margin:0; font-size:18px; }
   .sample { display:grid; place-items:center; height:88px; }
