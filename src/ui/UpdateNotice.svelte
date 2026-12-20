@@ -5,6 +5,7 @@
   import { ms } from './motion';
   import { appUpdate } from '../core/state';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   // Server fallback when it sends no explicit download_url.
   const FALLBACK_DOWNLOAD_URL = 'https://github.com/pythbyte/lanvoice/releases/latest';
@@ -46,9 +47,7 @@
       <div class="win-scroll stack">
       <div class="head">
         <h2>{$appUpdate.force ? 'Требуется обновление' : 'Доступно обновление'}</h2>
-        <button class="icon-btn small" title="Закрыть" onclick={dismiss}>
-          <Icon name="close" size={16} />
-        </button>
+        <DialogCloseButton onclick={dismiss} />
       </div>
 
       {#if $appUpdate.force}
@@ -111,11 +110,6 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-  }
-  .head .icon-btn {
-    width: 36px;
-    height: 36px;
-    flex: none;
   }
   h2 {
     margin: 0;

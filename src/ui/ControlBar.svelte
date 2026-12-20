@@ -102,20 +102,17 @@
 <svelte:window bind:innerHeight={windowHeight} onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} />
 
 <div class="bar" class:has-stage={$stageVisible} class:narrow={width < ($stageVisible ? 1120 : 770)}
-  class:tiny={width < ($stageVisible ? 810 : 590)} bind:clientWidth={width}>
+  class:tiny={width < 590} class:stacked={width < 810} bind:clientWidth={width}>
   <button class="profile" title="Настройки профиля" onclick={() => onsettings(true)}>
     <Avatar name={$session.meName} src={$settings.avatar} speaking={$local.speaking} size={36} />
-    <span>
-      <strong>{$session.meName}</strong>
-      <small class:off={micOff}>{$session.serverMuted ? 'Отключён администратором' : !$local.micAvailable ? 'Нет микрофона' : micOff ? 'Микрофон выключен' : 'Микрофон включён'}</small>
-    </span>
+    <strong>{$session.meName}</strong>
   </button>
   <div class="group" style:--popover-room={Math.max(150, windowHeight / $settings.uiScale - 176) + 'px'}>
     <button
       class="icon-btn"
       class:danger={micOff}
       aria-pressed={micOff}
-      title={$session.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон'}
+      title={$session.serverMuted ? 'Микрофон отключён администратором' : !$local.micAvailable ? 'Нет микрофона' : 'Микрофон'}
       onclick={toggleMute}
     >
       {#key micOff}<span class="swap"><Icon name={micOff ? 'mic-off' : 'mic'} size={20} /></span>{/key}
@@ -223,9 +220,6 @@
         </div>
       {/if}
     </div>
-    <button class="icon-btn" title="Микшер" aria-label="Микшер" onclick={() => (showMixer = true)}>
-      <Icon name="mixer" size={20} />
-    </button>
   </div>
 
   <div class="stage-center">
@@ -233,6 +227,10 @@
       <StageControls compact={width < 1200} />
     {/if}
   </div>
+
+  <button class="icon-btn mixer" title="Микшер" aria-label="Микшер" onclick={() => (showMixer = true)}>
+    <Icon name="mixer" size={20} />
+  </button>
 
   <div class="group right">
     <button
@@ -283,10 +281,13 @@
     padding: 12px 18px;
     border-top: 1px solid var(--border);
     background: var(--bg-bar);
-    gap: 14px;
+    --bar-gap: 14px;
+    --media-gap: 8px;
+    gap: var(--bar-gap);
     flex: none;
   }
-  .profile, .group, .stage-center { display:flex; align-items:center; gap:8px; }
+  .profile, .group, .stage-center { display:flex; align-items:center; }
+  .group { gap:var(--media-gap); }
   .profile {
     flex:1 1 0%; min-width:0; border:0; background:none; cursor:pointer;
     text-align:left; padding:3px; gap:12px;
@@ -298,62 +299,43 @@
       flex-basis 0.5s var(--ease-out);
   }
   .profile:hover strong { color:var(--accent); }
-  .profile span { min-width:0; }
-  strong, small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  small { color:var(--live); margin-top:3px; font-size:11.5px; }
-  small.off { color:var(--text-dim); }
+  .profile strong { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .right {
     flex:1 1 0%; justify-content:flex-end;
     transition:
       flex-grow 0.5s var(--ease-out),
-      flex-basis 0.5s var(--ease-out);
+      margin-left 0.5s var(--ease-out);
   }
-  /* Centre slot for the stage controls. Always mounted at width 0
-     (display:none would make flex-grow snap instead of glide), with
-     a negative right margin cancelling one container gap so the
-     empty slot does not sandwich two gaps into the mic/right spacing
-     while closed — the pre-Renew bar solved the same hole with
-     margins on the groups. */
+  /* Keep the slot mounted so it can grow between the media buttons and
+     the mixer. When closed, reduce the two bar gaps to a single button gap. */
   .stage-center {
     flex:0 1 0%; min-width:0; justify-content:center;
-    margin-right:-14px;
+    margin-right:calc(var(--media-gap) - 2 * var(--bar-gap));
     transition:
       flex-grow 0.5s var(--ease-out),
       flex-basis 0.5s var(--ease-out),
       margin-right 0.5s var(--ease-out);
   }
-  .bar.narrow .stage-center { margin-right:-8px; }
-  .bar.tiny .stage-center { margin-right:-6px; }
   .icon-btn { width:42px; height:42px; border-radius:13px; background:var(--surface); }
   .icon-btn:hover { background:var(--bg-hover); }
   .icon-btn.active { color:var(--accent); background:var(--soft); }
   .icon-btn.danger { color:var(--danger); background:color-mix(in srgb,var(--danger) 12%,var(--side)); border-color:transparent; }
   .icon-btn.danger:hover { border-color:var(--danger); }
   .icon-btn.leave-btn { width:auto; gap:8px; font-weight:600; padding:0 13px; font-size:13px; }
-  /* Stage open: the springs collapse into the centre slot — the
-     profile narrows to the avatar alone (its basis is the avatar box,
-     36px + 3px padding each side; the name span truncates away as
-     the width animates instead of vanishing), the mic group glides
-     left toward it, the stage controls grow into the middle, and
-     the right group stays pinned to the right edge (its 240px basis
-     leaves the slack to the centre slot; buttons justify to the
-     edge, so extra basis is invisible). Closing reverses all of it:
-     the mic group — mixer last — glides back right to the centre
-     cluster. */
+  /* As the profile and right group give their spare width to the stage,
+     media controls move left and the mixer moves right. */
   .has-stage .profile { flex:0 1 42px; }
-  .has-stage .right { flex:0 1 240px; }
+  .has-stage .right { flex-grow:0; margin-left:calc(var(--media-gap) - var(--bar-gap)); }
   .bar.has-stage .stage-center { flex-grow:1; margin-right:0; }
-  .narrow .profile span, .narrow .leave-btn span { display:none; }
-  .bar.narrow { gap:8px; padding:10px; }
+  .narrow .profile strong, .narrow .leave-btn span { display:none; }
+  .bar.narrow { --bar-gap:8px; --media-gap:5px; padding:10px; }
   .narrow .icon-btn { width:38px; height:38px; padding:0; }
-  .narrow .group { gap:5px; }
   .tiny .profile { display:none; }
-  .bar.tiny { flex-wrap:wrap; justify-content:center; gap:6px; }
+  .bar.tiny { --bar-gap:6px; flex-wrap:wrap; justify-content:center; }
   .tiny .icon-btn { width:34px; height:34px; }
-  .tiny.has-stage .stage-center { order:-1; flex-basis:100%; }
-  /* Wrapped layout: the fixed 240px right basis would crowd the row;
-     the group's own width is the right size there. */
-  .tiny.has-stage .right { flex-basis:auto; }
+  .bar.has-stage.stacked { flex-wrap:wrap; }
+  .stacked.has-stage .stage-center { order:-1; flex-basis:100%; }
+  .stacked.has-stage .mixer { margin-left:auto; }
   .swap {
     display: inline-grid;
     place-items: center;

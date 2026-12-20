@@ -18,10 +18,11 @@
   import { debugKeyPresent } from '../core/debug';
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor, session } from '../core/state';
-  import { themes } from '../theme/themes';
+  import ThemePicker from './ThemePicker.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   type Tab = 'profile' | 'audio' | 'keys' | 'look' | 'net';
 
@@ -150,9 +151,7 @@
   >
     <div class="head">
       <h2>{profileOnly ? 'Профиль' : 'Настройки'}</h2>
-      <button class="icon-btn small" title="Закрыть" aria-label="Закрыть" onclick={onclose}>
-        <Icon name="close" size={16} />
-      </button>
+      <DialogCloseButton onclick={onclose} />
     </div>
 
     {#if !profileOnly}
@@ -542,18 +541,7 @@
             />
           </label>
         </div>
-        <div class="themes">
-          {#each themes as t (t.id)}
-            <button class="theme" class:sel={$settings.theme === t.id} onclick={() => updateSettings({ theme: t.id })}>
-              <span class="preview">
-                <span style:background={t.preview[0]}></span>
-                <span style:background={t.preview[1]}></span>
-                <span style:background={t.preview[2]}></span>
-              </span>
-              <span>{t.label}</span><small class="scheme">{t.scheme}</small>
-            </button>
-          {/each}
-        </div>
+        <ThemePicker selected={$settings.theme} onselect={(theme) => updateSettings({ theme })} />
         {#if experimentalOn}
           <div class="box">
             <label>
@@ -753,39 +741,5 @@
     width: 2px;
     margin-left: -1px;
     background: var(--danger);
-  }
-  .themes {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 10px;
-  }
-  .theme {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px;
-    text-align: left;
-    border: 2px solid var(--border);
-    background: var(--bg-input);
-    border-radius: var(--radius);
-    cursor: pointer;
-  }
-  .scheme {
-    position:absolute; top:10px; right:10px; font-size:10px; line-height:16px;
-    color:#fff; background:#111827cb; border-radius:5px; padding-inline:5px;
-  }
-  .theme:hover {
-    border-color: var(--text-dim);
-  }
-  .theme.sel {
-    border-color: var(--accent);
-  }
-  .preview {
-    display: grid;
-    grid-template-columns: 2fr 2fr 1fr;
-    height: 34px;
-    border-radius: 6px;
-    overflow: hidden;
   }
 </style>

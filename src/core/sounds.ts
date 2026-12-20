@@ -1,136 +1,119 @@
 import { settings } from './settings';
+import connect from '../assets/ui-sounds/connect.wav?no-inline';
+import disconnect from '../assets/ui-sounds/disconnect.wav?no-inline';
+import join from '../assets/ui-sounds/join.wav?no-inline';
+import leave from '../assets/ui-sounds/leave.wav?no-inline';
+import message from '../assets/ui-sounds/message.wav?no-inline';
+import direct from '../assets/ui-sounds/direct.wav?no-inline';
+import file from '../assets/ui-sounds/file.wav?no-inline';
+import streamStart from '../assets/ui-sounds/stream-start.wav?no-inline';
+import streamStop from '../assets/ui-sounds/stream-stop.wav?no-inline';
+import cameraStart from '../assets/ui-sounds/camera-start.wav?no-inline';
+import cameraStop from '../assets/ui-sounds/camera-stop.wav?no-inline';
+import channelSwitch from '../assets/ui-sounds/channel-switch.wav?no-inline';
 
-export type SoundKind =
-  | 'connect'
-  | 'disconnect'
-  | 'join'
-  | 'leave'
-  | 'message'
-  | 'direct'
-  | 'file'
-  | 'streamStart'
-  | 'streamStop'
-  | 'cameraStart'
-  | 'cameraStop'
-  | 'channelSwitch';
+const SOUND_URLS = {
+  connect, disconnect, join, leave, message, direct, file,
+  streamStart, streamStop, cameraStart, cameraStop, channelSwitch
+};
+export type SoundKind = keyof typeof SOUND_URLS;
 
-// Synthesized UI sounds (no audio assets): short oscillator motifs through
-// a dedicated AudioContext, independent of the mic processing engine.
-let ctx: AudioContext | null = null;
+const REPEAT_DELAY = 300;
+const decoded = new Map<SoundKind, Promise<AudioBuffer | null>>();
 const lastPlayed = new Map<SoundKind, number>();
 
-function ensureCtx(): AudioContext | null {
+// UI sounds have their own output, independent of the call audio and mic.
+let audio: { context: AudioContext; input: DynamicsCompressorNode; output: GainNode } | undefined;
+let suppressed = false;
+
+function syncVolume(): void {
+  if (!audio) return;
+  const { soundsEnabled, soundVolume } = settings.get();
+  audio.output.gain.value = soundsEnabled && !suppressed ? soundVolume : 0;
+}
+
+settings.subscribe(syncVolume);
+
+function ensureAudio(): AudioContext | null {
   try {
-    if (!ctx) ctx = new AudioContext();
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
-    return ctx;
+    if (!audio) {
+      const context = new AudioContext();
+      // Leave individual cues uncompressed and tame simultaneous events.
+      const compressor = context.createDynamicsCompressor();
+      compressor.threshold.value = -8;
+      compressor.knee.value = 4;
+      compressor.ratio.value = 8;
+      compressor.attack.value = 0.002;
+      compressor.release.value = 0.09;
+      const output = context.createGain();
+      compressor.connect(output);
+      output.connect(context.destination);
+      audio = { context, input: compressor, output };
+      syncVolume();
+    }
+    if (audio.context.state === 'suspended') void audio.context.resume().catch(() => undefined);
+    return audio.context;
   } catch {
     return null;
   }
 }
 
-/** Create/resume the context during a user gesture (connect click), so
- * later event sounds are not stuck suspended by autoplay policies. */
+
+function loadSound(context: AudioContext, kind: SoundKind): Promise<AudioBuffer | null> {
+  const cached = decoded.get(kind);
+  if (cached) return cached;
+
+  const pending = fetch(SOUND_URLS[kind])
+    .then((response) => {
+      if (!response.ok) throw new Error(`Sound request failed: ${response.status}`);
+      return response.arrayBuffer();
+    })
+    .then((data) => context.decodeAudioData(data))
+    .catch(() => {
+      decoded.delete(kind);
+      return null;
+    });
+  decoded.set(kind, pending);
+  return pending;
+}
+
+/** Resume from the connect gesture and warm the sound cache before room events arrive. */
 export function unlockSounds(): void {
-  ensureCtx();
+  const context = ensureAudio();
+  if (!context || !settings.get().soundsEnabled) return;
+  for (const kind of Object.keys(SOUND_URLS) as SoundKind[]) void loadSound(context, kind);
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', () => {
-    if (ctx?.state === 'suspended') void ctx.resume().catch(() => undefined);
+    if (audio?.context.state === 'suspended') void audio.context.resume().catch(() => undefined);
   });
 }
 
-interface Note {
-  freq: number;
-  delay: number;
-  dur: number;
-  type?: OscillatorType;
-  slide?: number;
-}
-
-const MOTIFS: Record<SoundKind, Note[]> = {
-  connect: [
-    { freq: 523.25, delay: 0, dur: 0.16, type: 'triangle' },
-    { freq: 659.25, delay: 0.09, dur: 0.16, type: 'triangle' },
-    { freq: 783.99, delay: 0.18, dur: 0.24, type: 'triangle' }
-  ],
-  disconnect: [
-    { freq: 783.99, delay: 0, dur: 0.16, type: 'triangle' },
-    { freq: 659.25, delay: 0.1, dur: 0.16, type: 'triangle' },
-    { freq: 523.25, delay: 0.2, dur: 0.26, type: 'triangle' }
-  ],
-  join: [
-    { freq: 739.99, delay: 0, dur: 0.12 },
-    { freq: 987.77, delay: 0.07, dur: 0.16 }
-  ],
-  leave: [
-    { freq: 987.77, delay: 0, dur: 0.12 },
-    { freq: 739.99, delay: 0.07, dur: 0.16 }
-  ],
-  message: [
-    { freq: 880, delay: 0, dur: 0.1 },
-    { freq: 1174.66, delay: 0.07, dur: 0.14 }
-  ],
-  direct: [
-    { freq: 1046.5, delay: 0, dur: 0.1 },
-    { freq: 1318.51, delay: 0.07, dur: 0.16 }
-  ],
-  file: [
-    { freq: 1318.51, delay: 0, dur: 0.1 },
-    { freq: 1046.5, delay: 0.08, dur: 0.1 },
-    { freq: 1567.98, delay: 0.16, dur: 0.18 }
-  ],
-  streamStart: [{ freq: 440, delay: 0, dur: 0.3, type: 'sine', slide: 880 }],
-  streamStop: [{ freq: 880, delay: 0, dur: 0.3, type: 'sine', slide: 440 }],
-  cameraStart: [{ freq: 659.25, delay: 0, dur: 0.18, type: 'sine', slide: 987.77 }],
-  cameraStop: [{ freq: 987.77, delay: 0, dur: 0.18, type: 'sine', slide: 659.25 }],
-  // We ourselves moved to another channel: short low two-note blip,
-  // distinct from the (higher, sine) join/leave motifs of other peers.
-  channelSwitch: [
-    { freq: 392, delay: 0, dur: 0.09, type: 'triangle' },
-    { freq: 523.25, delay: 0.06, dur: 0.12, type: 'triangle' }
-  ]
-};
-
-// While the local user shares their screen WITH system audio, the
-// loopback capture would transmit these UI blips to every viewer. The
-// controller suppresses them for the duration of such a share (the app's
-// own playback mix is still subtracted from the share by the audio
-// engine; UI sounds play through a separate context and cannot be
-// referenced sample-accurately, so they are simply not played).
-let suppressed = false;
-
+// System audio capture would send these sounds to viewers during a screen share.
 export function setLocalSoundsSuppressed(on: boolean): void {
   suppressed = on;
+  syncVolume();
 }
 
 export function playSound(kind: SoundKind): void {
-  if (suppressed) return;
-  const s = settings.get();
-  if (!s.soundsEnabled || s.soundVolume <= 0) return;
+  const { soundsEnabled, soundVolume } = settings.get();
+  if (suppressed || !soundsEnabled || soundVolume <= 0) return;
   const now = performance.now();
-  const last = lastPlayed.get(kind) ?? 0;
-  if (now - last < 300) return;
+  const last = lastPlayed.get(kind);
+  if (last !== undefined && now - last < REPEAT_DELAY) return;
+
+  const context = ensureAudio();
+  if (!context) return;
   lastPlayed.set(kind, now);
-  const ac = ensureCtx();
-  if (!ac) return;
-  const master = ac.createGain();
-  master.gain.value = s.soundVolume * 0.5;
-  master.connect(ac.destination);
-  for (const note of MOTIFS[kind]) {
-    const t0 = ac.currentTime + note.delay;
-    const osc = ac.createOscillator();
-    osc.type = note.type ?? 'sine';
-    osc.frequency.setValueAtTime(note.freq, t0);
-    if (note.slide) osc.frequency.exponentialRampToValueAtTime(note.slide, t0 + note.dur);
-    const gain = ac.createGain();
-    gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(0.9, t0 + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + note.dur);
-    osc.connect(gain);
-    gain.connect(master);
-    osc.start(t0);
-    osc.stop(t0 + note.dur + 0.05);
-  }
+  void loadSound(context, kind).then((buffer) => {
+    // A slow load or blocked autoplay should never play a stale notification.
+    if (!buffer || context.state !== 'running' || performance.now() - now >= REPEAT_DELAY) return;
+    if (!audio || audio.output.gain.value <= 0) return;
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.input);
+    source.onended = () => source.disconnect();
+    source.start();
+  }).catch(() => undefined);
 }

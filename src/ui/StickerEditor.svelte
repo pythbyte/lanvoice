@@ -24,6 +24,7 @@
     type LocalStickerPack
   } from '../core/stickers';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   let { onClose }: { onClose: () => void } = $props();
 
@@ -203,9 +204,7 @@
     onpaste={onPaste}>
     <div class="editor-head">
       <span class="editor-title">Стикерпаки</span>
-      <button class="icon-btn small" title="Закрыть" onclick={onClose}>
-        <Icon name="close" size={15} />
-      </button>
+      <DialogCloseButton onclick={onClose} />
     </div>
 
     <div class="editor-body">

@@ -7,7 +7,7 @@ export const themes = [
   { id: 'mint', label: 'Мята', scheme: 'light', preview: ['#eef7f2', '#ffffff', '#0e7c66'] },
   { id: 'sky', label: 'Небо', scheme: 'light', preview: ['#eef5fb', '#ffffff', '#0277b4'] },
   { id: 'blush', label: 'Пудра', scheme: 'light', preview: ['#fdf1f4', '#fffafb', '#db2777'] },
-  { id: 'lemon', label: 'Лимон', scheme: 'light', preview: ['#fdf6dd', '#fffdf0', '#b45309'] },
+  { id: 'lemon', label: 'Лимон', scheme: 'light', preview: ['#f5f5f3', '#ffffff', '#ffc800'] },
   { id: 'lavender', label: 'Лаванда', scheme: 'light', preview: ['#f2f0fb', '#fbfaff', '#7c3aed'] },
   { id: 'carbon', label: 'Карбон', scheme: 'dark', preview: ['#0a0a0a', '#1f1f1f', '#ffc800'] },
   { id: 'rose', label: 'Розовая', scheme: 'dark', preview: ['#1a0f14', '#301b26', '#ff4f9a'] },
@@ -36,6 +36,10 @@ const counterparts = {
 export function oppositeTheme(id: ThemeId): ThemeId {
   return counterparts[id];
 }
+
+export const themePairs = themes
+  .filter((theme) => theme.scheme === 'dark')
+  .map((dark) => [dark, themes.find((theme) => theme.id === oppositeTheme(dark.id))!] as const);
 
 export function isThemeId(value: unknown): value is ThemeId {
   return themes.some((t) => t.id === value);

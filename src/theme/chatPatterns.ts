@@ -32,13 +32,14 @@ const icons: Record<string, string> = {
   triangle: '<path d="M12 4l9 15H3z"/>',
   squiggle: '<path d="M3 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0"/>',
   note: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
-  lemon: '<ellipse cx="12" cy="13" rx="8" ry="6" transform="rotate(-20 12 13)"/><path d="M19 8l2-2M8 13h8"/>',
   envelope: '<path d="M3 6h18v12H3zM3 7l9 7 9-7"/>',
   sparkle: '<path d="M12 3c.5 5 2 7 7 9-5 2-6.5 4-7 9-.5-5-2-7-7-9 5-2 6.5-4 7-9z"/>',
   circuit: '<path d="M4 6h7v6h9M11 12v7h5"/><circle cx="4" cy="6" r="1"/><circle cx="20" cy="12" r="1"/><circle cx="16" cy="19" r="1"/>',
   bubbles: '<circle cx="9" cy="15" r="4"/><circle cx="17" cy="8" r="2.5"/><circle cx="16" cy="18" r="1.5"/>',
   shell: '<path d="M12 20c-5 0-8-4-8-8 0-4 3-8 8-8s8 4 8 8c0 4-3 8-8 8zM12 20V4M12 20L6 6M12 20l6-14"/>'
 };
+
+const carbonMotifs = ['gear', 'bolt', 'hex', 'circuit', 'triangle', 'plus', 'wave'];
 
 const motifs: Record<ThemeId, string[]> = {
   renew: [],
@@ -49,9 +50,9 @@ const motifs: Record<ThemeId, string[]> = {
   mint: ['leaf', 'drop', 'flower', 'sun', 'cloud', 'heart', 'sparkle'],
   sky: ['cloud', 'plane', 'bird', 'sun', 'star', 'drop', 'sparkle'],
   blush: ['heart', 'flower', 'sparkle', 'star', 'envelope', 'note', 'moon'],
-  lemon: ['lemon', 'sun', 'flower', 'sparkle', 'drop', 'leaf', 'star'],
+  lemon: carbonMotifs,
   lavender: ['moon', 'star', 'flower', 'sparkle', 'cloud', 'heart', 'note'],
-  carbon: ['gear', 'bolt', 'hex', 'circuit', 'triangle', 'plus', 'wave'],
+  carbon: carbonMotifs,
   rose: ['heart', 'flower', 'sparkle', 'moon', 'star', 'envelope', 'note'],
   forest: ['tree', 'mushroom', 'leaf', 'drop', 'moon', 'star', 'bird'],
   ocean: ['wave2', 'fish', 'anchor', 'bubbles', 'drop', 'shell', 'star', 'cloud'],

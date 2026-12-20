@@ -7,6 +7,7 @@
   import { closeInvite, hostInvite, inviteLink, setHostPublic, startHosting } from '../core/signaling';
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
   import P2pDebug from './P2pDebug.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -144,7 +145,7 @@
       <h2 id="invite-label">Пригласить друга</h2>
       <div class="room-name">{$session.serverName || 'LanVoice'}</div>
     </div>
-    <button class="dismiss" title="Закрыть" onclick={() => dialog.close()}><Icon name="close" size={17} /></button>
+    <DialogCloseButton onclick={() => dialog.close()} />
   </header>
 
   {#if !$settings.localNetworkOnly}
@@ -296,9 +297,6 @@
   h3 { font-size:15px; }
   p, .room-name, .guest { color:var(--text-dim); font-size:13px; line-height:1.45; }
   .room-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .dismiss { background:none; border:0; padding:6px; color:var(--text-dim); cursor:pointer; border-radius:9px; }
-  .dismiss { display:grid; place-items:center; width:32px; height:32px; }
-  .dismiss:hover { background:var(--bg-hover); }
   .ticket {
     background:linear-gradient(120deg,var(--soft),color-mix(in srgb,var(--accent) 5%,var(--bg-elev)));
     border:1px solid color-mix(in srgb,var(--accent) 25%,var(--border)); padding:15px; border-radius:15px;

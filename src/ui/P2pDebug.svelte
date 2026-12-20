@@ -3,7 +3,7 @@
   import { fade, scale } from 'svelte/transition';
   import { ms } from './motion';
   import { clearP2pDebugLog, getP2pDebugSnapshot } from '../core/signaling';
-  import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -60,9 +60,7 @@
     <div class="win-scroll stack">
     <div class="head">
       <h2>Диагностика P2P</h2>
-      <button class="icon-btn small" title="Закрыть" onclick={onclose}>
-        <Icon name="close" size={16} />
-      </button>
+      <DialogCloseButton onclick={onclose} />
     </div>
 
     <p class="dim small-text">

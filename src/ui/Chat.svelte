@@ -44,6 +44,7 @@
   import FileCard from './FileCard.svelte';
   import ImageMessage from './ImageMessage.svelte';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
   import InviteDialog from './InviteDialog.svelte';
   import MusicPanel from './MusicPanel.svelte';
   import StickerEditor from './StickerEditor.svelte';
@@ -957,7 +958,7 @@
     <div class="win-scroll">
     <header>
       <strong>Переписки</strong>
-      <button class="icon-btn small" title="Закрыть" aria-label="Закрыть" onclick={() => conversations.close()}><Icon name="close" size={16} /></button>
+      <DialogCloseButton onclick={() => conversations.close()} />
     </header>
     <button class="user-hit" onclick={() => { showChats = false; backToChannel(); }}>
       <Icon name="hash" size={20} /><span class="user-name">{currentChannelName}</span>

@@ -4,6 +4,7 @@
   import { peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
   let dialog: HTMLDialogElement;
@@ -26,7 +27,7 @@
   <header>
     <Icon name="mixer" size={22}/>
     <h2 id="mixer-title">Микшер</h2>
-    <button class="icon-btn small" title="Закрыть" aria-label="Закрыть" onclick={() => dialog.close()}><Icon name="close" size={16} /></button>
+    <DialogCloseButton onclick={() => dialog.close()} />
   </header>
   <p>Громкость в ваших наушниках. Изменения сохраняются для каждого участника.</p>
   {#if members.length}
@@ -74,9 +75,6 @@
   dialog::backdrop { background:var(--backdrop); }
   header, .presets, .person { display:flex; align-items:center; gap:10px; }
   header { color:var(--accent); }
-  /* Same close button as the other modal windows (e.g. Settings): the
-     header's accent colour would otherwise tint the X. */
-  header .icon-btn { color:var(--text); flex:none; }
   h2 { font-size:20px; flex:1; margin:0; color:var(--text); }
   p, small { color:var(--text-dim); line-height:1.5; }
   .presets { flex-wrap:wrap; gap:6px; }

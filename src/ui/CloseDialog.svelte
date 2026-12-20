@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import { ms } from './motion';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   let {
     onclose,
@@ -34,9 +35,7 @@
   >
     <div class="head">
       <h2>Закрыть окно?</h2>
-      <button class="icon-btn small" title="Остаться" aria-label="Остаться" onclick={onclose}>
-        <Icon name="close" size={16} />
-      </button>
+      <DialogCloseButton onclick={onclose} label="Остаться" />
     </div>
 
     <p class="dim small-text">

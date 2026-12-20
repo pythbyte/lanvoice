@@ -1,6 +1,7 @@
 <script lang="ts">
   import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
   import Icon from './Icon.svelte';
+  import DialogCloseButton from './DialogCloseButton.svelte';
 
   let { path, name }: { path: string; name: string } = $props();
 
@@ -73,9 +74,7 @@
   >
     <img class="lightbox-img" {src} alt={name} />
     <span class="lightbox-caption">{name}</span>
-    <button class="lightbox-close" title="Закрыть" onclick={() => (open = false)}>
-      <Icon name="close" size={18} />
-    </button>
+    <DialogCloseButton onclick={() => (open = false)} lightbox />
   </div>
 {/if}
 
@@ -138,23 +137,5 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .lightbox-close {
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 36px;
-    height: 36px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.14);
-    color: #fff;
-    cursor: pointer;
-  }
-  .lightbox-close:hover {
-    background: rgba(255, 255, 255, 0.28);
   }
 </style>
