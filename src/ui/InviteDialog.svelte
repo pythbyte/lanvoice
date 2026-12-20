@@ -185,7 +185,7 @@
           Новые друзья не смогут войти по этому коду. Уже подключённые останутся в комнате.
         </p>
       {:else}
-        <h3><Icon name="globe" size={17} /> Через интернет</h3>
+        <h3><Icon name="globe" size={17} /> Через интернет по прямому соединению</h3>
         <p>Отправьте другу ссылку или код. Его можно ввести на экране входа в LanVoice.</p>
         <button class="btn primary create" disabled={creating} onclick={createCode}>
           <Icon name="user-plus" size={17} />{creating ? 'Создаём приглашение…' : 'Создать код'}
