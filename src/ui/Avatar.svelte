@@ -12,7 +12,7 @@
   const fallback = $derived.by(() => {
     let hash = 0;
     for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
-    return `hsl(${hash} 55% 42%)`;
+    return `hsl(${hash} 68% 78%)`;
   });
 </script>
 
@@ -20,7 +20,7 @@
   {#if src}
     <img {src} alt="" draggable="false" />
   {:else}
-    <span class="initial" style:background={fallback} style:font-size={`${size * 0.45}px`}>
+    <span class="initial" style:background={fallback} style:font-size={`${size * 0.4}px`}>
       {initial}
     </span>
   {/if}
@@ -53,7 +53,7 @@
     height: 100%;
     display: grid;
     place-items: center;
-    color: #fff;
+    color: #1c1932;
     font-weight: 600;
   }
 </style>

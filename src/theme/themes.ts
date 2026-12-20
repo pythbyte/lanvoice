@@ -1,9 +1,11 @@
 export const themes = [
+  { id: 'renew', label: 'Renew', scheme: 'dark', preview: ['#14171f', '#212632', '#afa4ff'] },
+  { id: 'renew-light', label: 'Renew Light', scheme: 'light', preview: ['#f9faff', '#ffffff', '#5a49cb'] },
   { id: 'dark', label: 'Классика', scheme: 'dark', preview: ['#0f1115', '#1d222b', '#4c8dff'] },
   { id: 'light', label: 'Светлая', scheme: 'light', preview: ['#f3f5f9', '#ffffff', '#2f6fe4'] },
   { id: 'paper', label: 'Бумага', scheme: 'light', preview: ['#f6f0e4', '#fffbf2', '#b9541e'] },
   { id: 'mint', label: 'Мята', scheme: 'light', preview: ['#eef7f2', '#ffffff', '#0e7c66'] },
-  { id: 'sky', label: 'Небо', scheme: 'light', preview: ['#eef5fb', '#ffffff', '#0284c7'] },
+  { id: 'sky', label: 'Небо', scheme: 'light', preview: ['#eef5fb', '#ffffff', '#0277b4'] },
   { id: 'blush', label: 'Пудра', scheme: 'light', preview: ['#fdf1f4', '#fffafb', '#db2777'] },
   { id: 'lemon', label: 'Лимон', scheme: 'light', preview: ['#fdf6dd', '#fffdf0', '#b45309'] },
   { id: 'lavender', label: 'Лаванда', scheme: 'light', preview: ['#f2f0fb', '#fbfaff', '#7c3aed'] },

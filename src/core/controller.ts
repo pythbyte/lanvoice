@@ -86,6 +86,8 @@ import {
   chatView,
   devices,
   dmTarget,
+  historyLoading,
+  recentRooms,
   initialLocal,
   initialLocalStats,
   initialSession,
@@ -914,6 +916,13 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   // starting from scratch: chat/transfers kept, channel re-joined below.
   const returning = restoringSession;
   const channelToRestore = restoreChannelId;
+  if (!returning) {
+    historyLoading.set(true);
+    dmTarget.set(null);
+    chatView.set('channel');
+    chat.set([]);
+    transfers.set([]);
+  }
   const prefs = peerPrefsSnapshot;
   session.update((s) => ({
     ...s,
@@ -967,14 +976,25 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     // their authors' avatars again.
     const key = historyKeyFor(session.get());
     currentAuthorsKey = key;
-    currentAuthors = await loadAuthors(key);
+    const generation = activeGeneration;
+    const savedAuthors = await loadAuthors(key);
+    if (generation !== activeGeneration) return;
+    currentAuthors = savedAuthors;
     publishAuthors(false);
     for (const info of p.peers) rememberAuthor(info.client_id, info.name, info.avatar);
     rememberAuthor(settings.get().clientId, session.get().meName, settings.get().avatar);
-    chat.set((await loadHistory(key)) ?? []);
-    transfers.set([]);
-    dmTarget.set(null);
-    chatView.set('channel');
+    const history = await loadHistory(key);
+    if (generation !== activeGeneration) return;
+    chat.set(history ?? []);
+    historyLoading.set(false);
+    const s = session.get();
+    const address = s.inviteCode || s.addr;
+    if (!s.hosting && address && address !== 'p2p' && !address.includes('@')) {
+      recentRooms.update((rooms) => [
+        { name: s.serverName || address, address, online: !!s.inviteCode, protected: s.passwordProtected },
+        ...rooms.filter((r) => r.address !== address)
+      ].slice(0, 5));
+    }
     unread.set(0);
   } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
     dmTarget.set(null);

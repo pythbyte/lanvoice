@@ -1,4 +1,11 @@
 :root {
+  --side: var(--bg-elev);
+  --surface: var(--bg-hover);
+  --soft: color-mix(in srgb, var(--accent) 14%, var(--side));
+  --live: var(--ok);
+  --on-live: var(--bg);
+  --chat-padding: clamp(12px, 3.2cqw, 34px);
+  --room-head: 68px;
   --bg: #0f1115;
   --bg-elev: #161a21;
   --bg-bar: #1a1f29;
@@ -17,6 +24,59 @@
   --panel-w: clamp(210px, 32vw, 330px);
   --font: 'Segoe UI', system-ui, sans-serif;
   color-scheme: dark;
+}
+
+:root[data-theme='renew'] {
+  --bg: #14171f;
+  --side: #10131a;
+  --bg-bar: var(--side);
+  --bg-elev: #1c202b;
+  --bg-input: #212632;
+  --surface: #1c202b;
+  --bg-hover: #292f3f;
+  --border: #2b303e;
+  --text: #eff1f9;
+  --text-dim: #a1a9be;
+  --accent: #afa4ff;
+  --accent-text: #191532;
+  --live: #65e6bd;
+  --on-live: #10131a;
+  --ok: var(--live);
+  --speaking: var(--live);
+  --danger: #ff8796;
+  --soft: #292842;
+  color-scheme: dark;
+}
+:root[data-theme='renew-light'] {
+  --bg: #f9faff;
+  --side: #f1f3fa;
+  --bg-bar: var(--side);
+  --bg-elev: #fff;
+  --bg-input: #fff;
+  --surface: #fff;
+  --bg-hover: #e6e9f5;
+  --border: #d8ddeb;
+  --text: #1c2135;
+  --text-dim: #556078;
+  --accent: #5a49cb;
+  --accent-text: #fff;
+  --live: #006c57;
+  --on-live: #fff;
+  --ok: var(--live);
+  --speaking: var(--live);
+  --danger: #b0274d;
+  --soft: #e8e6ff;
+  color-scheme: light;
+}
+:root[data-theme^='renew'] {
+  --font: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  --radius: 12px;
+}
+:root[data-theme^='renew'] .chat {
+  background: var(--bg);
+}
+@media (max-height: 660px) {
+  :root { --room-head: 56px; }
 }
 
 :root[data-theme='light'] {
@@ -61,7 +121,7 @@
   --bg-input: #f7fbf9;
   --border: #c8e0d2;
   --text: #17352a;
-  --text-dim: #5f7f6f;
+  --text-dim: #547363;
   --accent: #0e7c66;
   --accent-text: #ffffff;
   --danger: #c73e3a;
@@ -79,7 +139,7 @@
   --border: #c3d9ec;
   --text: #16283a;
   --text-dim: #5d748c;
-  --accent: #0284c7;
+  --accent: #0277b4;
   --accent-text: #ffffff;
   --danger: #d0342c;
   --ok: #1a9e57;
@@ -112,7 +172,7 @@
   --bg-input: #fffbe9;
   --border: #eadf9f;
   --text: #3a3112;
-  --text-dim: #85763f;
+  --text-dim: #786936;
   --accent: #b45309;
   --accent-text: #ffffff;
   --danger: #c4320a;
@@ -593,17 +653,6 @@ input[type='checkbox']:disabled {
   -webkit-mask-size: 240px 240px;
   mask-size: 240px 240px;
   transition: opacity 0.4s ease;
-}
-
-/* Паттерн — только под лентой сообщений: служебные бары поверх него
-   непрозрачные (цвет колонки чата — .panel-col в Room.svelte). */
-.scope-strip,
-.search-row,
-.search-users,
-.typing,
-.composer {
-  background: var(--bg-elev);
-  transition: background-color 0.3s ease;
 }
 
 @keyframes lv-fade-in {

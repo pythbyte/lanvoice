@@ -22,7 +22,9 @@
   import { experimentalFeaturesEnabled, settings } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
   import { inviteLink } from '../core/signaling';
-  import { streamOffers, watchOffer, type StreamOffer } from '../core/stage';
+  import { historyKeyFor } from '../core/history';
+  import { draftKey, messageLength, MESSAGE_LIMIT } from '../core/roomUi';
+  import LiveOffers from './LiveOffers.svelte';
   import {
     authorAvatars,
     channels,
@@ -30,13 +32,12 @@
     chatView,
     dmTarget,
     menu,
-    musicState,
+    historyLoading,
     peers,
     session,
     transfers,
     typingPeers,
     type ChatItem,
-    type ChatView,
     type Transfer
   } from '../core/state';
   import Avatar from './Avatar.svelte';
@@ -52,24 +53,22 @@
 
   type FeedEntry =
     | { kind: 'chat'; key: string; ts: number; item: ChatItem }
-    | { kind: 'file'; key: string; ts: number; item: Transfer }
-    | {
-        kind: 'offer';
-        key: string;
-        ts: number;
-        item: StreamOffer;
-        /** The same peer's other-kind offer (screen+camera at once),
-         * merged into this one feed card; the stage keeps separate
-         * windows per kind — only the chat message is combined. */
-        also?: StreamOffer;
-      };
+    | { kind: 'file'; key: string; ts: number; item: Transfer };
 
-  let text = $state('');
+  let { dmUnread = $bindable(), channelUnread = $bindable(), showChats = $bindable(), cinema, compact, onmenu }: {
+    dmUnread: Record<string, number>;
+    channelUnread: Record<string, number>;
+    showChats: boolean;
+    cinema: boolean;
+    compact: boolean;
+    onmenu: () => void;
+  } = $props();
+  let conversations: HTMLDialogElement;
+  let sending = $state(false);
   let box = $state<HTMLDivElement>();
   let root = $state<HTMLDivElement>();
   let dragging = $state(false);
   let input = $state<HTMLTextAreaElement>();
-  let replyTo = $state<ChatItem | null>(null);
   let showSearch = $state(false);
   let query = $state('');
   let searchInput = $state<HTMLInputElement>();
@@ -93,16 +92,7 @@
   const REACTIONS = ['\u2764\uFE0F', '\u{1F525}', '\u{1F44D}', '\u{1F602}', '\u{1F62E}', '\u{1F44F}'];
   // First unseen message (divider) while scrolled away from the bottom.
   let newFromKey = $state<string | null>(null);
-  // Live textarea width (CSS px) driving the one-line placeholder fit.
-  let inputW = $state(100000);
-
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
-
-  // Conversation scope chosen in the scope strip above the feed: the
-  // current channel (first tile) or a DM counterpart (avatar tiles).
-  // The composer routes by scope, and `dmTarget` (last DM counterpart)
-  // is retained while the channel is shown so switching back returns
-  // to the same person.
   const view = $derived($chatView);
   // YouTube music lives behind Settings → «Экспериментальные функции»
   // (inside developer mode); without it the tab, panel and player
@@ -111,7 +101,7 @@
   const currentChannelName = $derived(
     $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
   );
-  const composerTarget = $derived(view === 'dm' ? $dmTarget : null);
+  const composerTarget = $derived(view === 'dm' ? target?.id ?? null : null);
   const onlinePeers = $derived.by(() =>
     Object.values($peers)
       .filter((p) => p.id !== $session.meId)
@@ -126,15 +116,30 @@
     return $channels.find((c) => c.id === id)?.name ?? id;
   }
 
-  function selectView(v: ChatView): void {
-    chatView.set(v);
+  function closeSearch() {
+    showSearch = false;
+    query = '';
   }
 
-  function pickDmPerson(id: string): void {
-    if (!id) return;
-    dmTarget.set(id);
-    chatView.set('dm');
+  function backToChannel() {
+    closeSearch();
+    chatView.set('channel');
   }
+
+  $effect(() => {
+    if (showChats && !cinema) {
+      if (!conversations.open) conversations.showModal();
+    } else if (conversations.open) conversations.close();
+  });
+
+  $effect(() => {
+    void $dmTarget;
+    void $session.channel;
+    void view;
+    closeSearch();
+    pickerOpen = false;
+    reactFor = null;
+  });
 
   /** What a non-host participant copies from the invite plus tile: the
    * full invite link when they joined by room code, otherwise the
@@ -161,66 +166,10 @@
           ? 'Скопировать ссылку на вход'
           : 'Скопировать адрес входа'
   );
-  /** Adaptive invite tile: alone in the room (no other online peers)
-   * it expands into the labelled accent pill; as soon as someone is
-   * online it collapses back to the quiet user-plus tile (the label
-   * span is always in the DOM and collapses via CSS max-width). The
-   * label also reports a participant's successful copy. */
   const inviteSolo = $derived(onlinePeers.length === 0);
   const inviteLabel = $derived(
     !$session.hosting && inviteCopied ? 'Скопировано' : 'Пригласить друга'
   );
-
-  // Edge fades for the tile scroller: a side is faded only while more
-  // tiles are hidden beyond it, so tiles melt away under the pinned
-  // invite/search buttons instead of being cut off hard.
-  let tilesEl = $state<HTMLDivElement>();
-  let fadeLeft = $state(false);
-  let fadeRight = $state(false);
-
-  function updateTileFades(): void {
-    const el = tilesEl;
-    if (!el) return;
-    const max = el.scrollWidth - el.clientWidth;
-    fadeLeft = el.scrollLeft > 1;
-    fadeRight = el.scrollLeft < max - 1;
-  }
-
-  $effect(() => {
-    // Re-measure when the peer set changes (container resizes are
-    // covered by the ResizeObserver effect below).
-    void onlinePeers.length;
-    void $session.channel;
-    updateTileFades();
-  });
-
-  $effect(() => {
-    const el = tilesEl;
-    if (!el) return;
-    const ro = new ResizeObserver(updateTileFades);
-    ro.observe(el);
-    updateTileFades();
-    return () => ro.disconnect();
-  });
-
-  /** A plain vertical mouse wheel does not scroll a horizontal-only
-   * container in WebView2/Chromium — translate it to scrollLeft when
-   * the tiles actually overflow, and leave the event alone at the
-   * edges (or when everything fits) so normal scroll chaining still
-   * works. Mirrors the channel chips in ChannelTree. */
-  function onTilesWheel(e: WheelEvent): void {
-    const el = tilesEl;
-    if (!el) return;
-    const maxScroll = el.scrollWidth - el.clientWidth;
-    if (maxScroll <= 0) return;
-    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
-    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * factor;
-    const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + delta));
-    if (next === el.scrollLeft) return;
-    e.preventDefault();
-    el.scrollLeft = next;
-  }
-
   async function onInviteTile(): Promise<void> {
     if ($session.hosting) {
       showInvite = true;
@@ -271,9 +220,17 @@
     }
   }
 
-  function closeStickersOnKey(e: KeyboardEvent): void {
-    if (e.key === 'Escape') {
+  function onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented || cinema || showInvite || editorOpen || showChats || document.fullscreenElement ||
+        document.querySelector('dialog[open], [role="dialog"], .lightbox')) return;
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
+      e.preventDefault();
+      showSearch = true;
       pickerOpen = false;
+      searchInput?.select();
+    } else if (e.key === 'Escape') {
+      if (pickerOpen) pickerOpen = false;
+      else if (showSearch) closeSearch();
     }
   }
 
@@ -300,23 +257,22 @@
     return `${names[0]} и ещё ${names.length - 1} печатают…`;
   });
 
-  /** Is this peer typing right now (DM to me, or channel typing while
-   * they sit in my channel)? Drives the three-dots badge on their
-   * scope-strip tile; expiry is owned by the controller. */
   function isTypingPeer(p: { id: string; channel: string }): boolean {
     const now = Date.now();
     if (($typingPeers[`dm:${p.id}`] ?? 0) > now) return true;
     return p.channel === $session.channel && ($typingPeers[p.id] ?? 0) > now;
   }
 
-  // --- Per-conversation drafts -------------------------------------------
-  // Typed-but-unsent text belongs to the conversation it was typed in:
-  // switching scope stashes it and restores the target scope's draft, so
-  // a half-written channel message can never be sent into a DM by
-  // accident. Persisted to localStorage (best-effort).
-  const DRAFTS_KEY = 'lanvoice.chatDrafts.v1';
-  let drafts: Record<string, string> = (() => {
+  // Version 1 had no room identifier. Don't put its text in an arbitrary room.
+  // A P2P code must not be written to disk, even as part of a draft key.
+  const DRAFTS_KEY = 'lanvoice.chatDrafts.v2';
+  // Keep this identity through a reconnect or a host migration.
+  const connected = session.get();
+  const ephemeral = !!connected.inviteCode || connected.addr === 'p2p';
+  const room = ephemeral ? 'session' : historyKeyFor(connected);
+  let drafts = $state<Record<string, string>>((() => {
     try {
+      if (ephemeral) return {};
       const raw = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? '{}') as Record<string, unknown>;
       const out: Record<string, string> = {};
       for (const [k, v] of Object.entries(raw)) if (typeof v === 'string' && v) out[k] = v;
@@ -324,8 +280,9 @@
     } catch {
       return {};
     }
-  })();
+  })());
   function persistDrafts(): void {
+    if (ephemeral) return;
     try {
       localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
     } catch {
@@ -333,73 +290,24 @@
     }
   }
   const scopeKey = $derived(
-    view === 'dm'
-      ? target
-        ? `dm:${target.clientId || target.id}`
-        : null
-      : view === 'channel'
-        ? `ch:${$session.channel}`
-        : null
+    view === 'channel' ? draftKey(room, $session.channel)
+      : view === 'dm' && target ? draftKey(room, '', peerKey(target)) : null
   );
-  let lastScopeKey: string | null = null;
-  let scopeSeen = false;
-  $effect(() => {
-    const k = scopeKey;
-    if (!k) return; // music view / no DM target: keep the text where it is
-    if (!scopeSeen) {
-      scopeSeen = true;
-      lastScopeKey = k;
-      const saved = drafts[k];
-      if (saved) untrack(() => (text = saved));
-      return;
-    }
-    if (k === lastScopeKey) return;
-    untrack(() => {
-      if (lastScopeKey) {
-        if (text) drafts[lastScopeKey] = text;
-        else delete drafts[lastScopeKey];
-        persistDrafts();
-      }
-      lastScopeKey = k;
-      text = drafts[k] ?? '';
-    });
-  });
+  let replies = $state<Record<string, ChatItem | undefined>>({});
+  const replyTo = $derived(scopeKey ? replies[scopeKey] : undefined);
+  const text = $derived(scopeKey ? drafts[scopeKey] ?? '' : '');
+  const length = $derived(messageLength(text));
+  const ready = $derived(!!scopeKey && !sending && length > 0 && length <= MESSAGE_LIMIT);
+  const participantCount = $derived(1 + onlinePeers.filter((p) => p.channel === $session.channel).length);
+  const unreadDMs = $derived(Object.values(dmUnread).reduce((sum, n) => sum + n, 0));
 
-  // --- Contextual, width-fitted composer placeholder ----------------------
-  // The placeholder names the conversation («Сообщение в #Лобби…» /
-  // «Личное сообщение · Анна…») but must never wrap onto a second line
-  // (which would also inflate the empty textarea): candidates are tried
-  // longest-first against the measured textarea width.
-  $effect(() => {
-    const el = input;
-    if (!el) return;
-    const measure = () => (inputW = el.clientWidth);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  });
-  const placeholder = $derived.by(() => {
-    let full = 'Сообщение…';
-    let short = 'Сообщение…';
-    if (view === 'dm') {
-      if (target) {
-        full = `Личное сообщение · ${target.name}…`;
-        short = `${target.name}…`;
-      } else {
-        full = 'Выберите человека в полосе выше…';
-      }
-    } else {
-      full = `Сообщение в #${currentChannelName}…`;
-      short = `#${currentChannelName}…`;
-    }
-    // ~7.6px per glyph at the composer's 15px font; conservative so the
-    // chosen candidate always fits on one line at the measured width.
-    const maxChars = Math.max(6, Math.floor(inputW / 7.6));
-    if (full.length <= maxChars) return full;
-    if (short.length <= maxChars) return short;
-    return 'Сообщение…';
-  });
+  function editDraft(value: string) {
+    if (!scopeKey) return;
+    if (value) drafts[scopeKey] = value;
+    else delete drafts[scopeKey];
+    persistDrafts();
+    if (value.trim()) sendTyping(composerTarget);
+  }
 
   /** Copy a message's text (sticker/image messages copy their label). */
   async function copyMessage(item: ChatItem): Promise<void> {
@@ -416,7 +324,7 @@
   }
 
   $effect(() => {
-    if (view === 'dm' && target) input?.focus();
+    if (composerTarget && !showSearch && !showChats && !cinema) input?.focus();
   });
 
   $effect(() => {
@@ -475,7 +383,7 @@
    * fall back to the stable client id. Used by both the right-click menu
    * and the left-click "open DM" (a DM needs a live session to address). */
   function currentPeerId(id: string, clientId?: string): string | undefined {
-    if ($peers[id] && id !== $session.meId) return id;
+    if ($peers[id] && id !== $session.meId && (!clientId || $peers[id].clientId === clientId)) return id;
     if (clientId) {
       return Object.values($peers).find((p) => p.clientId === clientId && p.id !== $session.meId)
         ?.id;
@@ -496,40 +404,8 @@
       ...$transfers.map(
         (t): FeedEntry => ({ kind: 'file', key: `f:${t.id}`, ts: t.ts, item: t })
       ),
-      // Live stream offers sit in the feed as the broadcaster's message,
-      // timestamped when the broadcast started; they vanish from the feed
-      // when the broadcast ends (or once we are watching). A peer sharing
-      // screen AND camera gets ONE merged card (screen primary, camera
-      // as `also`) instead of two duplicate messages.
-      ...((): FeedEntry[] => {
-        const byPeer = new Map<string, StreamOffer[]>();
-        for (const o of $streamOffers) {
-          const group = byPeer.get(o.peerId) ?? [];
-          group.push(o);
-          byPeer.set(o.peerId, group);
-        }
-        return [...byPeer.values()].map((group): FeedEntry => {
-          const primary = group.find((o) => o.kind === 'screen') ?? group[0];
-          const also = group.find((o) => o !== primary);
-          return {
-            kind: 'offer',
-            key: `o:${primary.peerId}`,
-            ts: Math.min(...group.map((o) => o.since)),
-            item: primary,
-            ...(also ? { also } : {})
-          };
-        });
-      })()
     ];
-    const sorted = entries.sort((a, b) => a.ts - b.ts);
-    // Offers are pinned to the END of the feed (after every chat/file
-    // entry, ordered among themselves by start time): a long-running
-    // broadcast must stay reachable at the bottom instead of being
-    // buried mid-history under unrelated new messages.
-    return [
-      ...sorted.filter((e) => e.kind !== 'offer'),
-      ...sorted.filter((e) => e.kind === 'offer')
-    ];
+    return entries.sort((a, b) => a.ts - b.ts);
   });
 
   /** Whether a DM message belongs to the conversation with the
@@ -556,25 +432,17 @@
   /** Legacy items written before channel tagging count as lobby (most
    * pre-tag history is lobby anyway; new items always carry a tag). */
   const itemChannelOf = (channel?: string): string => channel ?? 'lobby';
-
-  // The feed filtered to the selected conversation scope. Stream
-  // offers only ever come from the current channel, so they belong to
-  // the channel view, never to a DM.
   const scopedFeed = $derived.by(() => {
     if (view === 'dm') {
       if (!target) return [];
       return feed.filter((e) =>
         e.kind === 'chat'
           ? dmMatches(e.item)
-          : e.kind === 'file'
-            ? transferDmMatches(e.item)
-            : false
+          : transferDmMatches(e.item)
       );
     }
     return feed.filter((e) =>
-      e.kind === 'offer'
-        ? true
-        : e.kind === 'chat'
+      e.kind === 'chat'
           ? !e.item.direct &&
             (e.item.system || itemChannelOf(e.item.channel) === $session.channel)
           : !e.item.to && itemChannelOf(e.item.channel) === $session.channel
@@ -585,7 +453,7 @@
     if (view === 'dm')
       return target
         ? 'Личных сообщений с этим человеком пока нет.'
-        : 'Выберите человека в полосе выше, чтобы начать личное сообщение.';
+        : 'Собеседник не в сети. Откройте «Переписки», чтобы выбрать другого.';
     return 'В этом канале пока нет сообщений.';
   });
 
@@ -594,8 +462,6 @@
   // history present at mount is the read baseline). A message landing
   // in the conversation currently on screen never counts; opening a
   // conversation clears its counter.
-  let dmUnread = $state<Record<string, number>>({});
-  let channelUnread = $state<Record<string, number>>({});
 
   /** Stable key for a DM counterpart: client id when known (survives
    * session-id rotation), else the live session id. */
@@ -610,18 +476,18 @@
   const channelUnreadCurrent = $derived(channelUnread[$session.channel] ?? 0);
 
   function noteArrival(entry: FeedEntry): void {
-    if (entry.kind === 'offer') return;
+    const reading = !cinema && !showSearch && !showChats;
     if (entry.kind === 'chat') {
       const item = entry.item;
       if (item.system || isMine(item)) return;
       if (item.direct) {
         const key = item.clientId || `id:${item.from}`;
-        if (view === 'dm' && target && peerKey(target) === key) return;
+        if (reading && view === 'dm' && target && peerKey(target) === key) return;
         dmUnread[key] = (dmUnread[key] ?? 0) + 1;
         return;
       }
       const ch = itemChannelOf(item.channel);
-      if (view === 'channel' && ch === $session.channel) return;
+      if (reading && view === 'channel' && ch === $session.channel) return;
       channelUnread[ch] = (channelUnread[ch] ?? 0) + 1;
       return;
     }
@@ -629,29 +495,35 @@
     if (t.direction === 'out') return;
     if (t.to) {
       const key = t.fromClientId || `id:${t.from}`;
-      if (view === 'dm' && target && peerKey(target) === key) return;
+      if (reading && view === 'dm' && target && peerKey(target) === key) return;
       dmUnread[key] = (dmUnread[key] ?? 0) + 1;
       return;
     }
     const ch = itemChannelOf(t.channel);
-    if (view === 'channel' && ch === $session.channel) return;
+    if (reading && view === 'channel' && ch === $session.channel) return;
     channelUnread[ch] = (channelUnread[ch] ?? 0) + 1;
   }
 
   const seenEntryKeys = new Set<string>();
   let unreadBaselineDone = false;
   $effect(() => {
+    if ($historyLoading) {
+      unreadBaselineDone = false;
+      return;
+    }
     const fresh = feed.filter((e) => !seenEntryKeys.has(e.key));
+    seenEntryKeys.clear();
     for (const e of feed) seenEntryKeys.add(e.key);
     if (!unreadBaselineDone) {
       unreadBaselineDone = true;
       return;
     }
-    for (const e of fresh) noteArrival(e);
+    untrack(() => { for (const e of fresh) noteArrival(e); });
   });
 
   // Opening a conversation marks it seen.
   $effect(() => {
+    if (cinema || showSearch || showChats) return;
     const v = view;
     const ch = $session.channel;
     const tk = target ? peerKey(target) : null;
@@ -680,10 +552,6 @@
         ? `${e.item.name} ${e.item.text} ${e.item.image?.name ?? ''} ${e.item.sticker?.name ?? ''} ${e.item.reply?.text ?? ''}`
             .toLowerCase()
             .includes(queryLower)
-        : e.kind === 'offer'
-          ? `${e.item.name} ${e.item.chatLabel} ${e.also?.chatLabel ?? ''}`
-              .toLowerCase()
-              .includes(queryLower)
           : `${e.item.name} ${e.item.fromName}`.toLowerCase().includes(queryLower)
     );
   });
@@ -696,10 +564,7 @@
   const GROUP_WINDOW_MS = 7 * 60_000;
   const rows = $derived.by(() =>
     visibleFeed.map((entry, i) => {
-      // Offers are pinned to the feed end by start time order, not by
-      // day — a day separator before them would be misleading.
       const dayLabel =
-        entry.kind !== 'offer' &&
         (i === 0 || new Date(visibleFeed[i - 1].ts).toDateString() !== new Date(entry.ts).toDateString())
           ? formatDay(entry.ts)
           : null;
@@ -738,11 +603,9 @@
   });
 
   function pickUser(id: string) {
-    dmTarget.set(id);
-    chatView.set('dm');
-    query = '';
-    showSearch = false;
-    input?.focus();
+    showChats = false;
+    closeSearch();
+    openDmWith(id);
   }
 
   // Split text into plain / highlighted / link segments for rendering:
@@ -798,22 +661,29 @@
     return '';
   }
 
-  function startReply(item: ChatItem) {
-    replyTo = item;
-    // The composer must be in the same conversation as the quoted
-    // message: a reply to a DM belongs in that DM (and a channel reply
-    // never goes to a DM), so the view follows the quoted message.
-    if (item.direct) {
-      const otherClientId = isMine(item) ? item.toClientId : item.clientId;
-      const currentId = otherClientId
-        ? Object.values($peers).find((p) => p.clientId === otherClientId)?.id
-        : undefined;
-      dmTarget.set(currentId ?? (isMine(item) ? item.to : item.from));
-      chatView.set('dm');
+  function destination(item: ChatItem) {
+    if (!item.direct) return itemChannelOf(item.channel) === $session.channel ? 'channel' : null;
+    return isMine(item) ? currentPeerId(item.to, item.toClientId) : currentPeerId(item.from, item.clientId);
+  }
+
+  async function openMessage(item: ChatItem, reply = false) {
+    const dest = destination(item);
+    if (!dest) return;
+    if (item.direct) pickUser(dest);
+    else backToChannel();
+    await tick();
+    if (!scopeKey || destination(item) !== dest || (item.direct ? composerTarget !== dest : view !== 'channel')) return;
+    if (reply) {
+      replies[scopeKey] = item;
+      input?.focus();
     } else {
-      chatView.set('channel');
+      stick = false;
+      jumpToMessage(item.id);
     }
-    input?.focus();
+  }
+
+  function startReply(item: ChatItem) {
+    void openMessage(item, true);
   }
 
   /** Double-click anywhere on the message block (avatar, author,
@@ -842,10 +712,13 @@
     if (!files.length) return;
     // In the DM scope with nobody selected there is nowhere to send:
     // let the paste fall through as plain text instead.
-    if (view === 'dm' && !target) return;
+    if (!scopeKey || cinema || showSearch) return;
+    const recipient = composerTarget;
+    const scope = scopeKey;
     e.preventDefault();
     for (const file of files) {
-      await sendPastedImage(file, composerTarget);
+      if (scope !== scopeKey || recipient !== composerTarget) break;
+      await sendPastedImage(file, recipient);
     }
   }
 
@@ -872,6 +745,18 @@
     if (box) box.scrollTop = box.scrollHeight;
   }
 
+  // Watching a stream, folding the sidebar or opening a reply changes the
+  // viewport even when the feed itself is unchanged.
+  $effect(() => {
+    const el = box;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (stick && !showSearch && !cinema) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   let shown = -1;
   $effect(() => {
     const count = scopedFeed.length;
@@ -883,7 +768,7 @@
     // 'Новые сообщения' divider until the reader catches up.
     if (!stick && firstAdded && !newFromKey) newFromKey = firstAdded.key;
     void tick().then(() => {
-      if (!box) return;
+      if (!box || showSearch) return;
       if (stick) {
         box.scrollTop = box.scrollHeight;
         belowUnread = 0;
@@ -895,13 +780,14 @@
 
   // Switching conversation starts at its end, not mid-history.
   $effect(() => {
-    void view;
-    void $dmTarget;
+    void scopeKey;
+    void cinema;
+    void showSearch;
     stick = true;
     belowUnread = 0;
     newFromKey = null;
     void tick().then(() => {
-      if (box) box.scrollTop = box.scrollHeight;
+      if (box && stick) box.scrollTop = showSearch ? 0 : box.scrollHeight;
     });
   });
 
@@ -923,6 +809,7 @@
         const y = payload.position.y / scale;
         const rect = root?.getBoundingClientRect();
         const overPanel =
+          !!scopeKey && !cinema && !showChats && !showSearch && !showInvite && !editorOpen &&
           !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 
         if (payload.type === 'enter' || payload.type === 'over') {
@@ -931,7 +818,7 @@
         }
 
         dragging = false;
-        if (overPanel && payload.paths.length > 0 && !(view === 'dm' && !target)) {
+        if (overPanel && payload.paths.length > 0) {
           void sendFiles(payload.paths, composerTarget);
         }
       })
@@ -946,133 +833,65 @@
     };
   });
 
-  async function submit(): Promise<void> {
-    if (!text.trim()) return;
-    const reply = replyTo
-      ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: itemText(replyTo) }
+  async function submit(sticker?: StickerInfo): Promise<void> {
+    const key = scopeKey;
+    if (!key || sending || (!sticker && !ready) || showSearch || cinema) return;
+    const value = text;
+    const quoted = replyTo;
+    const reply = quoted
+      ? { id: quoted.id, from: quoted.from, name: quoted.name, text: itemText(quoted) }
       : null;
-    // Route by the quoted message, not the current composer mode: a
-    // reply to a DM must stay in that DM even if the view switched
-    // to another conversation in between. Plain sends follow the
-    // selected scope.
-    const ok =
-      replyTo?.direct
-        ? await sendDirect(
-            replyTo.from === $session.meId ? replyTo.to : replyTo.from,
-            text,
-            reply
-          )
-        : replyTo
-          ? await sendChat(text, reply)
-          : composerTarget
-            ? await sendDirect(composerTarget, text, reply)
-            : await sendChat(text, reply);
-    if (ok) {
-      text = '';
-      replyTo = null;
-      if (scopeKey) {
-        delete drafts[scopeKey];
+    sending = true;
+    try {
+      const ok = sticker
+        ? await sendStickerMessage(sticker, composerTarget, reply)
+        : composerTarget
+          ? await sendDirect(composerTarget, value, reply)
+          : await sendChat(value, reply);
+      if (!ok) return;
+      if (quoted && replies[key]?.id === quoted.id) delete replies[key];
+      if (sticker) pickerOpen = false;
+      else if (drafts[key] === value) {
+        delete drafts[key];
         persistDrafts();
       }
-    }
-  }
-
-  /** Send a sticker into the currently shown conversation (channel or the
-   * selected DM). A pending reply rides along only when it belongs to the
-   * same scope, mirroring how the composer routes plain sends. */
-  async function sendSticker(sticker: StickerInfo): Promise<void> {
-    const sameScope = replyTo
-      ? replyTo.direct
-        ? view === 'dm'
-        : view !== 'dm'
-      : false;
-    const reply =
-      replyTo && sameScope
-        ? { id: replyTo.id, from: replyTo.from, name: replyTo.name, text: itemText(replyTo) }
-        : null;
-    const ok = await sendStickerMessage(sticker, composerTarget, reply);
-    if (ok) {
-      pickerOpen = false;
-      if (reply) replyTo = null;
+    } finally {
+      sending = false;
     }
   }
 </script>
 
-<svelte:window onpointerdown={closeStickersOutside} onkeydown={closeStickersOnKey} />
+<svelte:window onpointerdown={closeStickersOutside} onkeydown={onKey} />
 
 <div class="chat" bind:this={root}>
-  <div class="scope-strip" bind:this={stripEl}>
-    <div
-      class="scope-tiles"
-      class:fade-l={fadeLeft}
-      class:fade-r={fadeRight}
-      bind:this={tilesEl}
-      role="tablist"
-      aria-label="Выбор чата"
-      onscroll={updateTileFades}
-      onwheel={onTilesWheel}
-    >
-      <button
-        class="scope-tile"
-        role="tab"
-        aria-selected={view === 'channel'}
-        class:selected={view === 'channel'}
-        title={`Чат канала «${currentChannelName}»`}
-        onclick={() => selectView('channel')}
-      >
-        <span class="tile-ava chan">
-          <Icon name="hash" size={16} />
-          <span class="tile-name">{currentChannelName}</span>
-          {#if channelUnreadCurrent > 0}<span class="scope-badge tile-badge">{badgeText(channelUnreadCurrent)}</span>{/if}
-        </span>
+  <div class="room-header" bind:this={stripEl}>
+    {#if compact}
+      <button class="action" title="Каналы и участники" onclick={onmenu}><Icon name="users" size={18} /></button>
+    {/if}
+    {#if view !== 'channel'}
+      <button class="action" title={'Вернуться в #' + currentChannelName} onclick={backToChannel}>
+        <Icon name="back" size={18} />
+        {#if channelUnreadCurrent}<b class="scope-badge">{badgeText(channelUnreadCurrent)}</b>{/if}
       </button>
-      {#each onlinePeers as p (p.id)}
-        <button
-          class="scope-tile"
-          role="tab"
-          aria-selected={view === 'dm' && !!target && p.id === target.id}
-          class:selected={view === 'dm' && !!target && p.id === target.id}
-          title={`Личное сообщение: ${p.name} · ${channelNameOf(p.channel)}`}
-          onclick={() => pickDmPerson(p.id)}
-        >
-          <span class="tile-ava">
-            <Avatar name={p.name} src={p.avatar} size={32} />
-            <span class="tile-name">{p.name}</span>
-            {#if isTypingPeer(p)}<span class="tile-tdots" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
-            {#if (dmUnread[peerKey(p)] ?? 0) > 0}<span class="scope-badge tile-badge">{badgeText(dmUnread[peerKey(p)])}</span>{/if}
-          </span>
-        </button>
-      {:else}
-        {#if !$session.hosting}
-          <span class="dim small-text strip-empty">Никто не в сети</span>
-        {/if}
-      {/each}
+    {:else if !compact}
+      <span class="hash"><Icon name="hash" size={22}/></span>
+    {/if}
+    <div class="heading">
+      <strong>{view === 'dm' ? target?.name || 'Переписка' : view === 'music' ? 'Музыка' : currentChannelName}</strong>
+      <small>{view === 'dm' ? 'Личная переписка' : 'В канале · ' + participantCount}</small>
     </div>
-    <!-- Invite tile: pinned outside the scroller (between it and the
-         search button) so the solo pill is never scrolled out of view
-         in a narrow panel. Alone it expands into the labelled accent
-         pill (class:solo); with people online it is a quiet user-plus
-         tile. The host gets the InviteDialog; a participant copies
-         their join link/address instead (see onInviteTile). -->
-    <button
-      class="scope-tile invite-tile"
-      bind:this={inviteTileEl}
-      title={inviteTileTitle}
-      aria-label={inviteTileTitle}
-      onclick={() => void onInviteTile()}
-    >
-      <span class="tile-ava invite" class:solo={inviteSolo}>
-        <Icon name={!$session.hosting && inviteCopied ? 'check' : 'user-plus'} size={16} />
-        <span class="invite-label" aria-hidden="true">{inviteLabel}</span>
-      </span>
+    <button class="action search" class:chosen={showSearch} title="Поиск по чату и участникам (Ctrl+K)"
+      aria-expanded={showSearch} onclick={() => showSearch ? closeSearch() : (showSearch = true)}>
+      <Icon name="search" size={16} /><span>Поиск</span><kbd>Ctrl K</kbd>
     </button>
-    <button
-      class="icon-btn small strip-search"
-      class:active={showSearch}
-      title="Поиск по чату и пользователям"
-      onclick={() => (showSearch = !showSearch)}
-    >
-      <Icon name="search" size={14} />
+    <button class="action" title="Переписки" onclick={() => (showChats = true)}>
+      <Icon name="message" size={17}/>
+      {#if unreadDMs}<b class="scope-badge">{badgeText(unreadDMs)}</b>{/if}
+    </button>
+    <button class="action invite" class:solo={inviteSolo} bind:this={inviteTileEl} title={inviteTileTitle}
+      disabled={!$session.hosting && !participantJoinValue} onclick={() => void onInviteTile()}>
+      <Icon name={!$session.hosting && inviteCopied ? 'check' : 'user-plus'} size={17} />
+      <span>{inviteLabel}</span>
     </button>
     {#if inviteCopied && !$session.hosting}
       <div
@@ -1089,27 +908,21 @@
   </div>
 
   {#if showSearch}
-    <div class="search-row" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+    <div class="search-row" in:slide={{ duration: ms(170), easing: cubicOut }}>
       <input
         class="input"
         bind:this={searchInput}
         bind:value={query}
-        placeholder="Поиск по сообщениям и пользователям"
+        placeholder="Поиск во всех переписках"
         onkeydown={(e) => {
-          if (e.key === 'Escape') {
-            query = '';
-            showSearch = false;
-          }
+          if (e.key === 'Escape') closeSearch();
+          else if (e.key === 'Enter' && userResults.length === 1) pickUser(userResults[0].id);
         }}
       />
-      {#if query}
-        <button class="icon-btn small" title="Очистить" onclick={() => (query = '')}>
-          <Icon name="close" size={14} />
-        </button>
-      {/if}
+      <button class="action" title="Закрыть поиск" onclick={closeSearch}><Icon name="close" size={14} /></button>
     </div>
     {#if userResults.length > 0}
-      <div class="search-users" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+      <div class="search-users" in:slide={{ duration: ms(170), easing: cubicOut }}>
         {#each userResults as u (u.id)}
           <button class="user-hit" onclick={() => pickUser(u.id)}>
             <Avatar name={u.name} src={u.avatar} size={27} />
@@ -1119,6 +932,32 @@
         {/each}
       </div>
     {/if}
+  {/if}
+
+  <dialog class="conversations" bind:this={conversations} aria-label="Переписки" onclose={() => (showChats = false)}>
+    <header>
+      <strong>Переписки</strong>
+      <button class="action" title="Закрыть" onclick={() => conversations.close()}><Icon name="close" size={17} /></button>
+    </header>
+    <button class="user-hit" onclick={() => { showChats = false; backToChannel(); }}>
+      <Icon name="hash" size={20} /><span class="user-name">{currentChannelName}</span>
+      {#if channelUnreadCurrent}<b class="scope-badge">{badgeText(channelUnreadCurrent)}</b>{/if}
+    </button>
+    {#each onlinePeers as p (p.id)}
+      {@const count = dmUnread[peerKey(p)] ?? 0}
+      <button class="user-hit" onclick={() => pickUser(p.id)}>
+        <Avatar name={p.name} src={p.avatar} size={32} speaking={p.speaking} />
+        <span class="user-name">{p.name}</span>
+        <small class="dim">{isTypingPeer(p) ? 'печатает…' : drafts[draftKey(room, '', peerKey(p))] ? 'Черновик' : '#' + channelNameOf(p.channel)}</small>
+        {#if count}<b class="scope-badge">{badgeText(count)}</b>{/if}
+      </button>
+    {:else}
+      <p class="dim">Пока в комнате только вы.</p>
+    {/each}
+  </dialog>
+
+  {#if view === 'channel' && !showSearch}
+    <LiveOffers />
   {/if}
 
   {#snippet richText(value: string)}
@@ -1141,7 +980,7 @@
     {/each}
   {/snippet}
 
-  {#if view === 'music' && musicEnabled}
+  {#if view === 'music' && musicEnabled && !showSearch}
     <MusicPanel />
   {:else}
   <div class="messages" bind:this={box} onscroll={onScroll}>
@@ -1175,7 +1014,7 @@
               class="avatar-hit"
               role="presentation"
               title={dmId ? 'Личное сообщение' : ''}
-              onclick={() => dmId && openDmWith(dmId)}
+              onclick={() => dmId && pickUser(dmId)}
               oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}
             >
               <Avatar name={entry.item.name} src={w.avatar} size={34} speaking={sp} />
@@ -1187,7 +1026,7 @@
                   class="author"
                   role="presentation"
                   title={dmId ? 'Личное сообщение' : ''}
-                  onclick={() => dmId && openDmWith(dmId)}
+                  onclick={() => dmId && pickUser(dmId)}
                   oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(isMine(entry.item) ? 'Вы' : entry.item.name)}</b
                 >
                 {#if entry.item.direct}
@@ -1196,6 +1035,11 @@
                       ? `ЛС → ${entry.item.toName}`
                       : 'ЛС → вам'}
                   </span>
+                {:else if queryLower}
+                  <span class="tag">#{channelNameOf(itemChannelOf(entry.item.channel))}</span>
+                {/if}
+                {#if queryLower && destination(entry.item)}
+                  <button class="open-hit" onclick={() => void openMessage(entry.item)}>К сообщению</button>
                 {/if}
                 <span class="dim" title={formatDay(entry.item.ts)}>{formatTime(entry.item.ts)}</span>
               </div>
@@ -1242,7 +1086,7 @@
               >
                 <Icon name="sticker" size={14} />
               </button>
-              <button class="msg-act" title="Ответить" onclick={() => startReply(entry.item)}>
+              <button class="msg-act" disabled={!destination(entry.item)} title={destination(entry.item) ? 'Ответить' : 'Откройте канал или дождитесь собеседника'} onclick={() => startReply(entry.item)}>
                 <Icon name="reply" size={14} />
               </button>
               <button
@@ -1270,70 +1114,18 @@
             {/if}
           </div>
         {/if}
-      {:else if entry.kind === 'offer'}
-        <div class="msg offer-msg">
-          <span
-            class="avatar-hit"
-            role="presentation"
-            title="Личное сообщение"
-            onclick={() => openDmWith(entry.item.peerId)}
-          >
-            <Avatar name={entry.item.name} src={entry.item.avatar} size={34} />
-          </span>
-          <div class="body">
-            <div class="meta">
-              <b
-                class="author"
-                role="presentation"
-                title="Личное сообщение"
-                onclick={() => openDmWith(entry.item.peerId)}>{@render richText(entry.item.name)}</b
-              >
-              <span class="live-badge">
-                <Icon name={entry.item.kind === 'cam' ? 'camera' : 'monitor'} size={11} />{entry.also
-                  ? 'экран + камера'
-                  : entry.item.kind === 'cam'
-                    ? 'камера'
-                    : 'экран'}
-              </span>
-              <span class="time-wrap">
-                <span class="dim">{formatTime(entry.ts)}</span>
-              </span>
-            </div>
-            <div class="text">
-              {entry.also
-                ? `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} и включённую камеру — трансляции идут прямо сейчас`
-                : entry.item.kind === 'cam'
-                  ? 'включил камеру — трансляция идёт прямо сейчас'
-                  : `показывает экран${entry.item.preset ? ` · ${entry.item.preset}` : ''} — трансляция идёт прямо сейчас`}
-            </div>
-            <div class="offer-btns">
-              <button class="btn small primary offer-watch" onclick={() => watchOffer(entry.item)}>
-                <Icon name="eye" size={14} />{entry.also
-                  ? entry.item.kind === 'cam'
-                    ? 'Смотреть камеру'
-                    : 'Смотреть экран'
-                  : 'Смотреть'}
-              </button>
-              {#if entry.also}
-                <button class="btn small offer-watch" onclick={() => watchOffer(entry.also!)}>
-                  <Icon name="eye" size={14} />Камера
-                </button>
-              {/if}
-            </div>
-          </div>
-        </div>
       {:else}
         <FileCard transfer={entry.item} />
       {/if}
     {/each}
     {#if queryLower && visibleFeed.length === 0}
-      <div class="dim system">Ничего не найдено</div>
+      <div class="dim system">{userResults.length ? 'Нет совпадений в сообщениях' : 'Ничего не найдено'}</div>
     {:else if visibleFeed.length === 0}
       <div class="dim system">{emptyText}</div>
     {/if}
   </div>
 
-  {#if !stick}
+  {#if !stick && !showSearch}
     <button
       class="jump"
       class:has-unread={belowUnread > 0}
@@ -1349,23 +1141,31 @@
     </button>
   {/if}
 
+  {#if !showSearch}
   {#if replyTo}
-    <div class="reply-chip" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+    <div class="reply-chip" in:slide={{ duration: ms(170), easing: cubicOut }}>
       <Icon name="reply" size={14} />
       <span class="reply-chip-text"><b>{replyTo.name}:</b> {itemText(replyTo)}</span>
-      <button class="x" title="Отменить ответ" onclick={() => (replyTo = null)}>
+      <button class="x" title="Отменить ответ" onclick={() => { if (scopeKey) delete replies[scopeKey]; }}>
         <Icon name="close" size={13} />
       </button>
     </div>
   {/if}
 
   {#if typingText}
-    <div class="typing" role="status" transition:slide={{ duration: ms(200), easing: cubicOut }}>
+    <div class="typing" role="status" in:slide={{ duration: ms(170), easing: cubicOut }}>
       <span class="tdots" aria-hidden="true"><span></span><span></span><span></span></span>
       <span>{typingText}</span>
     </div>
   {/if}
 
+  <div class="recipient" class:personal={view === 'dm'}>
+    <Icon name={view === 'dm' ? 'lock' : 'hash'} size={13} />
+    <span>{view === 'dm' ? target ? 'Лично · ' + target.name : 'Собеседник не в сети' : 'Всем в #' + currentChannelName}</span>
+    {#if length >= 1600}
+      <b class:excess={length > MESSAGE_LIMIT}>{length} / {MESSAGE_LIMIT}</b>
+    {/if}
+  </div>
   <div class="composer">
     <button
       class="icon-btn attach"
@@ -1388,16 +1188,14 @@
     <textarea
       class="input"
       rows="1"
-      {placeholder}
+      placeholder="Написать сообщение…"
       disabled={view === 'dm' && !target}
       bind:this={input}
-      bind:value={text}
-      oninput={() => {
-        if (text.trim()) sendTyping(composerTarget);
-      }}
+      value={text}
+      oninput={(e) => editDraft(e.currentTarget.value)}
       onpaste={onPaste}
       onkeydown={(e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
           void submit();
         }
@@ -1405,19 +1203,20 @@
     ></textarea>
     <button
       class="icon-btn"
-      class:send-ready={!!text.trim() && !(view === 'dm' && !target)}
-      title="Отправить"
-      disabled={!text.trim() || (view === 'dm' && !target)}
+      class:send-ready={ready}
+      title={length > MESSAGE_LIMIT ? 'Сократите сообщение' : 'Отправить'}
+      disabled={!ready}
       onclick={() => void submit()}><Icon name="send" /></button
     >
   </div>
   {/if}
+  {/if}
 
-  {#if pickerOpen && view !== 'music'}
+  {#if pickerOpen && !showSearch && view !== 'music'}
     <div bind:this={pickerEl}>
       <StickerPicker
         disabled={view === 'dm' && !target}
-        onSend={(sticker) => void sendSticker(sticker)}
+        onSend={(sticker) => void submit(sticker)}
         onEditPacks={() => (editorOpen = true)}
       />
     </div>
@@ -1446,323 +1245,56 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+    container-type: inline-size;
   }
+  .room-header, .action, .heading, .hash, .conversations header, .recipient, .invite-toast {
+    display:flex; align-items:center; gap:8px;
+  }
+  .room-header {
+    position:relative; height:var(--room-head); flex:none;
+    padding:0 var(--chat-padding); border-bottom:1px solid var(--border);
+  }
+  .hash { color:var(--accent); padding-right:3px; }
+  .heading { flex:1; min-width:0; flex-direction:column; align-items:stretch; gap:2px; }
+  .heading strong, .heading small, .recipient span, .conversations small {
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .heading strong { font-size:17px; font-weight:650; }
+  .heading small { color:var(--text-dim); font-size:12px; }
+  .action, .open-hit {
+    position:relative; background:var(--surface); border:1px solid var(--border); padding:0 9px;
+    color:var(--text-dim); font-weight:500; height:35px; cursor:pointer; border-radius:10px; font-size:13px;
+  }
+  .open-hit { color:var(--accent); height:24px; font-size:12px; }
+  .action:hover, .action.chosen, .open-hit:hover { color:var(--accent); border-color:var(--accent); }
+  .action.invite { color:var(--accent); background:var(--soft); border-color:transparent; }
+  .action.invite:hover, .action.invite.solo { color:var(--accent-text); background:var(--accent); }
+  .action.invite:not(.solo) span { display:none; }
+  kbd { font:11px var(--font); border-radius:5px; padding:2px 5px; border:1px solid var(--border); margin-left:16px; }
   .scope-badge {
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    border-radius: 8px;
-    background: var(--danger);
-    color: #fff;
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 16px;
-    text-align: center;
-    flex: none;
+    color:var(--accent-text); background:var(--accent); padding:1px 5px; font-size:11px; border-radius:9px;
   }
-  /* Unified scope strip: channel tile first, then one compact avatar
-     tile per online peer, invite plus tile last; the search button is
-     pinned at the right end of the same row. Always visible; the
-     selected tile carries the ring. */
-  .scope-strip {
-    position: relative;
-    flex: none;
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-elev);
+  .action .scope-badge { position:absolute; top:-6px; right:-4px; }
+  .invite-toast { position:absolute; top:calc(100% + 6px); padding:8px; z-index:4; color:var(--live); font-size:12px; }
+  .conversations {
+    width:min(390px,90%); max-height:80%; padding:15px; border-radius:18px; overflow:auto;
+    color:var(--text); background:var(--bg-elev); border:1px solid var(--border);
+    box-shadow:0 16px 42px #0005;
   }
-  /* "Copied" toast under the invite plus tile (last in the strip). It
-     lives on the strip (not inside .scope-tiles, whose overflow would
-     clip it): left is set inline from the tile's offsetLeft at click
-     time, clamped to the strip's right edge. */
-  .invite-toast {
-    position: absolute;
-    top: calc(100% + 6px);
-    z-index: 30;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 7px 10px;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-    color: var(--text);
-    font-size: 12px;
-    font-weight: 600;
-    white-space: nowrap;
-    pointer-events: none;
-    animation: lv-rise-in 0.18s var(--ease-out) backwards;
+  .conversations::backdrop { background:#07091599; backdrop-filter:blur(5px); }
+  .conversations header { justify-content:space-between; font-size:17px; margin:0 0 12px 10px; }
+  .conversations .user-hit { border-radius:12px; width:100%; padding:10px; }
+  .conversations small { max-width:40%; }
+  @container (max-width:580px) {
+    .action span, kbd { display:none; }
+    .room-header { gap:5px; }
+    .heading strong { font-size:15px; }
+    .action { padding:0; width:32px; height:32px; justify-content:center; }
   }
-  .invite-toast .toast-check {
-    display: inline-flex;
-    color: var(--ok);
-  }
-  .scope-tiles {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    gap: 9px;
-    /* Room for the selected ring, which the horizontal scroller
-       would otherwise clip — including at the left edge, where the
-       first tile sits flush with the scroller. */
-    padding: 5px 6px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-  }
-  .scope-tiles::-webkit-scrollbar {
-    display: none;
-  }
-  /* Soft edge fade where tiles slide under the pinned invite/search
-     buttons (right) or back in from the left: each side shows only
-     while more content is hidden beyond it. */
-  .scope-tiles.fade-r {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent);
-  }
-  .scope-tiles.fade-l {
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 26px);
-    mask-image: linear-gradient(to right, transparent, #000 26px);
-  }
-  .scope-tiles.fade-l.fade-r {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 26px,
-      #000 calc(100% - 26px),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 26px,
-      #000 calc(100% - 26px),
-      transparent
-    );
-  }
-  .scope-tile {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    flex: none;
-    min-width: 32px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    cursor: pointer;
-  }
-  .tile-ava {
-    position: relative;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    transition:
-      box-shadow 0.15s ease,
-      filter 0.12s ease;
-  }
-  /* Brightness instead of a scale-up: growing the tile on hover made
-     the flush-left channel tile spill outside the scroller's clip. */
-  .scope-tile:hover .tile-ava {
-    filter: brightness(1.12);
-  }
-  /* Matches the 5px top padding inside .scope-tiles so the pinned
-     invite tile lines up with the channel/peer tiles beside it. */
-  .invite-tile {
-    margin-top: 5px;
-  }
-  .tile-ava.invite {
-    /* Flex (not the grid from .tile-ava): with the label collapsed to
-       max-width 0 it still occupies a grid row and pushed the icon
-       above centre; flex centres the icon on its own. */
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-hover);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-    /* Solo <-> crowd morph: background/border fade while the label
-       span slides open (max-width + margin), so the pill grows and
-       shrinks around the icon instead of snapping. */
-    transition:
-      box-shadow 0.15s ease,
-      filter 0.12s ease,
-      padding 0.28s var(--ease-out),
-      background-color 0.25s ease,
-      border-color 0.25s ease,
-      color 0.25s ease;
-  }
-  .invite-label {
-    max-width: 0;
-    opacity: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    font-size: 13px;
-    font-weight: 700;
-    line-height: 1;
-    transition:
-      max-width 0.28s var(--ease-out),
-      opacity 0.2s ease,
-      margin-left 0.28s var(--ease-out);
-  }
-  /* Alone in the room: accent pill. The ring pulses twice when the
-     class lands (joining an empty room / everyone else left), then
-     rests; prefers-reduced-motion in theme.css freezes both effects. */
-  .tile-ava.invite.solo {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: auto;
-    min-width: 32px;
-    padding: 0 13px 0 11px;
-    border-radius: 999px;
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-text);
-    animation: lv-invite-pulse 1.1s ease-out 2;
-  }
-  .tile-ava.invite.solo .invite-label {
-    max-width: 150px;
-    opacity: 1;
-    margin-left: 7px;
-  }
-  @keyframes lv-invite-pulse {
-    0% {
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
-    }
-    100% {
-      box-shadow: 0 0 0 12px transparent;
-    }
-  }
-  .scope-tile:hover .tile-ava.invite {
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-  /* Keep the solo pill's text readable on hover (accent on accent
-     would vanish); the generic brightness lift above still applies. */
-  .scope-tile:hover .tile-ava.invite.solo {
-    color: var(--accent-text);
-    border-color: var(--accent);
-  }
-  .scope-tile.selected .tile-ava {
-    box-shadow:
-      0 0 0 2px var(--bg-elev),
-      0 0 0 4px var(--accent);
-    /* The selected conversation opens into a labelled pill (avatar +
-     * name), so the strip reads «# Лобби» / «Анна» without hover; the
-     * round tiles of the others stay compact. */
-    width: auto;
-    height: 32px;
-    padding: 0 11px 0 3px;
-    border-radius: 999px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .tile-name {
-    display: none;
-    font-size: 12.5px;
-    font-weight: 700;
-    white-space: nowrap;
-    color: var(--text);
-  }
-  .scope-tile.selected .tile-name {
-    display: block;
-  }
-  .scope-tile.selected .tile-ava.chan .tile-name {
-    color: var(--accent-text);
-  }
-  .tile-tdots {
-    position: absolute;
-    bottom: -4px;
-    right: -4px;
-    z-index: 2;
-    display: flex;
-    gap: 2px;
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 3px 5px;
-    pointer-events: none;
-  }
-  .tile-tdots i {
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: var(--accent);
-    animation: typing-bounce 1.1s infinite ease-in-out;
-  }
-  .tile-tdots i:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-  .tile-tdots i:nth-child(3) {
-    animation-delay: 0.3s;
-  }
-  .tile-ava.chan {
-    border-radius: 10px;
-    background: var(--bg-hover);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-  }
-  .scope-tile.selected .tile-ava.chan {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-text);
-  }
-  .tile-badge {
-    position: absolute;
-    top: -2px;
-    right: -2px;
-    z-index: 1;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
-    border: 2px solid var(--bg-elev);
-    font-size: 10px;
-    line-height: 10px;
-  }
-  .strip-empty {
-    align-self: center;
-    padding: 4px 0;
-    white-space: nowrap;
-  }
-  .strip-search {
-    flex: none;
-    align-self: center;
-    width: 28px;
-    height: 28px;
-  }
-  .strip-search.active {
-    background: var(--bg-hover);
-    color: var(--accent);
-  }
-  .offer-msg {
-    padding: 8px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
-  }
-  .live-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: var(--accent-text);
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1.5;
-  }
-  .offer-watch {
-    margin-top: 7px;
-  }
-  .offer-btns {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
+  @container (max-width:355px) {
+    .hash { display:none; }
+    .action { width:28px; height:30px; }
+    .heading small { font-size:11px; }
   }
   .search-row {
     flex: none;
@@ -1777,11 +1309,6 @@
     min-width: 0;
     padding: 5px 9px;
     font-size: 13px;
-  }
-  .search-row .icon-btn {
-    width: 28px;
-    height: 28px;
-    flex: none;
   }
   .search-users {
     flex: none;
@@ -1859,12 +1386,15 @@
   }
   .messages {
     flex: 1;
+    min-height: 0;
+    scroll-padding-block: 10px;
     overflow-y: auto;
-    padding: 14px;
+    padding:18px var(--chat-padding);
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
+  .messages > :global(*) { flex-shrink:0; }
   .system {
     font-size: 13px;
     text-align: center;
@@ -2066,6 +1596,7 @@
     flex: 1;
   }
   .meta {
+    flex-wrap:wrap;
     font-size: 13px;
     display: flex;
     align-items: baseline;
@@ -2166,42 +1697,40 @@
       opacity: 1;
     }
   }
+  .recipient {
+    font-size:12px; color:var(--text-dim); padding:6px var(--chat-padding) 8px; gap:5px;
+  }
+  .recipient.personal { color:var(--accent); }
+  .recipient b { white-space:nowrap; margin-left:auto; font-weight:500; }
+  .recipient .excess { color:var(--danger); }
   .composer {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    /* Vertical padding 8px + 44px buttons = 61px with the border — the
-       same total height as the channel chips footer on the left, so the
-       two bottom dividers sit on one line in the single-line state. */
-    padding: 8px 12px;
-    border-top: 1px solid var(--border);
+    display:flex; align-items:flex-end; gap:4px; margin:0 var(--chat-padding) 16px; padding:8px;
+    background:var(--bg-input); border:1px solid var(--border); border-radius:16px;
   }
+  .composer:focus-within { border-color:color-mix(in srgb,var(--accent) 65%,var(--border)); }
   .composer .icon-btn {
-    flex: none;
+    flex:none; width:36px; height:36px; padding:0; color:var(--text-dim);
+    border:0; background:transparent; border-radius:11px;
   }
+  .composer .icon-btn.active, .composer .icon-btn:hover:not(:disabled) { background:var(--bg-hover); color:var(--accent); }
   .composer textarea.input {
-    resize: none;
-    field-sizing: content;
-    /* One line (line-height + .input vertical padding/border). This is
-       the empty-field height; JS sets an explicit inline height as soon
-       as there is text. */
-    height: calc(1.45em + 18px + 2px);
-    min-width: 0;
-    max-height: 120px;
-    overflow-y: auto;
-    font-size: 15px;
-    line-height: 1.45;
+    resize:none; height:36px; flex:1; min-width:0; max-height:120px; margin:0;
+    padding:7px 6px; font-size:14.5px; line-height:22px; background:none;
+    overflow-y:auto; border:0; outline:0; box-shadow:none;
   }
-  .composer .icon-btn:disabled {
-    opacity: 0.4;
-    cursor: default;
+  .composer textarea::placeholder { color:var(--text-dim); }
+  .composer .icon-btn:disabled { opacity:0.55; cursor:default; }
+  @container (max-width:420px) {
+    .composer { padding:5px; gap:1px; margin-bottom:10px; }
+    .composer .icon-btn { width:28px; }
+    .composer textarea.input { font-size:13px; padding-inline:3px; }
   }
   /* Jump-to-latest pill: frosted glass by default, accent-filled when
      new messages are waiting below. */
   .jump {
     position: absolute;
     right: 16px;
-    bottom: 88px;
+    bottom:108px;
     z-index: 3;
     display: inline-flex;
     align-items: center;
@@ -2325,7 +1854,7 @@
   .scope-badge {
     animation: lv-badge-pop 0.34s var(--ease-spring) backwards;
   }
-  .icon-btn.send-ready {
+  .composer .icon-btn.send-ready {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-text);

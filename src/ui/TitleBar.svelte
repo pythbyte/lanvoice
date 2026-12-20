@@ -9,7 +9,11 @@
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
   import CloseDialog from './CloseDialog.svelte';
-  import { quitApp } from '../core/controller';
+  import { settings } from '../core/settings';
+  import { quitApp, updateSettings } from '../core/controller';
+
+  const nextTheme = $derived($settings.theme === 'renew' ? 'renew-light' : 'renew');
+  const nextLabel = $derived(nextTheme === 'renew' ? 'Включить Renew' : 'Включить Renew Light');
 
   const appWindow = isTauri() ? getCurrentWindow() : null;
   // A server name longer than the sidebar can hold moves up here, after
@@ -66,7 +70,7 @@
 
 <header class="titlebar" data-tauri-drag-region="deep">
   <div class="brand">
-    <Logo />
+    <Logo height={22} />
     <span class="name">LanVoice</span>
     <span class="version">v{appVersion}</span>
     {#if longServerName}
@@ -76,6 +80,9 @@
   </div>
 
   <div class="controls">
+    <button title={nextLabel} aria-label={nextLabel} onclick={() => updateSettings({ theme: nextTheme })}>
+      <Icon name={nextTheme === 'renew' ? 'moon' : 'sun'} size={17} />
+    </button>
     <button type="button" title="Свернуть" aria-label="Свернуть" onclick={minimize}>
       <Icon name="minimize" size={12} />
     </button>
@@ -104,7 +111,7 @@
 <style>
   .titlebar {
     flex: none;
-    height: 40px;
+    height: 44px;
     display: flex;
     align-items: center;
     background: var(--bg-bar);
@@ -121,9 +128,9 @@
   }
 
   .name {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.2px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.4px;
     flex: none;
   }
 
@@ -132,7 +139,9 @@
     font-weight: 500;
     letter-spacing: 0.2px;
     color: var(--text-dim);
-    margin-left: -4px;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
     flex: none;
   }
 

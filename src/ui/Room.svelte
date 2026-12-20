@@ -1,6 +1,7 @@
 <script lang="ts">
   import { cubicOut } from 'svelte/easing';
-  import { fade, fly, slide } from 'svelte/transition';
+  import { CHAT_MIN, chatPanelWidth } from '../core/roomUi';
+  import { fade, slide } from 'svelte/transition';
   import { leave } from '../core/controller';
   import { settings } from '../core/settings';
   import { cinemaMode, stageVisible } from '../core/stage';
@@ -16,43 +17,47 @@
 
   const delaySec = $derived(Math.ceil($session.reconnectDelayMs / 1000));
 
-  // The stage only takes up space once the local user is actually watching
-  // something (or sharing themselves) — computed centrally in core/stage.
-  // Someone merely starting to share (an offer in the chat strip) must NOT
-  // pop the stage open; pressing "Смотреть" is what opens it. (A peer
-  // merely joining must not expand it either: their muted receiver tracks
-  // exist from negotiation onward, so `p.cam !== null` alone would show
-  // an empty stage.)
+  // An offer is visible above the conversation until the user watches.
+  // Keep the chat mounted in cinema mode for its drafts and unread counts.
   const showStage = $derived($stageVisible);
   const cinema = $derived($cinemaMode && showStage);
 
   // Chat panel width in stage mode: draggable splitter on the chat's
-  // left edge. null = the responsive --panel-w default. Persisted as
+  // left edge. null = the responsive default. Persisted as
   // plain CSS px (the same space the grid template consumes).
   const PANEL_W_KEY = 'lanvoice.chatPanelW';
-  const PANEL_W_MIN = 280;
-  const STAGE_MIN_W = 300;
+  let panelW = $state<number | null>(loadPanelW());
+  let roomWidth = $state(1100);
+  let drawer = $state(false);
+  let dmUnread = $state<Record<string, number>>({});
+  let channelUnread = $state<Record<string, number>>({});
+  let showChats = $state(false);
+  const compact = $derived((showStage && roomWidth < 1020) || roomWidth < 630);
+  const sideWidth = $derived(Math.min(278, Math.max(210, Math.round(roomWidth * 0.22))));
+  const sideSpace = $derived(compact ? 0 : sideWidth);
+  const visibleW = $derived(chatPanelWidth(roomWidth, sideSpace, panelW));
+
+  $effect(() => {
+    if (!compact || cinema) drawer = false;
+    if (cinema) showChats = false;
+  });
+
+  function handleKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) drawer = false;
+  }
 
   function loadPanelW(): number | null {
     try {
       const n = Number(localStorage.getItem(PANEL_W_KEY));
-      return Number.isFinite(n) && n >= PANEL_W_MIN ? Math.round(n) : null;
+      return Number.isFinite(n) && n >= CHAT_MIN ? Math.round(n) : null;
     } catch {
       return null;
     }
   }
 
-  let panelW = $state<number | null>(loadPanelW());
-  let roomEl = $state<HTMLDivElement>();
-  let sideEl = $state<HTMLElement>();
   let dragChat = $state(false);
   let resizeStartX = 0;
   let resizeStartW = 0;
-  let resizeMaxW = 1000;
-
-  function clampPanelW(w: number): number {
-    return Math.min(resizeMaxW, Math.max(PANEL_W_MIN, w));
-  }
 
   function persistPanelW(): void {
     try {
@@ -62,20 +67,11 @@
     }
   }
 
-  function measureMaxW(): number {
-    const roomW = roomEl?.clientWidth ?? 0;
-    const sideW = sideEl?.clientWidth ?? 210;
-    return Math.max(PANEL_W_MIN, Math.min(1000, roomW - sideW - STAGE_MIN_W));
-  }
-
   function onChatResizeDown(e: PointerEvent): void {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const handle = e.currentTarget as HTMLElement;
-    const panel = handle.parentElement;
-    if (!panel) return;
     resizeStartX = e.clientX;
-    resizeStartW = panelW ?? panel.clientWidth;
-    resizeMaxW = measureMaxW();
+    resizeStartW = visibleW;
     dragChat = true;
     handle.setPointerCapture(e.pointerId);
     e.preventDefault();
@@ -83,7 +79,7 @@
 
   function onChatResizeMove(e: PointerEvent): void {
     if (!dragChat) return;
-    panelW = Math.round(clampPanelW(resizeStartW + (resizeStartX - e.clientX)));
+    panelW = chatPanelWidth(roomWidth, sideSpace, resizeStartW + (resizeStartX - e.clientX) / $settings.uiScale);
   }
 
   function onChatResizeUp(e: PointerEvent): void {
@@ -105,13 +101,8 @@
 
   function onChatResizeKey(e: KeyboardEvent): void {
     const step = e.shiftKey ? 48 : 16;
-    resizeMaxW = measureMaxW();
-    const cur = panelW ?? 330;
-    if (e.key === 'ArrowLeft') {
-      panelW = Math.round(clampPanelW(cur + step));
-      e.preventDefault();
-    } else if (e.key === 'ArrowRight') {
-      panelW = Math.round(clampPanelW(cur - step));
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      panelW = chatPanelWidth(roomWidth, sideSpace, visibleW + (e.key === 'ArrowLeft' ? step : -step));
       e.preventDefault();
     } else if (e.key === 'Home') {
       resetPanelW();
@@ -122,6 +113,8 @@
     persistPanelW();
   }
 </script>
+
+<svelte:window onkeydown={handleKey} />
 
 <div class="wrap">
   {#if $session.status === 'reconnecting'}
@@ -137,12 +130,18 @@
     class="room"
     class:no-stage={!showStage}
     class:cinema
-    bind:this={roomEl}
-    style={panelW !== null ? `--chat-w:${panelW}px` : undefined}
+    class:compact
+    bind:clientWidth={roomWidth}
+    style:--sidebar-w={sideWidth + 'px'}
+    style:--chat-w={visibleW + 'px'}
   >
-    {#if !cinema}
-      <aside class="side" bind:this={sideEl} in:fly={{ x: -28, duration: ms(320), easing: cubicOut }}><ChannelTree onprofile={() => onsettings(true)} /></aside>
+    {#if drawer && compact && !cinema}
+      <button class="shade" aria-label="Скрыть каналы" onclick={() => (drawer = false)}></button>
     {/if}
+    <aside class="side" class:drawer>
+      <ChannelTree {dmUnread} {channelUnread} onselect={() => { drawer = false; showChats = false; }}
+        onchats={() => { showChats = true; drawer = false; }} />
+    </aside>
 
     {#if showStage}
       <main class="main" in:fade={{ duration: ms(280) }}>
@@ -150,8 +149,7 @@
       </main>
     {/if}
 
-    {#if !cinema}
-      <aside class="panel-col" in:fly={{ x: 28, duration: ms(320), easing: cubicOut }}>
+    <aside class="panel-col">
         {#if showStage}
           <button
             type="button"
@@ -167,9 +165,8 @@
             ondblclick={resetPanelW}
           ></button>
         {/if}
-        <Chat />
-      </aside>
-    {/if}
+      <Chat bind:dmUnread bind:channelUnread bind:showChats {cinema} {compact} onmenu={() => (drawer = true)} />
+    </aside>
   </div>
 
   <ControlBar {onsettings} />
@@ -202,41 +199,24 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    /* The chat track is shrinkable (minmax(0, …)): with a fixed track a
-     * persisted wide panel pushed the column — and the jump pill anchored
-     * to its right edge — past the window's right edge when the window
-     * was narrowed. */
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) minmax(0, var(--chat-w, var(--panel-w)));
+    position: relative;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--chat-w);
   }
-  .room.no-stage {
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  }
-  .room.cinema {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .side,
-  .panel-col {
-    background: var(--bg-elev);
+  .room.no-stage { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+  .room.compact { grid-template-columns: minmax(0, 1fr) var(--chat-w); }
+  .room.compact.no-stage, .room.cinema { grid-template-columns: minmax(0, 1fr); }
+  .side, .panel-col {
     min-height: 0;
     min-width: 0;
     display: flex;
     flex-direction: column;
   }
-  @media (max-width: 920px) {
-    .room {
-      grid-template-columns: 210px minmax(0, 1fr) minmax(0, var(--chat-w, 220px));
-    }
-    .room.no-stage {
-      grid-template-columns: 210px minmax(0, 1fr);
-    }
-  }
-  .side {
-    border-right: 1px solid var(--border);
-  }
-  .panel-col {
-    position: relative;
-    border-left: 1px solid var(--border);
-  }
+  .compact .side { position:absolute; inset:0 auto 0 0; width:var(--sidebar-w); z-index:12; }
+  .shade { position:absolute; inset:0; background:#07080d88; z-index:11; }
+  .compact .side:not(.drawer), .cinema .side, .cinema .panel-col { display:none; }
+  .side { border-right: 1px solid var(--border); }
+  .panel-col { position:relative; }
+  .room:not(.no-stage) .panel-col { border-left:1px solid var(--border); }
   /* Splitter on the chat's left edge (stage mode only): a transparent
      grab strip straddling the border, with a thin line that lights up
      on hover/drag. It overlays the stage edge, so it sits above the

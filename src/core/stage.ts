@@ -82,17 +82,16 @@ export interface StreamOffer {
   kind: StreamKind;
   /** Short stage label, e.g. "Anna — экран". */
   label: string;
-  /** The exact line the chat strip shows, e.g. "Anna показывает экран · 1080p — смотреть". */
+  /** Tooltip for the watch button, e.g. "Anna показывает экран · 1080p — смотреть". */
   chatLabel: string;
   preset?: string;
-  /** When this offer first appeared (ms epoch) — the chat feed renders it
-   * as a message at this spot until the broadcast ends. */
+  /** First appearance (ms epoch) determines the order above the conversation. */
   since: number;
 }
 
 export const stageTiles = writable<StageTile[]>([]);
 export const streamOffers = writable<StreamOffer[]>([]);
-/** First-seen timestamp per offer stable key, for the chat feed position. */
+/** First-seen timestamp per offer stable key, for stable banner order. */
 const offerSince = new Map<string, number>();
 /**
  * The stage occupies space only when there is a live tile (including own
@@ -277,7 +276,7 @@ function recomputeStage(): void {
   }
 
   // Stamp each offer with when it first appeared (and forget gone ones, so
-  // a later re-share gets a fresh spot in the chat feed).
+  // a later re-share gets a new position in the offer list).
   const nowTs = Date.now();
   const seenOffers = new Set<string>();
   for (const o of offers) {

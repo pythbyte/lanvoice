@@ -24,12 +24,17 @@
   import { cubicOut } from 'svelte/easing';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
+  import Avatar from './Avatar.svelte';
+  import MixerDialog from './MixerDialog.svelte';
   import LeaveDialog from './LeaveDialog.svelte';
   import StageControls from './StageControls.svelte';
   import { ms } from './motion';
 
   let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
+  let showMixer = $state(false);
+  let windowHeight = $state(window.innerHeight);
+  let width = $state(1100);
   const micOff = $derived(
     $local.muted || $local.deafened || $session.serverMuted || !$local.micAvailable
   );
@@ -94,11 +99,18 @@
   }
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} />
+<svelte:window bind:innerHeight={windowHeight} onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} />
 
-<div class="bar" class:has-stage={$stageVisible}>
-  <div class="spring first" aria-hidden="true"></div>
-  <div class="group">
+<div class="bar" class:has-stage={$stageVisible} class:narrow={width < ($stageVisible ? 1120 : 770)}
+  class:tiny={width < ($stageVisible ? 810 : 590)} bind:clientWidth={width}>
+  <button class="profile" title="Настройки профиля" onclick={() => onsettings(true)}>
+    <Avatar name={$session.meName} src={$settings.avatar} speaking={$local.speaking} size={36} />
+    <span>
+      <strong>{$session.meName}</strong>
+      <small class:off={micOff}>{$session.serverMuted ? 'Отключён администратором' : !$local.micAvailable ? 'Нет микрофона' : micOff ? 'Микрофон выключен' : 'Микрофон включён'}</small>
+    </span>
+  </button>
+  <div class="group" style:--popover-room={Math.max(150, windowHeight / $settings.uiScale - 176) + 'px'}>
     <button
       class="icon-btn"
       class:danger={micOff}
@@ -209,11 +221,14 @@
         </div>
       {/if}
     </div>
+    <button class="icon-btn mixer" title="Микшер" onclick={() => (showMixer = true)}>
+      <Icon name="mixer" size={19} /><span>Микшер</span>
+    </button>
   </div>
 
   <div class="stage-center">
     {#if $stageVisible}
-      <StageControls />
+      <StageControls compact={width < 1200} />
     {/if}
   </div>
 
@@ -237,11 +252,15 @@
         onclick={toggleMusicPanel}><Icon name="music" size={20} /></button>
     {/if}
     <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
+    <button class="icon-btn danger leave-btn" title="Выйти" onclick={() => (showLeaveDialog = true)}>
+      <Icon name="phone" size={19} /><span>Выйти</span>
+    </button>
   </div>
-
-  <div class="spring" aria-hidden="true"></div>
-  <button class="icon-btn danger leave-btn" title="Выйти" onclick={() => (showLeaveDialog = true)}><Icon name="leave" size={20} /></button>
 </div>
+
+{#if showMixer}
+  <MixerDialog onclose={() => (showMixer = false)} />
+{/if}
 
 {#if showLeaveDialog}
   <LeaveDialog
@@ -259,68 +278,40 @@
     animation: lv-bar-in 0.5s var(--ease-out) 0.08s backwards;
     display: flex;
     align-items: center;
-    padding: 12px 16px;
+    padding: 12px 18px;
     border-top: 1px solid var(--border);
     background: var(--bg-bar);
-  }
-  /* Inter-group spacing is margins, not the container gap: the empty
-     center slot (width 0 without the stage) would otherwise sandwich
-     two gaps into a visible hole between the screen and overlay
-     buttons in the centered cluster. Margins transition alongside
-     flex-grow so the spread stays smooth. */
-  .group.right {
-    margin-left: 10px;
-    transition: margin 0.5s var(--ease-out);
-  }
-  .bar.has-stage .group.right {
-    margin-left: 0;
-  }
-  /* Without the stage, the two springs share the free space and keep
-     the button groups clustered in the center (leave stays pinned at
-     the right edge). When the stage opens, flex-grow transitions to
-     the center slot instead: the springs collapse and the groups
-     glide apart to the corners while the stage controls fade in. */
-  .spring {
-    flex: 1 1 0;
-    min-width: 0;
-    transition:
-      flex-grow 0.5s var(--ease-out),
-      padding-left 0.5s var(--ease-out);
-  }
-  .bar.has-stage .spring {
-    flex-grow: 0;
-  }
-  /* The leave button pinned at the right edge would shift the
-     centered cluster left of the bar's true center, so the left
-     spring carries an extra leave-button width (44px + 10px margin)
-     while there is no stage — the cluster then sits dead-center. */
-  .bar:not(.has-stage) .spring.first {
-    padding-left: 54px;
-  }
-  .group {
-    display: flex;
+    gap: 14px;
     flex: none;
-    gap: 10px;
   }
-  .stage-center {
-    display: flex;
-    flex: 0 1 auto;
-    min-width: 0;
-    align-items: center;
-    justify-content: center;
-    margin: 0;
-    transition:
-      flex-grow 0.5s var(--ease-out),
-      margin 0.5s var(--ease-out);
+  .profile, .group, .stage-center { display:flex; align-items:center; gap:8px; }
+  .profile {
+    flex:1; min-width:0; border:0; background:none; cursor:pointer;
+    text-align:left; padding:3px; gap:12px;
   }
-  .bar.has-stage .stage-center {
-    flex-grow: 1;
-    margin: 0 16px;
-  }
-  .leave-btn {
-    flex: none;
-    margin-left: 10px;
-  }
+  .profile:hover strong { color:var(--accent); }
+  .profile span { min-width:0; }
+  strong, small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  small { color:var(--live); margin-top:3px; font-size:11.5px; }
+  small.off { color:var(--text-dim); }
+  .right { flex:1; justify-content:flex-end; }
+  .icon-btn { width:42px; height:42px; border-radius:13px; background:var(--surface); }
+  .icon-btn:hover { background:var(--bg-hover); }
+  .icon-btn.active { color:var(--accent); background:var(--soft); }
+  .icon-btn.danger { color:var(--danger); background:color-mix(in srgb,var(--danger) 12%,var(--side)); border-color:transparent; }
+  .icon-btn.danger:hover { border-color:var(--danger); }
+  .icon-btn.mixer, .icon-btn.leave-btn { width:auto; gap:8px; font-weight:600; padding:0 13px; font-size:13px; }
+  .has-stage .profile, .has-stage .right { flex:0 1 auto; }
+  .has-stage .profile { max-width:18%; }
+  .has-stage .stage-center { flex:1; justify-content:center; }
+  .bar:not(.has-stage) .stage-center, .narrow .profile span, .narrow .mixer span, .narrow .leave-btn span { display:none; }
+  .bar.narrow { gap:8px; padding:10px; }
+  .narrow .icon-btn { width:38px; height:38px; padding:0; }
+  .narrow .group { gap:5px; }
+  .tiny .profile { display:none; }
+  .bar.tiny { flex-wrap:wrap; justify-content:center; gap:6px; }
+  .tiny .icon-btn { width:34px; height:34px; }
+  .tiny .stage-center { order:-1; flex-basis:100%; }
   .swap {
     display: inline-grid;
     place-items: center;
@@ -330,17 +321,20 @@
     position: relative;
     display: flex;
   }
+  .bar.tiny .stream-popover { left:-85px; }
   .icon-btn.armed {
     background: var(--accent);
     color: var(--accent-text);
   }
   .stream-popover {
     position: absolute;
-    left: -8px;
+    left: -125px;
     bottom: calc(100% + 10px);
     z-index: 50;
     width: 300px;
     max-width: calc(100vw - 24px);
+    max-height: calc(100% + var(--popover-room, 340px));
+    overflow-y: auto;
     padding: 14px;
     display: flex;
     flex-direction: column;

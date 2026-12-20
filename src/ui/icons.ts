@@ -9,6 +9,12 @@ const monitor =
 const slash = '<line x1="1" y1="1" x2="23" y2="23"/>';
 
 export const paths: Record<string, string> = {
+  mixer: '<path d="M5 3v5m0 4v9M2 8h6v4H2zM12 3v11m0 4v3m-3-7h6v4H9zM19 3v3m0 4v11M16 6h6v4h-6z"/>',
+  sun: '<circle cx="12" cy="12" r="5"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+  moon: '<path d="M20.9 13.5A9 9 0 0 1 10.5 3 9.1 9.1 0 1 0 20.9 13.5Z"/>',
+  back: '<path d="M20 12H4m7 7-7-7 7-7"/>',
+  users: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2q0-4 7-4t7 4v2M16 4q6 3 0 6m2 4q4 1 4 6"/>',
+  phone: '<path d="M2 13q10-10 20 0l-2 5-5-2v-3q-3-1-6 0v3l-5 2Z"/>',
   mic,
   'mic-off': mic + slash,
   headphones,

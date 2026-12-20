@@ -152,7 +152,7 @@ const defaults: Settings = {
   echoCancellation: false,
   noiseSuppression: true,
   autoGain: false,
-  theme: 'light',
+  theme: 'renew',
   screenPreset: 'high',
   screenHeight: 1080,
   screenFps: 30,

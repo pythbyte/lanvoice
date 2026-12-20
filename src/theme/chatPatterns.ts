@@ -41,6 +41,8 @@ const icons: Record<string, string> = {
 };
 
 const motifs: Record<ThemeId, string[]> = {
+  renew: [],
+  'renew-light': [],
   dark: ['bubble', 'mic', 'headphones', 'wave', 'star', 'note', 'sparkle', 'heart'],
   light: ['circle', 'plus', 'triangle', 'squiggle', 'hex', 'star', 'bubble', 'sparkle'],
   paper: ['pencil', 'plane', 'envelope', 'leaf', 'note', 'star', 'squiggle', 'bubble'],
@@ -93,6 +95,7 @@ function buildTile(id: ThemeId): string {
 }
 
 export function chatPatternUrl(id: ThemeId): string {
+  if (!motifs[id].length) return 'none';
   let url = cache.get(id);
   if (!url) {
     url = `url("data:image/svg+xml,${encodeURIComponent(buildTile(id))}")`;
@@ -102,5 +105,6 @@ export function chatPatternUrl(id: ThemeId): string {
 }
 
 export function chatPatternOpacity(id: ThemeId): string {
+  if (!motifs[id].length) return '0';
   return themeScheme(id) === 'dark' ? '0.075' : '0.09';
 }

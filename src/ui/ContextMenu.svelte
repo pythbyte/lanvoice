@@ -2,6 +2,7 @@
   import { cubicIn } from 'svelte/easing';
   import { scale } from 'svelte/transition';
   import { ms } from './motion';
+  import { settings } from '../core/settings';
   import { tick } from 'svelte';
   import { pickFilesFor, serverMute, setLocalMute, setVolume } from '../core/controller';
   import { watchPeerStream } from '../core/stage';
@@ -18,13 +19,14 @@
   $effect(() => {
     const m = $menu;
     if (!m) return;
-    left = m.x;
-    top = m.y;
+    const zoom = $settings.uiScale;
+    left = m.x / zoom;
+    top = m.y / zoom;
     void tick().then(() => {
       if (!el) return;
       const r = el.getBoundingClientRect();
-      left = Math.max(8, Math.min(m.x, window.innerWidth - r.width - 8));
-      top = Math.max(8, Math.min(m.y, window.innerHeight - r.height - 8));
+      left = Math.max(8, Math.min(m.x / zoom, (window.innerWidth - r.width) / zoom - 8));
+      top = Math.max(8, Math.min(m.y / zoom, (window.innerHeight - r.height) / zoom - 8));
     });
   });
 

@@ -7,13 +7,13 @@ Voice, camera, screen sharing, and files over LAN/P2P. Tauri 2 + Rust (server/pr
 ```powershell
 npm run check          # svelte-check (frontend types) — run after every UI/TS change
 npm run build          # vite build
-npm test               # vitest: pure functions in src/core/safe.ts
+npm test               # vitest, including src/core/roomUi.test.ts
 cargo test --workspace # all Rust tests (protocol, server, signaling, src-tauri)
 npm run tauri dev      # full app launch
 npm run bindings       # regenerate TS bindings (see "Protocol" below)
 ```
 
-Frontend tests (vitest) cover only the pure functions in `src/core/safe.ts`; everything else is `npm run check` + `npm run build`. Rust tests: `crates/protocol` (roundtrip/legacy format decoding), `crates/server`, `crates/signaling` and src-tauri unit tests.
+Frontend tests in `src/core/*.test.ts` cover pure logic, including room entry, draft keys, panel sizing and message length. Run `npm run check` and `npm run build` for Svelte components. Rust tests cover `crates/protocol`, `crates/server`, `crates/signaling` and `src-tauri`.
 
 ## File map: where to look
 
@@ -30,6 +30,8 @@ Frontend tests (vitest) cover only the pure functions in `src/core/safe.ts`; eve
 | Settings (persisted to localStorage) | `src/core/settings.ts` — ⚠️ a field is added in **three** places: the `Settings` interface, `defaults`, and explicit parsing in `load()`; otherwise the value is silently lost |
 | Stage: layouts, windows, collisions | `src/ui/Stage.svelte` (modes), `src/ui/StageWindow.svelte` (free-window drag/resize), `src/ui/VideoTile.svelte` (tile), `src/ui/OfferCard.svelte` |
 | Chat, feed, typing, search | `src/ui/Chat.svelte`; typing indicator — the `typingPeers` store in `state.ts`, logic in `controller.ts` (`sendTyping/onTyping`) |
+| Channel stream offers | `src/ui/LiveOffers.svelte` reads `streamOffers` and calls `watchOffer` |
+| Per-participant mixer | `src/ui/MixerDialog.svelte` calls `setVolume` and `setScreenVolume` separately |
 | Control bar, broadcast button + broadcast settings popover, stage controls in the center | `src/ui/ControlBar.svelte`, `src/ui/StageControls.svelte` (broadcast settings are no longer in "Settings" — the "Broadcast" tab was removed) |
 | Modal windows | `src/ui/Settings.svelte`, `InviteDialog.svelte`, `ThemeWelcome.svelte`, `FirstRunSetup.svelte`, `CloseDialog.svelte`, `LeaveDialog.svelte`, `UpdateNotice.svelte`, `StickerEditor.svelte` |
 | Channel tree, connect screen, avatar/hotkey pickers | `src/ui/ChannelTree.svelte`, `src/ui/ConnectScreen.svelte`, `src/ui/AvatarPicker.svelte`, `src/ui/HotkeySettings.svelte` |
@@ -80,7 +82,7 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 ## Stage — invariants and gotchas
 
 - **Source of truth is `src/core/stage.ts`**, not components: `stageTiles`, `streamOffers` (with a `since` field — when the broadcast started), `stageVisible`. Chat and the stage read the same data.
-- **The stage does not open on its own:** `stageVisible = there are live tiles OR the local user pressed "watch" (`watching/camWatching`)`. Offers by themselves do not open the stage — this is deliberate. Offer cards live inside an already-open stage and in the chat feed.
+- **The stage does not open on its own:** `stageVisible = there are live tiles OR the local user pressed "watch" (`watching/camWatching`)`. Offers by themselves do not open the stage — this is deliberate. Offer cards live inside an already-open stage and above the channel conversation.
 - **The sender sends video only to "viewers"** (`watch`/`watchCam` → `RtcManager.setViewer/setCamViewer`). There can be no live preview of someone else's broadcast before subscribing.
 - The window key for persistence is the **stable** `clientId:screen|cam` (`resolveClientId` logic in the controller; in stage — its own `stableKey` with a `peer-<sessionId>` fallback for old clients without a clientId). The runtime key `peerId:screen` changes between sessions — it is not suitable for storage.
 - Free-mode window coordinates are **fractions of the canvas** (0..1); the offer card's position = the future window's position (same stableKey).
@@ -91,7 +93,7 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 - Placement of new windows (`ensureWindowPlacements`): candidates from the edges of existing windows; when space is short, size shrinks in steps (1/0.85/0.7/0.55/0.4); when fully occupied — minimal overlap. A collapsed window occupies only its title bar (34 px, `WINDOW_HEADER_H`).
 - Fullscreen mode is **grid/focus only** (focus layout on the stage root). There is no fullscreen entry at all in free mode (`StageWindow` has no `onFullscreen` prop).
 - Stage controls (mode switcher, snap, cinema toggle, exit) live in the center of the control bar (`StageControls.svelte` inside `ControlBar.svelte`), shown only while `stageVisible` — the stage canvas itself has no toolbar row/overlay, so free windows can use the full canvas height. (In fullscreen the control bar is outside the fullscreen element, so the controls are unreachable there, as before.) Without the stage, the bar's two `.spring` spacers (animated `flex-grow`) keep the mic/cam/screen and pin/settings groups clustered in the center with only the leave button pinned right; opening the stage transitions `flex-grow` to the center slot, gliding the groups to the corners as the controls fade in.
-- Chat panel width in stage mode is resizable via a splitter on the chat's left edge (`Room.svelte`, shown only while `showStage && !cinema`); the width feeds the grid as `--chat-w` (fallback: the responsive `--panel-w`) and persists to `lanvoice.chatPanelW`. Dragging clamps to min 280 px and leaves the stage at least 300 px; double-click/Home resets to the default. Without the stage the chat simply takes the flexible column, so the saved width is ignored there.
+- The splitter in `Room.svelte` changes the chat width in stage mode. `chatPanelWidth` in `core/roomUi.ts` clamps the visible width after each resize, leaving 300 px for the stage and 280 px for chat. `lanvoice.chatPanelW` stores the preferred width. Double-click or Home resets it. In stage mode below 1020 CSS px the sidebar becomes a drawer. Cinema hides the sidebar and chat while keeping both mounted.
 - Free windows lie in the stage's stacking context (`z-index: 0` on `.stage`): their z (bring-to-front counter, pinned +10000) must not break through above the app's modals (Settings backdrop is `z-index: 10`).
 - Minimizing a remote window = unsubscribing (`watch: false`, saves mesh traffic); closing = unsubscribe + forget the placement.
 
@@ -105,10 +107,13 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 
 ## Chat
 
-- Feed = merge of `chat` + `transfers` + **`streamOffers` as `offer` items** (positioned by `since`), sorted by `ts`. An offer item is not a message: it is not persisted and disappears when the broadcast ends / on subscription.
+- `Chat.svelte` merges messages and transfers by timestamp. `LiveOffers.svelte` lists available streams by `since` above the channel feed. Offers disappear on subscription or when sharing ends. They have no effect on unread counts or message history.
 - Typing: sending — `sendTyping` (throttled 2 s/context), receiving — `typingPeers` with keys `peerId` (channel) and `dm:peerId` (DM), TTL 4 s with timers in the controller; a message arriving from the author and their leaving clear the indicator.
 - Own messages are recognized by the stable `clientId`, not only by session id (history survives reconnects).
-- Conversation scope is chosen by the always-visible compact scope strip at the top of the chat (`Chat.svelte`): first tile = current channel (# tile, channel-unread badge), then one 32px avatar tile per online peer (per-peer DM unread badge; names live in tooltips only, to keep the strip thin), then the invite tile pinned after the scroller (adaptive: while you are alone — `onlinePeers.length === 0`, the `inviteSolo` derived — it expands into an accent pill «Пригласить друга» with a one-shot pulse ring and the label morphs via CSS max-width; with people online it collapses to a quiet 32px `user-plus` tile; host: opens `InviteDialog`; participant: copies their join link/address to the clipboard — the "copied" toast under it is positioned from the tile's `offsetLeft`, clamped to the strip's right edge; there is no invite button in the ChannelTree server block anymore); the search toggle button is pinned at the strip's right end. When nobody is online, a non-host additionally sees the «Никто не в сети» text. There are no Канал/ЛС tabs, no context-title header and no DM dropdown picker anymore — clicking a tile sets the view (`selectView`/`pickDmPerson`). Music view is entered from the control-bar music button; no tile is selected while it is up.
+- Select a channel or participant in `ChannelTree.svelte`. «Переписки» in the sidebar or chat header lists online peers across channels. Ctrl+K searches local history and people. The control bar opens the music queue. The header invite button opens `InviteDialog` for hosts and copies the join link or address for guests.
+- Drafts and replies are scoped to the active conversation. LAN drafts use `lanvoice.chatDrafts.v2` with the room history key. P2P drafts and all quotes stay in component memory. A fresh welcome marks restored messages as already read via `historyLoading`.
+- `ConnectScreen.svelte` accepts a code, join link or address. `recentRooms` keeps up to five successful guest connections in memory. Never store passwords in this list.
+- New profiles default to `renew`. The title bar toggles `renew` and `renew-light`. Existing theme IDs remain selectable in Settings.
 
 ## Stickers
 

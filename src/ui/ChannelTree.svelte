@@ -1,89 +1,37 @@
 <script lang="ts">
   import { createChannel, deleteChannel, joinChannel, openDmWith } from '../core/controller';
-  import { settings } from '../core/settings';
   import { hostInvite } from '../core/signaling';
-  import { channels, local, LONG_SERVER_NAME_CHARS, menu, peerStats, peers, session } from '../core/state';
+  import { channels, chatView, dmTarget, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
-  import { flip } from 'svelte/animate';
+  import RoomMark from './RoomMark.svelte';
 
-  // Left-click on the own participant card opens the profile settings
-  // (Settings always opens on its Профиль tab).
-  let { onprofile }: { onprofile?: () => void } = $props();
-  import { cubicOut } from 'svelte/easing';
-  import { fade, fly } from 'svelte/transition';
-  import { leave, ms } from './motion';
-
-  // Left sidebar layout:
-  //  - top: compact server address bar, then big participant cards for the
-  //    CURRENT channel only (avatar 44px, name + status icons, second line
-  //    with ping/about);
-  //  - bottom footer ("channel zone"): channel chips for switching (with
-  //    member counts and a speaking indicator), an inline create form and
-  //    an inline delete confirmation — all in the same strip.
+  let { dmUnread, channelUnread, onchats, onselect }: {
+    dmUnread: Record<string, number>;
+    channelUnread: Record<string, number>;
+    onchats: () => void;
+    onselect: () => void;
+  } = $props();
 
   let creating = $state(false);
   let newName = $state('');
   let createInput = $state<HTMLInputElement>();
   let copied = $state(false);
   let confirmId = $state<string | null>(null);
-  let chipsEl = $state<HTMLDivElement>();
 
   $effect(() => {
     if (creating) createInput?.focus();
   });
 
-  const me = $derived({
-    id: $session.meId,
-    clientId: $settings.clientId,
-    name: $session.meName,
-    channel: $session.channel,
-    muted: $local.muted || $local.deafened,
-    deafened: $local.deafened,
-    camera: $local.cam !== null,
-    screen: $local.screen !== null,
-    speaking: $local.speaking,
-    link: 'connected',
-    avatar: $settings.avatar,
-    about: $settings.about,
-    admin: $session.admin,
-    serverMuted: $session.serverMuted,
-    localMuted: false
-  });
+  const online = $derived(Object.values($peers).filter((p) => p.id !== $session.meId));
+  const confirmChannel = $derived($channels.find((c) => c.id === confirmId));
+  const unread = $derived(Object.values(dmUnread).reduce((sum, n) => sum + n, 0));
 
-  const groups = $derived(
-    $channels.map((c) => ({
-      ...c,
-      members: [
-        ...(me.channel === c.id ? [{ ...me, isMe: true, volume: 1, watching: false }] : []),
-        ...Object.values($peers)
-          .filter((p) => p.channel === c.id)
-          .map((p) => ({
-            id: p.id,
-            clientId: p.clientId,
-            name: p.name,
-            channel: p.channel,
-            muted: p.state.muted,
-            deafened: p.state.deafened,
-            camera: p.state.camera,
-            screen: p.state.screen,
-            speaking: p.speaking,
-            link: p.link,
-            isMe: false,
-            volume: p.volume,
-            watching: p.watching,
-            avatar: p.avatar,
-            about: p.about,
-            admin: p.admin,
-            serverMuted: p.serverMuted,
-            localMuted: p.localMuted
-          }))
-      ]
-    }))
-  );
-
-  const current = $derived(groups.find((c) => c.id === $session.channel) ?? groups[0]);
-  const confirmChannel = $derived(groups.find((c) => c.id === confirmId));
+  function selectChannel(id: string) {
+    if ($session.channel !== id) joinChannel(id);
+    chatView.set('channel');
+    onselect();
+  }
 
   function pingClass(ms: number | null): string {
     if (ms === null) return '';
@@ -108,27 +56,6 @@
     deleteChannel(id);
   }
 
-  function openMenu(e: MouseEvent, id: string, isMe: boolean) {
-    e.preventDefault();
-    if (!isMe) menu.set({ id, x: e.clientX, y: e.clientY });
-  }
-
-  /** A plain vertical mouse wheel does not scroll a horizontal-only
-   * container in WebView2/Chromium — translate it to scrollLeft when
-   * the chips actually overflow, and leave the event alone at the edges
-   * (or when everything fits) so normal scroll chaining still works. */
-  function onChipsWheel(e: WheelEvent): void {
-    const el = chipsEl;
-    if (!el) return;
-    const maxScroll = el.scrollWidth - el.clientWidth;
-    if (maxScroll <= 0) return;
-    const factor = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
-    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * factor;
-    const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + delta));
-    if (next === el.scrollLeft) return;
-    e.preventDefault();
-    el.scrollLeft = next;
-  }
 
   /** What the server block shows under the server name: the active room
    * code when one is open (the host's published code from `hostInvite`, or
@@ -159,636 +86,136 @@
 </script>
 
 <div class="tree">
-  {#if serverBlockValue}
-    <div class="server-block">
-      {#if $session.serverName.length <= LONG_SERVER_NAME_CHARS}
-        <div class="server-name" title={$session.serverName || undefined}>
-          {$session.serverName || 'LanVoice'}
-        </div>
+  <div class="server">
+    <RoomMark />
+    <div class="info">
+      <strong title={$session.serverName}>{$session.serverName || 'LanVoice'}</strong>
+      {#if serverBlockValue}
+        <button class="address" onclick={() => copyValue(serverBlockValue)}
+          title={serverBlockIsCode ? 'Скопировать код приглашения' : 'Скопировать адрес'}>
+          <span>{copied ? 'Скопировано' : serverBlockValue}</span>
+          <Icon name={copied ? 'check' : 'copy'} size={13} />
+        </button>
+      {:else}
+        <small>Локальная комната</small>
       {/if}
-      <button
-        class="addr"
-        onclick={() => copyValue(serverBlockValue)}
-        title={serverBlockIsCode ? 'Скопировать код приглашения' : 'Скопировать адрес'}
-      >
-        <span class="value">{copied ? 'Скопировано' : serverBlockValue}<Icon name="copy" size={14} /></span>
-      </button>
-      <!-- Invite lives in the chat scope strip as the adaptive tile
-           (accent pill while alone, user-plus tile otherwise); there
-           is deliberately no duplicate button here anymore. -->
+    </div>
+  </div>
+  <div class="heading">
+    Голосовые каналы
+    <button class="mini" title="Создать канал" onclick={() => { confirmId = null; creating = !creating; }}>
+      <Icon name="plus" size={17} />
+    </button>
+  </div>
+  {#if creating}
+    <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
+      <input class="input" placeholder="Название канала" bind:this={createInput} bind:value={newName}
+        maxlength="32" onkeydown={(e) => { if (e.key === 'Escape') creating = false; }} />
+      <button class="mini" disabled={!newName.trim()} title="Создать"><Icon name="check" /></button>
+      <button class="mini" type="button" title="Отмена" onclick={() => (creating = false)}><Icon name="close" size={15} /></button>
+    </form>
+  {:else if confirmChannel}
+    <div class="confirm">
+      <div>Удалить «{confirmChannel.name}»? Участники перейдут в «Лобби».</div>
+      <button class="btn small" onclick={() => remove(confirmChannel.id)}>Удалить</button>
+      <button class="btn small" onclick={() => (confirmId = null)}>Отмена</button>
     </div>
   {/if}
-
-  <div class="section-head">
-    <span class="ch-title">
-      <Icon name="hash" size={15} />{current?.name ?? ''}
-    </span>
-    <span class="dim count">{current?.members.length ?? 0}</span>
-  </div>
-
   <div class="list">
-    {#each current?.members ?? [] as m (m.id)}
-      {@const ping = m.isMe ? null : ($peerStats[m.id]?.rttMs ?? null)}
-      {@const pending = !m.isMe && (m.link !== 'connected' || ping === null)}
-      <div
-        class="member-card"
-        class:speaking={m.speaking}
-        animate:flip={{ duration: ms(280), easing: cubicOut }}
-        out:leave={{ duration: 180 }}
-      >
-        <button
-          class="m-card"
-          title={m.isMe
-            ? m.about
-              ? `${m.about} · Настройки профиля`
-              : 'Настройки профиля'
-            : `Личное сообщение${m.about ? ` · ${m.about}` : ''}`}
-          onclick={() => (m.isMe ? onprofile?.() : openDmWith(m.id))}
-          oncontextmenu={(e) => openMenu(e, m.id, m.isMe)}
-        >
-          {#if m.isMe}
-            <span class="avatar-wrap-self">
-              <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
-              <span class="avatar-edit-badge" aria-hidden="true"><Icon name="pencil" size={11} /></span>
-            </span>
-          {:else}
-            <Avatar name={m.name} src={m.avatar} size={44} speaking={m.speaking} />
-          {/if}
-          <span class="m-text">
-            <span class="m-name-row">
-              <span class="name">{m.name}</span>
-              <span class="badges">
-                {#if m.admin}<span class="host-badge" title="Администратор">ХОСТ</span>{/if}
-                {#if m.screen}<Icon name="monitor" size={16} />{/if}
-                {#if m.camera}<Icon name="camera" size={16} />{/if}
-                {#if m.localMuted}<Icon name="volume-off" size={16} />{/if}
-                {#if m.deafened}<Icon name="headphones-off" size={16} />{:else if m.serverMuted}<span class="forced" title="Замучен администратором"><Icon name="mic-off" size={16} /></span>{:else if m.muted}<Icon name="mic-off" size={16} />{/if}
-              </span>
-            </span>
-            <span class="m-meta">
-              {#if pending}
-                <span
-                  class="ping pending"
-                  title={m.link === 'connected'
-                    ? 'Пинг до участника ещё не измерен'
-                    : 'Соединение с участником устанавливается или потеряно'}
-                >
-                  <span class="tdots" aria-hidden="true"><span></span><span></span><span></span></span>
-                </span>
-              {:else if !m.isMe && ping !== null}
-                <span class="ping {pingClass(ping)}" title="Пинг до участника">
-                  <span class="dot"></span>{Math.round(ping)} мс
-                </span>
-              {/if}
-              {#if m.about}
-                <span class="about">{m.about}</span>
-              {/if}
-            </span>
-          </span>
+    {#each $channels as ch (ch.id)}
+      {@const current = ch.id === $session.channel}
+      {@const members = online.filter((p) => p.channel === ch.id)}
+      <div class="row" class:current>
+        <button class="channel" aria-current={current} title={ch.name} onclick={() => selectChannel(ch.id)}>
+          <Icon name="hash" size={18} />
+          <span>{ch.name}</span>
+          {#if channelUnread[ch.id]}<b>{channelUnread[ch.id]}</b>{/if}
+          <small><Icon name="users" size={13} />{members.length + Number(current)}</small>
         </button>
-      </div>
-    {/each}
-
-    {#if (current?.members.length ?? 0) === 1}
-      <div class="empty-hint dim small-text" transition:fade={{ duration: ms(220) }}>
-        Здесь пока никого нет. Пригласить друга можно в полосе чата справа вверху.
-      </div>
-    {/if}
-  </div>
-
-  <div class="footer">
-    {#if confirmId && confirmChannel}
-      <div class="confirm-strip" in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}>
-        <span class="confirm-text">
-          Удалить «{confirmChannel.name}»?
-          <span class="dim">Участники перейдут в «Лобби».</span>
-        </span>
-        <span class="confirm-actions">
-          <button class="btn small danger-btn" onclick={() => remove(confirmChannel.id)}>
-            Удалить
+        {#if canDelete(ch.id, ch.owner)}
+          <button class="mini" title="Удалить канал" onclick={() => { creating = false; confirmId = ch.id; }}>
+            <Icon name="trash" size={14} />
           </button>
-          <button class="btn small" onclick={() => (confirmId = null)}>Отмена</button>
-        </span>
+        {/if}
       </div>
-    {:else if creating}
-      <div class="create-row" in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}>
-        <input
-          class="input"
-          placeholder="Название канала"
-          bind:this={createInput}
-          bind:value={newName}
-          maxlength="32"
-          onkeydown={(e) => {
-            if (e.key === 'Enter') submit();
-            if (e.key === 'Escape') creating = false;
-          }}
-        />
-        <button class="btn small primary" disabled={!newName.trim()} onclick={submit}>OK</button>
-        <button class="mini" title="Отмена" onclick={() => (creating = false)}>
-          <Icon name="close" size={13} />
-        </button>
-      </div>
-    {:else}
-      <div
-        class="chips"
-        bind:this={chipsEl}
-        onwheel={onChipsWheel}
-        in:fly={{ y: 10, duration: ms(220), easing: cubicOut }}
-      >
-        {#each groups as ch (ch.id)}
-          <span class="chip-wrap">
-            <button
-              class="chip"
-              class:current={ch.id === $session.channel}
-              class:speaking={ch.members.some((mm) => mm.speaking)}
-              aria-current={ch.id === $session.channel ? 'true' : undefined}
-              title={`${ch.name} — ${ch.members.length} уч.`}
-              onclick={() => joinChannel(ch.id)}
-            >
-              <Icon name="hash" size={13} />
-              <span class="chip-name">{ch.name}</span>
-              <span class="chip-count">{ch.members.length || ''}</span>
-              {#if ch.members.some((mm) => mm.speaking)}
-                <span class="speaking-dot"></span>
-              {/if}
+      {#if current}
+        <div class="members">
+          {#each members as p (p.id)}
+            {@const ping = $peerStats[p.id]?.rttMs ?? null}
+            {@const pending = p.link !== 'connected'}
+            {@const count = dmUnread[p.clientId || 'id:' + p.id]}
+            <button class="person" class:selected={$chatView === 'dm' && $dmTarget === p.id}
+              title={`Личное сообщение · ${p.name}${p.about ? ' · ' + p.about : ''}`}
+              onclick={() => { openDmWith(p.id); onselect(); }}
+              oncontextmenu={(e) => { e.preventDefault(); menu.set({ id: p.id, x: e.clientX, y: e.clientY }); }}>
+              <Avatar name={p.name} src={p.avatar} size={34} speaking={p.speaking} />
+              <div class="info">
+                <div class="name"><span>{p.name}</span>{#if p.admin}<em>Хост</em>{/if}</div>
+                <small>
+                  <i class={pending ? '' : pingClass(ping)}></i>
+                  {pending ? 'Подключение…' : ping === null ? 'В сети' : Math.round(ping) + ' мс'}
+                  {#if p.about}<span> · {p.about}</span>{/if}
+                </small>
+              </div>
+              {#if count}<b>{count}</b>{/if}
+              {#if p.state.screen}<Icon name="monitor" size={15} />{/if}
+              {#if p.state.camera}<Icon name="camera" size={15} />{/if}
+              {#if p.localMuted}<Icon name="volume-off" size={15} />{/if}
+              {#if p.state.deafened}<Icon name="headphones-off" size={15} />
+              {:else if p.serverMuted || p.state.muted}<span class:forced={p.serverMuted} title={p.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон отключён'}><Icon name="mic-off" size={15} /></span>
+              {:else if p.speaking}<div class="voice" title="Говорит"><i></i><i></i><i></i></div>{/if}
             </button>
-            {#if canDelete(ch.id, ch.owner)}
-              <button
-                class="chip-del"
-                title="Удалить канал"
-                aria-label={`Удалить канал ${ch.name}`}
-                onclick={() => (confirmId = ch.id)}
-              >
-                <Icon name="close" size={11} />
-              </button>
-            {/if}
-          </span>
-        {/each}
-        <button class="chip add" title="Создать канал" aria-label="Создать канал" onclick={() => (creating = true)}>
-          <Icon name="plus" size={14} />
-        </button>
-      </div>
-    {/if}
+          {:else}
+            <p>Вы пока одни в канале</p>
+          {/each}
+        </div>
+      {/if}
+    {/each}
   </div>
+  <button class="chats" onclick={onchats}><Icon name="message" size={18}/>Переписки{#if unread}<b>{unread}</b>{/if}</button>
 </div>
 
 <style>
-  .tree {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    height: 100%;
-  }
-  .small-text {
-    font-size: 12px;
-  }
-
-  /* --- server name + address card: one wrapper owns all outer spacing
-     (12px from both sidebar edges, 14px above the name, 12px below the
-     block, 8px between rows) so every row aligns exactly. --- */
-  .server-block {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 14px 12px 12px;
-  }
-  .server-name {
-    text-align: center;
-    font-size: 17px;
-    font-weight: 700;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .addr {
-    padding: 10px 12px;
-    text-align: left;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    cursor: pointer;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    color: var(--text);
-  }
-  .addr .value {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    font-weight: 600;
-    overflow-wrap: anywhere;
-    text-align: left;
-  }
-
-  /* --- current channel header --- */
-  .section-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 14px 4px;
-    /* Divider between the server/P2P block above and the channel header. */
-    border-top: 1px solid var(--border);
-  }
-  .ch-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 15px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .count {
-    margin-left: auto;
-    font-size: 12px;
-  }
-
-  /* --- participant cards --- */
-  .list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    /* Never a horizontal bar here: any fractional overflow (speaking
-       ring shadow, delete badges) must not spawn a grey scrollbar. */
-    overflow-x: hidden;
-    padding: 6px 10px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .member-card {
-    position: relative;
-    border: 1px solid transparent;
-    border-radius: 12px;
-  }
-  .member-card.speaking {
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-  .m-card {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border: 0;
-    background: transparent;
-    border-radius: 12px;
-    cursor: pointer;
-    text-align: left;
-    color: var(--text);
-  }
-  .m-card:hover {
-    background: var(--bg-hover);
-  }
-  .member-card.speaking .m-card:hover {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-  }
-  .m-text {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .m-name-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .name {
-    /* Shrinkable but natural width; badges are pushed to the far right. */
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 15px;
-    font-weight: 600;
-  }
-  .badges {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-left: auto;
-    color: var(--text-dim);
-    flex: none;
-  }
-  .host-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--accent);
-    color: #fff;
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 1.4;
-    letter-spacing: 0.06em;
-    flex: none;
-  }
-  .forced {
-    color: var(--danger);
-    display: inline-flex;
-  }
-  .m-meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 16px;
-    font-size: 12px;
-  }
-  .ping {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex: none;
-    font-variant-numeric: tabular-nums;
-  }
-  .ping .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
-  }
-  .ping.ok {
-    color: var(--ok);
-  }
-  .ping.warn {
-    color: var(--accent);
-  }
-  .ping.bad {
-    color: var(--danger);
-  }
-  /* No live connection (connecting / disconnected / failed) or no ping
-   * sample yet: bouncing dots in place of the number, like the typing
-   * indicator in chat — a ghost peer whose leave was never processed
-   * must not keep showing its last held ping as if it were alive. */
-  .ping.pending {
-    color: var(--text-dim);
-  }
-  .tdots {
-    display: inline-flex;
-    gap: 3px;
-    align-items: center;
-  }
-  .tdots span {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: currentColor;
-    animation: link-bounce 1.1s infinite ease-in-out;
-  }
-  .tdots span:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-  .tdots span:nth-child(3) {
-    animation-delay: 0.3s;
-  }
-  @keyframes link-bounce {
-    0%,
-    60%,
-    100% {
-      transform: translateY(0);
-      opacity: 0.45;
-    }
-    30% {
-      transform: translateY(-3px);
-      opacity: 1;
-    }
-  }
-  .about {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--text-dim);
-  }
-  .mini {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 1px solid var(--border);
-    background: var(--bg-hover);
-    border-radius: 6px;
-    cursor: pointer;
-    color: var(--text-dim);
-  }
-  .mini:hover {
-    color: var(--text);
-    border-color: var(--accent);
-  }
-  /* Own-avatar edit badge, mirroring AvatarPicker in Settings: a small
-     pencil chip at the avatar's corner, revealed while the own card is
-     hovered/focused. Purely visual (pointer-events none) — the whole
-     card button already opens the profile settings on click. */
-  .avatar-wrap-self {
-    position: relative;
-    flex: none;
-    line-height: 0;
-  }
-  .avatar-edit-badge {
-    position: absolute;
-    right: -2px;
-    bottom: -2px;
-    width: 19px;
-    height: 19px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-    pointer-events: none;
-    opacity: 0;
-    transition:
-      opacity 0.15s ease,
-      border-color 0.15s ease,
-      color 0.15s ease;
-  }
-  .member-card:hover .avatar-edit-badge,
-  .m-card:focus-visible .avatar-edit-badge {
-    opacity: 1;
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-  .empty-hint {
-    padding: 10px 12px;
-    line-height: 1.45;
-  }
-
-  /* --- channel zone (footer) --- */
-  .footer {
-    flex: none;
-    padding: 10px 12px;
-    border-top: 1px solid var(--border);
-  }
-  .chips {
-    display: flex;
-    gap: 6px;
-    overflow-x: auto;
-    /* Room for the chip delete badges that stick out past the chip. */
-    padding: 6px 6px 2px 2px;
-    /* No visible scrollbar — it flashed grey whenever switching channels
-       scrolled the active chip into view. Wheel/shift-wheel still scroll. */
-    scrollbar-width: none;
-  }
-  .chips::-webkit-scrollbar {
-    display: none;
-  }
-  .chip-wrap {
-    position: relative;
-    flex: none;
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    /* Fixed 32px: with the chips row padding (6+2) and footer padding
-       (10+10) plus borders this totals 61px, matching the chat composer
-       height so both bottom dividers align. */
-    height: 32px;
-    padding: 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: var(--bg-input);
-    color: var(--text);
-    font-size: 13px;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .chip:hover {
-    border-color: var(--accent);
-  }
-  .chip.current {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-text);
-    font-weight: 600;
-  }
-  .chip.speaking:not(.current) {
-    border-color: var(--accent);
-  }
-  .chip.add {
-    color: var(--text-dim);
-    padding: 6px 8px;
-  }
-  .chip.add:hover {
-    color: var(--accent);
-  }
-  .chip-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 120px;
-  }
-  .chip-count {
-    font-size: 11px;
-    opacity: 0.75;
-    font-variant-numeric: tabular-nums;
-  }
-  .speaking-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--speaking);
-    flex: none;
-  }
-  .chip.current .speaking-dot {
-    background: var(--accent-text);
-  }
-  .chip-del {
-    position: absolute;
-    top: -5px;
-    right: -5px;
-    width: 16px;
-    height: 16px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 50%;
-    background: var(--bg-elev);
-    color: var(--danger);
-    cursor: pointer;
-    opacity: 0;
-    z-index: 2;
-  }
-  .chip-wrap:hover .chip-del,
-  .chip-wrap:focus-within .chip-del {
-    opacity: 1;
-  }
-  .create-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    /* Same 40px as the chips row (32px chips + 6/2 padding) so the
-       footer — and its top divider — does not shift when the create
-       input replaces the chips. */
-    height: 40px;
-  }
-  .create-row .input {
-    flex: 1;
-    min-width: 0;
-    /* 28px like .btn.small next to it; the row itself stays 40px (see
-       .create-row) so the footer divider still doesn't shift. */
-    height: 28px;
-    padding: 4px 10px;
-    font-size: 13px;
-    line-height: 18px;
-  }
-  .confirm-strip {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .confirm-text {
-    font-size: 13px;
-    line-height: 1.4;
-  }
-  .confirm-actions {
-    display: flex;
-    gap: 8px;
-  }
-  .danger-btn {
-    background: var(--danger);
-    border-color: var(--danger);
-    color: #fff;
-  }
-  .list {
-    position: relative;
-  }
-  .badges > :global(*) {
-    animation: lv-badge-pop 0.32s var(--ease-spring) backwards;
-  }
-  .speaking-dot {
-    animation: lv-dot-pulse 1.3s ease-in-out infinite;
-  }
-  .chip {
-    transition:
-      background-color 0.2s ease,
-      border-color 0.2s ease,
-      color 0.2s ease,
-      transform 0.16s var(--ease-out),
-      box-shadow 0.2s ease;
-  }
-  .chip:hover:not(.current) {
-    transform: translateY(-1px);
-  }
-  .chip:active {
-    transform: scale(0.95);
-  }
-  .chip.current {
-    box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 35%, transparent);
-  }
-  .ping .dot {
-    transition: background-color 0.3s ease;
-  }
+  .tree { display:flex; flex-direction:column; background:var(--side); min-height:0; height:100%; }
+  .server, .address, .heading, .row, .channel, form, small, .person, .name, .voice, .chats {
+    display:flex; align-items:center; gap:8px; min-width:0;
+  }
+  .server { height:var(--room-head); border-bottom:1px solid var(--border); padding:0 17px; gap:12px; flex:none; }
+  .info, .channel span, .name span { min-width:0; flex:1; }
+  strong, span { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  strong { font-size:15px; }
+  button:where(:not(.btn)) { background:transparent; border:0; padding:0; cursor:pointer; }
+  button { display:flex; align-items:center; color:inherit; border-radius:10px; }
+  button:disabled { cursor:default; opacity:0.5; }
+  .confirm .btn { display:inline-flex; }
+  button:hover, .person.selected { background:var(--bg-hover); color:var(--text); }
+  .address { color:var(--text-dim); font-size:12px; max-width:100%; margin-top:3px; gap:6px; }
+  .address:hover { color:var(--accent); background:none; }
+  .heading { font-size:11px; text-transform:uppercase; letter-spacing:1px; font-weight:650; color:var(--text-dim); justify-content:space-between; padding:16px 12px 8px 19px; }
+  .mini { flex:none; height:28px; width:28px; justify-content:center; }
+  form, .confirm { padding:3px 12px 10px; gap:4px; overflow-wrap:anywhere; }
+  form input { min-width:0; flex:1; padding:6px; }
+  .confirm div { margin-bottom:6px; }
+  .list { overflow:auto; flex:1; padding:0 10px; }
+  .row { border-radius:10px; color:var(--text-dim); gap:1px; margin-bottom:3px; }
+  .current { color:var(--accent); background:var(--soft); }
+  .channel { flex:1; padding:0 10px; height:39px; font-weight:600; text-align:left; }
+  small { font-size:11.5px; color:var(--text-dim); white-space:nowrap; gap:4px; }
+  .members { padding:3px 0 10px 6px; }
+  .person { text-align:left; gap:6px; width:100%; padding:9px 7px; color:var(--text-dim); }
+  .person .info { margin-left:5px; }
+  .person :global(svg) { flex-shrink:0; }
+  .name { color:var(--text); font-size:13.5px; font-weight:600; gap:5px; margin-bottom:3px; }
+  em { font:600 10px var(--font); color:var(--accent); padding:2px 5px; background:var(--soft); border-radius:5px; }
+  i { background:currentColor; width:6px; height:6px; border-radius:6px; flex:none; }
+  .ok, .voice { color:var(--live); }
+  .bad, .forced { color:var(--danger); }
+  .warn { color:#d59936; }
+  .voice { gap:2px; }
+  .voice i { width:3px; height:8px; }
+  .voice i:nth-child(2) { height:16px; }
+  p { margin:10px; font-size:12px; color:var(--text-dim); }
+  b { font-size:11px; background:var(--accent); color:var(--accent-text); border-radius:10px; padding:2px 6px; }
+  .chats { margin:10px; padding:12px; background:var(--surface); font-weight:600; gap:10px; }
+  .chats b { margin-left:auto; }
 </style>

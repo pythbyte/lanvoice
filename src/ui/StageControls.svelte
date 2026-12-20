@@ -12,6 +12,8 @@
   import { local, peers, session } from '../core/state';
   import Icon from './Icon.svelte';
 
+  let { compact = false }: { compact?: boolean } = $props();
+
   // Stage settings live in the center of the control bar (next to the
   // mic/camera buttons), shown only while the stage is open. They used
   // to be a toolbar inside the stage: a row in grid/focus mode and an
@@ -46,7 +48,7 @@
   const modeIndex = $derived(Math.max(0, modeButtons.findIndex((b) => b.mode === mode)));
 </script>
 
-<div class="stage-controls" in:fade={{ duration: ms(200) }} out:fade={{ duration: ms(150) }}>
+<div class="stage-controls" class:compact in:fade={{ duration: ms(200) }} out:fade={{ duration: ms(150) }}>
   <div class="seg" role="group" aria-label="Режим раскладки сцены" style:--seg-i={modeIndex}>
     {#each modeButtons as b (b.mode)}
       <button
@@ -194,9 +196,5 @@
   }
   /* Narrow window: icon-only mode switcher, the labels would not fit
    * between the mic/camera group and the right-hand group. */
-  @media (max-width: 1150px) {
-    .seg-btn span {
-      display: none;
-    }
-  }
+  .compact .seg-btn span { display: none; }
 </style>

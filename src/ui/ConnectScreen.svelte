@@ -17,19 +17,19 @@
     type PublicRoom
   } from '../core/signaling';
   import { countryDisplayName, countryFlagEmoji, countryFlagUrl } from '../core/safe';
-  import { pendingInvite, session } from '../core/state';
+  import { roomCodeFromEntry } from '../core/roomUi';
+  import { pendingInvite, recentRooms, session } from '../core/state';
   import Icon from './Icon.svelte';
-  import Logo from './Logo.svelte';
+  import RoomMark from './RoomMark.svelte';
   import P2pDebug from './P2pDebug.svelte';
 
-  let mode = $state<'join' | 'host' | 'remote'>('join');
+  let mode = $state<'join' | 'host'>('join');
   let addr = $state($settings.lastAddr);
   let port = $state($settings.hostPort);
   let password = $state('');
   let showPassword = $state(false);
   let serverName = $state($settings.serverName);
 
-  let roomCode = $state('');
   let codeStatus = $state('');
   let codeError = $state('');
   let codeBusy = $state(false);
@@ -47,14 +47,8 @@
   let serverQuery = $state('');
   let serverSearchOpen = $state(false);
   let searchInput = $state<HTMLInputElement>();
-  // null = follow the empty-scan fallback; the toggle next to rescan
-  // sets an explicit true/false that wins over it.
-  let manualOverride = $state<boolean | null>(null);
-  let manualInput = $state<HTMLInputElement>();
   let scanning = $state(false);
   let scanDone = $state(false);
-  let selectedAddr = $state('');
-  let selectedOnlineCode = $state('');
   let scanToken = 0;
   // Set when the server itself demanded a password (a `Denied` with
   // "Неверный пароль"): until then the password field stays hidden
@@ -63,20 +57,21 @@
   let pwInput = $state<HTMLInputElement | null>(null);
 
   const busy = $derived($session.status === 'connecting' || $session.status === 'reconnecting');
-  const targetAddr = $derived(selectedAddr || addr);
-  const selectedLan = $derived(discovered.find((s) => s.addr === selectedAddr));
-  const selectedOnline = $derived(onlineRooms.find((r) => r.code === selectedOnlineCode));
-  const remoteRoom = $derived(
-    mode === 'remote'
-      ? onlineRooms.find((r) => r.code === normalizeRoomCode(roomCode))
-      : undefined
-  );
-  const selectedProtected = $derived(
-    selectedLan?.password_protected ??
-      selectedOnline?.password_protected ??
-      remoteRoom?.password_protected ??
-      false
-  );
+  const targetAddr = $derived(addr.trim());
+  const roomCode = $derived(roomCodeFromEntry(targetAddr));
+  const ambiguousHost = $derived(roomCode && /^[a-z0-9-]+$/i.test(targetAddr) &&
+    !onlineRooms.some((s) => s.code === roomCode));
+  const selectedLan = $derived(discovered.find((s) => s.addr === targetAddr));
+  const selectedOnline = $derived(onlineRooms.find((s) => s.code === roomCode));
+  const recent = $derived($recentRooms.filter((r) =>
+    !(r.online && $settings.localNetworkOnly) &&
+    !discovered.some((s) => s.addr === r.address) && !onlineRooms.some((s) => s.code === r.address)
+  ));
+  const selectedRecent = $derived(recent.find((r) => r.address === (roomCode || targetAddr)));
+  const selectedProtected = $derived(mode === 'join' &&
+    (selectedLan?.password_protected ?? selectedOnline?.password_protected ?? selectedRecent?.protected ?? false));
+  const selectedName = $derived(selectedLan?.name || selectedOnline?.name || selectedRecent?.name);
+  const invalidCode = $derived(/\/join\//i.test(targetAddr) && !roomCode);
   const needsPassword = $derived(selectedProtected || passwordPrompt);
   // The password field is shown only when a password is actually
   // required to join — or, on the host tab, to set one for the new room.
@@ -84,7 +79,10 @@
   // With many rooms found, a name search appears above the list; it
   // filters both the LAN and the online entries (address/code also match,
   // so a room can be found by what is shown under its name too).
-  const showServerSearch = $derived(discovered.length + onlineRooms.length > 10);
+  const showServerSearch = $derived(discovered.length + onlineRooms.length + recent.length > 10);
+  const filteredRecent = $derived(recent.filter((r) =>
+    (r.name + ' ' + r.address).toLowerCase().includes(serverQuery.trim().toLowerCase())
+  ));
   const filteredDiscovered = $derived.by(() => {
     const q = serverQuery.trim().toLowerCase();
     return q
@@ -102,23 +100,10 @@
       : onlineRooms;
   });
 
-  // Manual IP entry: by default offered only when the scan found nothing
-  // at all, but the toggle button next to rescan can force it open/closed
-  // at any time (explicit override wins over the empty-scan fallback) —
-  // otherwise a found server would make manual entry unreachable.
-  const showManual = $derived(
-    mode === 'join' &&
-      (manualOverride ?? (scanDone && discovered.length === 0 && onlineRooms.length === 0))
-  );
-
-  const canGo = $derived(
-    !busy &&
-      !codeBusy &&
-      (mode === 'host' ||
-        ((selectedAddr !== '' || selectedOnlineCode !== '' || showManual) &&
-          (selectedOnlineCode !== '' || targetAddr.trim().length > 0) &&
-          !(needsPassword && password.length === 0)))
-  );
+  const canGo = $derived(!busy && !codeBusy && (mode === 'host'
+    ? Number.isInteger(port) && port > 0 && port <= 65535
+    : !!targetAddr && !invalidCode && !(roomCode && $settings.localNetworkOnly) &&
+      (!needsPassword || password.length > 0)));
 
   // A password denial surfaces through the session error: reveal the
   // password field (and focus it) so the user can retry with one.
@@ -137,29 +122,6 @@
     if (!serverSearchOpen) serverQuery = '';
   }
 
-  async function toggleManual() {
-    manualOverride = !showManual;
-    if (manualOverride) {
-      // Opening manual entry is a target switch: clear any LAN/online
-      // selection so it cannot shadow the typed IP (selectedAddr wins
-      // over addr in targetAddr; an online code hijacks go()). The LAN
-      // address itself stays in the field (chooseServer copied it there).
-      selectedAddr = '';
-      selectedOnlineCode = '';
-      clearPasswordPrompt();
-      await tick();
-      manualInput?.focus();
-    }
-  }
-
-  function onManualInput() {
-    // Typing a manual address deselects whatever the list had chosen.
-    selectedAddr = '';
-    selectedOnlineCode = '';
-    clearPasswordPrompt();
-  }
-
-  // Same thresholds/colors as the in-room ping (ChannelTree).
   function pingClass(ms: number): string {
     if (ms > 150) return 'bad';
     if (ms > 80) return 'warn';
@@ -200,10 +162,6 @@
     onlineRooms = [];
     onlinePings = {};
     flagImgFailed = {};
-    selectedAddr = '';
-    selectedOnlineCode = '';
-    passwordPrompt = false;
-    password = '';
     serverQuery = '';
     serverSearchOpen = false;
     // Public online rooms are fetched in parallel with the LAN scan;
@@ -239,50 +197,37 @@
 
   onMount(() => {
     void runScan();
+    return () => {
+      scanToken++;
+      cancelRoomProbes();
+    };
   });
-
-  function switchMode(next: typeof mode) {
-    if (next === mode) return;
-    mode = next;
-    passwordPrompt = false;
-    password = '';
-    // Errors belong to the tab that produced them: drop the by-code
-    // status/error and the LAN session error instead of carrying them
-    // across tabs (the error blocks below are also scoped by mode).
-    codeError = '';
-    codeStatus = '';
-    serverQuery = '';
-    serverSearchOpen = false;
-    manualOverride = null;
-    session.update((s) => (s.error ? { ...s, error: null } : s));
-  }
 
   function clearPasswordPrompt() {
     passwordPrompt = false;
     password = '';
+    showPassword = false;
+    codeStatus = '';
+    codeError = '';
+    if ($session.error) session.update((s) => ({ ...s, error: null }));
   }
 
-  function chooseServer(serverAddr: string) {
-    const changed = selectedOnlineCode !== '' || selectedAddr !== serverAddr;
-    selectedAddr = serverAddr;
-    selectedOnlineCode = '';
-    addr = serverAddr;
-    if (changed) clearPasswordPrompt();
+  function switchMode(next: typeof mode) {
+    if (next === mode || busy || codeBusy) return;
+    mode = next;
+    serverQuery = '';
+    serverSearchOpen = false;
+    clearPasswordPrompt();
   }
 
-  function chooseOnline(code: string) {
-    const changed = selectedAddr !== '' || selectedOnlineCode !== code;
-    selectedOnlineCode = code;
-    selectedAddr = '';
-    if (changed) clearPasswordPrompt();
+  function choose(value: string) {
+    if (busy || codeBusy) return;
+    if (value !== addr) clearPasswordPrompt();
+    addr = value;
   }
 
-  async function joinByCode(codeOverride?: string) {
-    const code = codeOverride ?? roomCode;
-    if (codeBusy || !code.trim() || busy) return;
-    // Probes to this (and other) hosts are superseded by the real join.
-    cancelRoomProbes();
-    if (needsPassword && password.length === 0) return;
+  async function joinByCode(code: string) {
+    if (codeBusy || busy || $settings.localNetworkOnly) return;
     codeBusy = true;
     codeError = '';
     codeStatus = 'Подключаемся…';
@@ -307,7 +252,7 @@
     untrack(() => {
       pendingInvite.set(null);
       if ($settings.localNetworkOnly) {
-        mode = 'remote';
+        switchMode('join');
         codeError = LOCAL_ONLY_MESSAGE;
         return;
       }
@@ -319,10 +264,10 @@
     const code = inviteCode;
     if (!code) return;
     inviteCode = null;
-    mode = 'remote';
-    roomCode = code;
+    switchMode('join');
     clearPasswordPrompt();
-    void joinByCode(code);
+    addr = code;
+    void tick().then(() => needsPassword ? pwInput?.focus() : go());
   }
 
   function declineInvite() {
@@ -330,18 +275,17 @@
   }
 
   async function go() {
-    if (mode === 'remote' || !canGo) return;
+    if (!canGo) return;
     cancelRoomProbes();
-    // A selected public online room joins by code, not by LAN address.
-    if (mode === 'join' && selectedOnlineCode) {
-      await joinByCode(selectedOnlineCode);
+    if ($session.error) session.update((s) => ({ ...s, error: null }));
+    if (mode === 'join' && roomCode) {
+      await joinByCode(roomCode);
       return;
     }
-    const target = mode === 'host' ? addr.trim() : targetAddr.trim();
-    addr = target;
+    const target = mode === 'host' ? $settings.lastAddr : targetAddr;
     await updateSettings({
       lastAddr: target,
-      hostPort: port,
+      hostPort: mode === 'host' ? port : $settings.hostPort,
       serverName: mode === 'host' ? serverName.trim() : $settings.serverName
     });
     await connect({
@@ -357,12 +301,7 @@
 
 <div class="screen">
   <div class="card panel">
-    <div class="head">
-      <div class="brand">
-        <Logo height={28} animated />
-        <h1>LanVoice</h1>
-      </div>
-    </div>
+    <h1>{mode === 'join' ? 'Куда подключиться?' : 'Создать комнату'}</h1>
 
     {#if inviteCode}
       <div class="invite-confirm" role="alertdialog" aria-label="Приглашение в комнату" transition:slide={{ duration: ms(200), easing: cubicOut }}>
@@ -379,17 +318,38 @@
       </div>
     {/if}
 
-    <div class="tabs" style:--tab-i={mode === 'join' ? 0 : mode === 'host' ? 1 : 2}>
-      <button class:active={mode === 'join'} onclick={() => switchMode('join')}>Подключиться</button>
-      <button class:active={mode === 'host'} onclick={() => switchMode('host')}>Создать</button>
-      <button class:active={mode === 'remote'} onclick={() => switchMode('remote')}>Онлайн</button>
+    <div class="tabs">
+      <button class:active={mode === 'join'} disabled={busy || codeBusy} onclick={() => switchMode('join')}>Войти</button>
+      <button class:active={mode === 'host'} disabled={busy || codeBusy} onclick={() => switchMode('host')}>Создать</button>
     </div>
 
     {#key mode}
     <div class="pane">
     {#if mode === 'join'}
+      <label>
+        <span class="entry-label dim">
+          {$settings.localNetworkOnly ? 'IP-адрес сервера' : 'Код комнаты, ссылка или IP-адрес'}
+          {#if targetAddr}<b>{roomCode ? 'P2P' : 'Адрес'}</b>{/if}
+        </span>
+        <input class="input" bind:value={addr} disabled={busy || codeBusy}
+          placeholder={$settings.localNetworkOnly ? '192.168.1.10:7777' : 'K7QX-9M2P или 192.168.1.10:7777'}
+          autocomplete="off" spellcheck="false" oninput={clearPasswordPrompt}
+          onkeydown={(e) => e.key === 'Enter' && go()} />
+      </label>
+      {#if ambiguousHost}
+        <button class="as-host" disabled={busy || codeBusy} onclick={() => choose(targetAddr + ':7777')}>
+          Это имя компьютера? Использовать адрес {targetAddr}:7777
+        </button>
+      {/if}
+      {#if roomCode && $settings.localNetworkOnly}
+        <div class="error small-text">{LOCAL_ONLY_MESSAGE}</div>
+      {:else if invalidCode}
+        <div class="error small-text">Проверьте ссылку. Код комнаты состоит из восьми букв и цифр.</div>
+      {:else if roomCode}
+        <div class="dim small-text">При входе по коду участники увидят ваш IP-адрес.</div>
+      {/if}
       <div class="section-head">
-        <span class="dim">Серверы</span>
+        <span class="dim">{recent.length ? 'Недавние и доступные' : 'Доступные комнаты'}</span>
         <div class="head-actions">
           {#if showServerSearch}
             <input
@@ -416,19 +376,9 @@
           {/if}
           <button
             class="icon-btn small"
-            class:active={showManual}
-            title={showManual ? 'Скрыть ввод адреса вручную' : 'Ввести адрес вручную'}
-            aria-label={showManual ? 'Скрыть ввод адреса вручную' : 'Ввести адрес вручную'}
-            aria-expanded={showManual}
-            onclick={() => void toggleManual()}
-          >
-            <Icon name="keyboard" size={15} />
-          </button>
-          <button
-            class="icon-btn small"
             class:spinning={scanning}
             title="Повторить сканирование"
-            disabled={scanning}
+            disabled={scanning || busy || codeBusy}
             onclick={() => void runScan()}
           >
             <Icon name="refresh" size={15} />
@@ -440,18 +390,28 @@
         <div class="dim small-text">Поиск серверов…</div>
       {/if}
 
-      {#if discovered.length > 0 || onlineRooms.length > 0}
+      {#if discovered.length > 0 || onlineRooms.length > 0 || recent.length > 0}
         <div class="server-list">
+          {#each filteredRecent as r (r.address)}
+            <button class="server-row" class:selected={r.address === (roomCode || targetAddr)}
+              disabled={busy || codeBusy} onclick={() => choose(r.address)}>
+              <RoomMark hue={r.online ? 0 : -85} />
+              <span class="server-main"><b>{r.name}</b><span class="dim small-text">Недавно · {r.address}</span></span>
+              {#if r.protected}<Icon name="lock" size={15} />{/if}
+            </button>
+          {/each}
           {#each filteredDiscovered as server, i (server.addr)}
             <button
               in:fly={{ y: 10, duration: ms(260), delay: ms(Math.min(i, 8) * 45), easing: cubicOut }}
               class="server-row"
-              class:selected={selectedAddr === server.addr}
-              onclick={() => chooseServer(server.addr)}
+              class:selected={targetAddr === server.addr}
+              disabled={busy || codeBusy}
+              onclick={() => choose(server.addr)}
             >
+              <RoomMark hue={-85} />
               <span class="server-main">
                 <b title={server.name || server.addr}>{server.name || server.addr}</b>
-                <span class="dim small-text">{server.addr} · {server.peers} участн.</span>
+                <span class="dim small-text">LAN · {server.addr} · {server.peers} участн.</span>
               </span>
               <span class="server-row-icons">
                 {#if typeof server.ping_ms === 'number'}<span
@@ -473,9 +433,11 @@
                 easing: cubicOut
               }}
               class="server-row"
-              class:selected={selectedOnlineCode === room.code}
-              onclick={() => chooseOnline(room.code)}
+              class:selected={roomCode === room.code}
+              disabled={busy || codeBusy}
+              onclick={() => choose(room.code)}
             >
+              <RoomMark />
               <span class="server-main">
                 <span class="server-title">
                   {#if countryFlagUrl(room.country_code)}
@@ -503,7 +465,7 @@
                   {/if}
                   <b title={room.name || room.code}>{room.name || room.code}</b>
                 </span>
-                <span class="dim small-text">{room.version ? `v${room.version}` : `${room.code}`} · {room.peers} участн.</span>
+                <span class="dim small-text">P2P · {room.version ? `v${room.version}` : `${room.code}`} · {room.peers} участн.</span>
               </span>
               <span class="server-row-icons">
                 {#if typeof onlinePings[room.code] === 'number'}<span
@@ -518,51 +480,12 @@
             </button>
           {/each}
         </div>
-        {#if serverQuery.trim() && filteredDiscovered.length + filteredOnlineRooms.length === 0}
+        {#if serverQuery.trim() && filteredDiscovered.length + filteredOnlineRooms.length + filteredRecent.length === 0}
           <div class="dim small-text">Ничего не найдено по запросу «{serverQuery.trim()}».</div>
         {/if}
       {:else if scanDone}
-        <div class="dim small-text">Серверы не найдены.</div>
+        <div class="empty dim">Комнат пока нет. Введите адрес, обновите список или создайте свою комнату.</div>
       {/if}
-
-      {#if showManual}
-        <label transition:slide={{ duration: ms(200), easing: cubicOut }}>
-          <span class="dim">Адрес хоста (IP или IP:порт)</span>
-          <input
-            class="input"
-            bind:this={manualInput}
-            bind:value={addr}
-            placeholder="192.168.1.10:7777"
-            autocomplete="off"
-            spellcheck="false"
-            oninput={onManualInput}
-            onkeydown={(e) => e.key === 'Enter' && go()}
-          />
-        </label>
-      {/if}
-    {:else if mode === 'remote' && $settings.localNetworkOnly}
-      <div class="dim small-text">
-        Включён режим «только локальная сеть»: онлайн-комнаты по коду отключены. Чтобы войти по коду,
-        выключите режим в Настройки → Сеть.
-      </div>
-    {:else if mode === 'remote'}
-      <label>
-        <span class="dim">Код комнаты</span>
-        <input
-          class="input code-input"
-          bind:value={roomCode}
-          maxlength="12"
-          placeholder="K7QX-9M2P"
-          autocomplete="off"
-          spellcheck="false"
-          oninput={clearPasswordPrompt}
-          onkeydown={(e) => e.key === 'Enter' && void joinByCode()}
-        />
-      </label>
-      <div class="dim small-text">
-        Чтобы пригласить друзей самому, создайте комнату на вкладке «Создать» и нажмите «Пригласить
-        друга» внутри комнаты.
-      </div>
       {#if $debugKeyPresent && $settings.developerMode}
         <div>
           <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
@@ -574,22 +497,23 @@
         <input
           class="input"
           bind:value={serverName}
+          disabled={busy || codeBusy}
           maxlength="48"
           placeholder="Например, «Игровая»"
         />
       </label>
       <label>
         <span class="dim">Порт</span>
-        <input class="input" type="number" min="1" max="65535" bind:value={port} />
+        <input class="input" type="number" disabled={busy || codeBusy} min="1" max="65535" bind:value={port} />
       </label>
     {/if}
     </div>
     {/key}
 
-    {#if mode === 'remote' && codeStatus}
+    {#if codeStatus}
       <div class="dim small-text" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeStatus}</div>
     {/if}
-    {#if mode === 'remote' && codeError}
+    {#if codeError}
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeError}</div>
       <div class="dim small-text">
         Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
@@ -609,7 +533,8 @@
             bind:this={pwInput}
             bind:value={password}
             placeholder={passwordPrompt && !selectedProtected ? 'Сервер требует пароль' : undefined}
-            onkeydown={(e) => e.key === 'Enter' && (mode === 'remote' ? void joinByCode() : go())}
+            disabled={busy || codeBusy}
+            onkeydown={(e) => e.key === 'Enter' && go()}
           />
           <button
             type="button"
@@ -624,28 +549,14 @@
       </label>
     {/if}
 
-    {#if mode !== 'remote' && $session.error}
+    {#if $session.error}
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$session.error}</div>
     {/if}
 
-    {#if mode === 'remote' && $settings.localNetworkOnly}
-      <span></span>
-    {:else if mode === 'remote'}
-      <button
-        class="btn primary"
-        disabled={codeBusy ||
-          busy ||
-          !roomCode.trim() ||
-          (needsPassword && password.length === 0)}
-        onclick={() => void joinByCode()}
-      >
-        {#if codeBusy || busy}<span class="btn-spin" aria-hidden="true"></span>{/if}{codeBusy || busy ? 'Подключение…' : 'Подключиться'}
-      </button>
-    {:else}
-      <button class="btn primary" disabled={!canGo} onclick={go}>
-        {#if busy || codeBusy}<span class="btn-spin" aria-hidden="true"></span>{/if}{busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : 'Войти'}
-      </button>
-    {/if}
+    <button class="btn primary submit" disabled={!canGo} onclick={go}>
+      {#if busy || codeBusy}<span class="btn-spin" aria-hidden="true"></span>{/if}
+      <span>{busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : selectedName ? `Войти · ${selectedName}` : 'Войти'}</span>
+    </button>
   </div>
 
   {#if showDebug && $debugKeyPresent && $settings.developerMode}
@@ -658,14 +569,16 @@
     height: 100%;
     display: flex;
     justify-content: center;
-    padding: 16px;
+    padding: 12px;
+    background: radial-gradient(ellipse at 35% 0%, var(--soft), transparent 72%);
     overflow-y: auto;
   }
   .card {
     /* margin:auto centers when it fits and scrolls from the top (no
        clipped/overlapping content) when the window is too short. */
     margin: auto 0;
-    width: min(360px, 100%);
+    width: min(450px, 100%);
+    border-radius: 20px;
     max-height: 100%;
     overflow-y: auto;
     padding: 20px;
@@ -673,41 +586,25 @@
     flex-direction: column;
     gap: 12px;
   }
-  .head {
-    /* 36px side columns keep the brand block exactly centred. */
-    display: grid;
-    grid-template-columns: 36px minmax(0, 1fr) 36px;
-    align-items: start;
-  }
-  .brand {
-    grid-column: 2;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-  }
-  h1 {
-    margin: 0;
-    font-size: 20px;
-  }
+  h1 { margin: 0; font-size: 23px; letter-spacing: -0.6px; }
+  .as-host { padding:0; color:var(--accent); background:none; border:none; text-align:left; font-size:12px; cursor:pointer; }
+  .as-host:hover { text-decoration:underline; }
+  .entry-label { display: flex; justify-content: space-between; font-size: 13px; }
+  .entry-label b { color: var(--accent); }
+  .empty { font-size: 13px; line-height: 1.55; padding: 10px; }
+  .submit { min-height: 42px; }
+  .submit span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .card > * { flex-shrink: 0; }
   label {
     display: flex;
     flex-direction: column;
     gap: 5px;
   }
-  .code-input {
-    font-family: ui-monospace, Consolas, monospace;
-    font-size: 18px;
-    letter-spacing: 3px;
-    text-align: center;
-    text-transform: uppercase;
-  }
   .tabs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 6px;
-    background: var(--bg-input);
+    background: var(--side);
     padding: 4px;
     border-radius: var(--radius);
   }
@@ -786,7 +683,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 190px;
+    max-height: clamp(110px, 26vh, 240px);
     /* Список только вертикальный: без clip длинное содержимое/трансформы
        строк включали бы и горизонтальную полосу прокрутки. */
     overflow-x: clip;
@@ -814,6 +711,7 @@
     background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
   }
   .server-main {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -934,31 +832,6 @@
   .pw-toggle:hover {
     color: var(--text);
   }
-  .tabs {
-    position: relative;
-  }
-  .tabs::before {
-    content: '';
-    position: absolute;
-    top: 4px;
-    bottom: 4px;
-    left: 4px;
-    width: calc((100% - 20px) / 3);
-    border-radius: 8px;
-    background: var(--accent);
-    transform: translateX(calc(var(--tab-i, 0) * (100% + 6px)));
-    transition: transform 0.36s var(--ease-spring);
-  }
-  .tabs button {
-    position: relative;
-    transition: color 0.22s ease;
-  }
-  .tabs button.active {
-    background: transparent;
-  }
-  .tabs button:not(.active):hover {
-    color: var(--text);
-  }
   .pane {
     display: flex;
     flex-direction: column;
@@ -986,5 +859,13 @@
        прокрутки, а правый край строки обрезался. Акцентная полоса слева
        через inset-тень даёт тот же отклик без сдвига и без overflow. */
     box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .section-head > span { font-size: 12px; font-weight: 600; }
+  .server-row:disabled { cursor: default; }
+  @media (max-height: 560px) {
+    .card { padding: 15px; gap: 9px; }
+    .pane { gap: 8px; }
+    .server-list { max-height: 130px; }
+    .server-row { padding: 6px 8px; }
   }
 </style>
