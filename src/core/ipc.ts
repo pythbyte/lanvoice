@@ -42,6 +42,7 @@ export interface YtAudioStream {
 }
 
 export interface DiscoveredServer {
+  room_icon?: string;
   addr: string;
   name: string;
   password_protected: boolean;
@@ -148,9 +149,10 @@ export const ipc = {
     password: string | null,
     name: string | null,
     clientId: string | null,
-    channels: import('./bindings').ChannelInfo[] = []
+    channels: import('./bindings').ChannelInfo[] = [],
+    icon = ''
   ) =>
-    invoke<number>('host_start', { port, password, name, clientId, channels }),
+    invoke<number>('host_start', { port, password, name, clientId, channels, icon }),
   hostStop: () => invoke<void>('host_stop'),
   connect: (
     addr: string,

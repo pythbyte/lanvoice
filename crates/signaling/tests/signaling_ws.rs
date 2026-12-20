@@ -345,6 +345,22 @@ async fn host_update_toggles_public_listing_and_peers() {
 }
 
 #[tokio::test]
+async fn public_room_icon_can_be_changed_and_removed() {
+    let addr = start().await;
+    let mut h = connect(addr).await;
+    let icon = "data:image/webp;base64,UklGRiIAAABXRUJQ";
+    send(&mut h, json!({"type":"host","peer_id":"host-icon","public":true,"room_icon":icon})).await;
+    assert_eq!(recv(&mut h).await["type"], "hosted");
+    assert!(http_get(addr, "/rooms").await.contains(icon));
+    send(&mut h, json!({"type":"update","room_icon":"","name":"cleared"})).await;
+    let page = eventually(addr, |p| p.contains("cleared")).await;
+    assert!(!page.contains(icon));
+    send(&mut h, json!({"type":"update","room_icon":"https://example.org/x","name":"invalid"})).await;
+    let page = eventually(addr, |p| p.contains("invalid")).await;
+    assert!(!page.contains("example.org"));
+}
+
+#[tokio::test]
 async fn public_country_code_is_validated_on_update() {
     let addr = start().await;
     let mut h = connect(addr).await;

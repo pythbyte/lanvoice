@@ -20,7 +20,7 @@ client_id: string, } } | { "type": "welcome", "payload": { id: string, channel: 
 /**
  * Human-readable room name set by whoever hosts the server.
  */
-server_name: string, 
+server_name: string, room_icon: string,
 /**
  * Whether the room requires a password (never the password
  * itself). Lets a hosting client publish an accurate flag in
@@ -32,7 +32,7 @@ password_protected: boolean,
  * late joiner starts from the server's position mid-track.
  * Absent in older servers.
  */
-music: MusicState | null, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "challenge", "payload": { nonce: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_state", "payload": { id: string, state: MediaState, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string, 
+music: MusicState | null, } } | { "type": "denied", "payload": { reason: string, } } | { "type": "challenge", "payload": { nonce: string, } } | { "type": "peer_joined", "payload": { peer: PeerInfo, } } | { "type": "peer_updated", "payload": { peer: PeerInfo, } } | { "type": "peer_state", "payload": { id: string, state: MediaState, } } | { "type": "peer_left", "payload": { id: string, } } | { "type": "channel_list", "payload": { channels: Array<ChannelInfo>, } } | { "type": "join_channel", "payload": { channel: string, } } | { "type": "room_icon", "payload": { icon: string, } } | { "type": "create_channel", "payload": { name: string, } } | { "type": "delete_channel", "payload": { channel: string, } } | { "type": "update_profile", "payload": { name: string, avatar: string | null, about: string, color: string,
 /**
  * Stable client identity (see PeerInfo.client_id); servers keep
  * the previously-seen value when this is empty.

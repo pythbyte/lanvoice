@@ -307,6 +307,7 @@ struct Hub {
     channels: Vec<ChannelInfo>,
     password: Option<String>,
     name: String,
+    room_icon: String,
     /// Stable client_id designated as admin at server launch (the
     /// desktop host passes its own when it starts the embedded
     /// server). None = this server has no admin: a bare/standalone
@@ -355,6 +356,7 @@ impl Hub {
             peers: HashMap::new(),
             channels: vec![channel(LOBBY, "Лобби")],
             password: password.filter(|p| !p.is_empty()),
+            room_icon: String::new(),
             name: {
                 let cleaned = name.map(|n| clean(&n, 48)).unwrap_or_default();
                 if cleaned.is_empty() {
@@ -1115,7 +1117,7 @@ pub async fn serve(
     admin_client_id: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    serve_with_channels(listener, password, server_name, admin_client_id, vec![], shutdown).await
+    serve_with_channels(listener, password, server_name, admin_client_id, vec![], None, shutdown).await
 }
 
 // Keep channel identity across handover. Owners are session IDs from the
@@ -1144,9 +1146,11 @@ pub async fn serve_with_channels(
     server_name: Option<String>,
     admin_client_id: Option<String>,
     channels: Vec<ChannelInfo>,
+    icon: Option<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let mut hub = Hub::new(password, server_name, admin_client_id);
+    hub.room_icon = icon.filter(|i| valid_room_icon(i)).unwrap_or_default();
     restore_channels(&mut hub, channels);
     let tcp_port = listener.local_addr().map(|a| a.port()).unwrap_or(7777);
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -1228,13 +1232,14 @@ async fn discovery_loop(
 /// room (and flag that a password is required) without authenticating.
 /// The password itself and peer identities are never included.
 async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
-    let (password_protected, peers, channels, name) = {
+    let (password_protected, peers, channels, name, icon) = {
         let hub = shared.hub.lock().unwrap();
         (
             hub.password.is_some(),
             hub.peers.len(),
             hub.channels.len(),
             hub.name.clone(),
+            hub.room_icon.clone(),
         )
     };
     let body = serde_json::json!({
@@ -1246,6 +1251,7 @@ async fn health_handler(State(shared): State<Shared>) -> impl IntoResponse {
         "password_protected": password_protected,
         "peers": peers,
         "channels": channels,
+        "room_icon": icon,
     })
     .to_string();
     (
@@ -1417,6 +1423,7 @@ async fn session(socket: WebSocket, shared: Shared, ip: IpAddr) {
                 peers,
                 admin: hub.peers.get(&id).map(|p| p.info.admin).unwrap_or(false),
                 server_name: hub.name.clone(),
+                room_icon: hub.room_icon.clone(),
                 password_protected: hub.password.is_some(),
                 music: Some(hub.music_snapshot(LOBBY)),
             })
@@ -1526,6 +1533,15 @@ fn remove(shared: &Shared, id: &str) {
     // stayed connected (or connected first to a bare server).
 }
 
+fn valid_room_icon(icon: &str) -> bool {
+    icon.is_empty()
+        || (icon.len() <= 4096
+            && icon.starts_with("data:image/webp;base64,UklGR")
+            && icon["data:image/webp;base64,".len()..]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')))
+}
+
 fn handle(shared: &Shared, id: &str, msg: Message) {
     let mut hub = shared.hub.lock().unwrap();
     let Some(me) = hub.peers.get(id).map(|p| p.info.clone()) else {
@@ -1549,6 +1565,12 @@ fn handle(shared: &Shared, id: &str, msg: Message) {
                 // The joiner adopts the new channel's music playback.
                 let state = hub.music_snapshot(&target);
                 hub.send_to(id, &Message::MusicState { state });
+            }
+        }
+        Message::RoomIcon { icon } => {
+            if me.admin && valid_room_icon(&icon) && hub.room_icon != icon {
+                hub.room_icon = icon.clone();
+                hub.broadcast(&Message::RoomIcon { icon }, |_| true);
             }
         }
         Message::CreateChannel { name } => {
@@ -2052,6 +2074,23 @@ mod tests {
         assert!(!valid_video_id("short"));
         assert!(!valid_video_id("dQw4w9WgXcQ!"));
         assert!(!valid_video_id(""));
+    }
+
+    #[test]
+    fn room_icon_is_host_only_bounded_and_resettable() {
+        let (shared, mut inboxes) = music_test_shared(&[("a", true, "a"), ("b", false, "b")]);
+        let icon = "data:image/webp;base64,UklGRiIAAABXRUJQ";
+        let set = |id: &str, value: &str| handle(&shared, id, Message::RoomIcon { icon: value.into() });
+        set("b", icon);
+        set("a", "https://example.org/icon");
+        set("a", &format!("{icon}{}", "A".repeat(4096)));
+        assert!(shared.hub.lock().unwrap().room_icon.is_empty());
+        set("a", icon);
+        for inbox in &mut inboxes {
+            assert!(inbox.try_recv().unwrap().contains(icon));
+        }
+        set("a", "");
+        assert!(shared.hub.lock().unwrap().room_icon.is_empty());
     }
 
     fn music_test_shared(

@@ -4,7 +4,8 @@ import { dropP2pTransport, P2P_CONTROL, setP2pControlHandler } from './ipc';
 import { getIceServers } from './rtc';
 import { DEFAULT_SIGNALING_URL, settings } from './settings';
 import { extractRoomCodeInput, normalizeCountryCode } from './safe';
-import { appUpdate, peers } from './state';
+import { appUpdate, peers, session } from './state';
+import { safeRoomIcon } from './roomIcon';
 import { writable } from './store';
 
 export interface HostGuest {
@@ -36,12 +37,13 @@ export interface HostPublicMeta {
 
 /** One room from the signaling server's public listing (`GET /rooms`). */
 export interface PublicRoom {
+  room_icon: string;
   code: string;
   name: string;
   password_protected: boolean;
   /** Host-reported ISO country code ('' = unknown, no flag shown). */
   country_code: string;
-  /** Host app version ('0.4.4'; '' = unknown from an older host/server). */
+  /** Host app version ('0.5.0'; '' = unknown from an older host/server). */
   version: string;
   peers: number;
 }
@@ -363,6 +365,7 @@ export async function listPublicRooms(): Promise<PublicRoom[]> {
         code,
         name: typeof r.name === 'string' ? r.name.slice(0, 48) : '',
         password_protected: r.password_protected === true,
+        room_icon: safeRoomIcon(r.room_icon),
         country_code: normalizeCountryCode(r.country_code),
         version: typeof r.version === 'string' ? r.version.trim().slice(0, 32) : '',
         peers: Math.max(0, Math.min(100_000, Math.floor(peersRaw)))
@@ -688,6 +691,10 @@ function resolveHostCountryCode(): Promise<string> {
   return hostCountryPromise;
 }
 
+export function publishRoomIcon(icon: string): void {
+  if (roomPublic && hostInvite.get()?.code) sendSignal(hostSock, { type: 'update', room_icon: icon });
+}
+
 let hostPublicSeq = 0;
 
 /** Publish/unpublish the hosted room in the public listing. The
@@ -710,6 +717,7 @@ export function setHostPublic(isPublic: boolean): void {
     sendSignal(hostSock, {
       type: 'update',
       public: true,
+      room_icon: session.get().roomIcon,
       country_code: country_code || undefined,
       peers: lastReportedPeers,
       client_version: appVersion || undefined
@@ -978,6 +986,7 @@ export async function startHosting(
           public: meta.public ?? false,
           name: meta.name ?? '',
           password_protected: meta.passwordProtected ?? false,
+          room_icon: meta.public ? session.get().roomIcon : undefined,
           country_code: countryCode || undefined,
           peers: lastReportedPeers,
           client_version: appVersion || undefined

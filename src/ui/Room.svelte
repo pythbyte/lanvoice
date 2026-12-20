@@ -165,7 +165,7 @@
             ondblclick={resetPanelW}
           ></button>
         {/if}
-      <Chat bind:dmUnread bind:channelUnread bind:showChats {cinema} {compact} onmenu={() => (drawer = true)} />
+      <Chat bind:dmUnread bind:channelUnread bind:showChats {cinema} compact={compact && !drawer} onmenu={() => (drawer = true)} />
     </aside>
   </div>
 
@@ -211,8 +211,12 @@
     display: flex;
     flex-direction: column;
   }
-  .compact .side { position:absolute; inset:0 auto 0 0; width:var(--sidebar-w); z-index:12; }
-  .shade { position:absolute; inset:0; background:#07080d88; z-index:11; }
+  .compact .side { background:var(--side); position:absolute; inset:0 auto 0 0; width:var(--sidebar-w); z-index:12; }
+  .shade {
+    appearance:none; position:absolute; inset:0; width:100%; height:100%;
+    margin:0; border:0; padding:0; border-radius:0; background:var(--backdrop);
+    box-shadow:none; z-index:11; cursor:pointer;
+  }
   .compact .side:not(.drawer), .cinema .side, .cinema .panel-col { display:none; }
   .side { border-right: 1px solid var(--border); }
   .panel-col { position:relative; }

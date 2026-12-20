@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { createChannel, deleteChannel, joinChannel, openDmWith } from '../core/controller';
+  import { changeRoomIcon, createChannel, deleteChannel, joinChannel, openDmWith } from '../core/controller';
   import { hostInvite } from '../core/signaling';
   import { channels, chatView, dmTarget, menu, peerStats, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import RoomIconPicker from './RoomIconPicker.svelte';
   import RoomMark from './RoomMark.svelte';
 
   let { dmUnread, channelUnread, onchats, onselect }: {
@@ -87,7 +88,11 @@
 
 <div class="tree">
   <div class="server">
-    <RoomMark />
+    {#if $session.hosting && $session.admin}
+      <RoomIconPicker compact icon={$session.roomIcon} onchange={changeRoomIcon} disabled={$session.status !== 'online'} />
+    {:else}
+      <RoomMark icon={$session.roomIcon} />
+    {/if}
     <div class="info">
       <strong title={$session.serverName}>{$session.serverName || 'LanVoice'}</strong>
       {#if serverBlockValue}

@@ -45,10 +45,12 @@ import {
   leaveP2pGuest,
   normalizeRoomCode,
   promoteStandby,
+  publishRoomIcon,
   releaseGuestLink,
   takeSuccession,
   type Succession
 } from './signaling';
+import { safeRoomIcon } from './roomIcon';
 import { isPlausibleFileUrl, passwordProof, safeAvatar, safeSticker } from './safe';
 import { loadLocalStickerPacks, localStickerPacks, type LocalStickerPack } from './stickers';
 import {
@@ -134,6 +136,7 @@ interface ConnectParams {
   port: number;
   channels?: import('./bindings').ChannelInfo[];
   serverName: string;
+  roomIcon?: string;
 }
 
 interface PeerPrefs {
@@ -933,6 +936,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     admin: p.admin,
     serverMuted: false,
     serverName: p.server_name ?? '',
+    roomIcon: safeRoomIcon(p.room_icon),
     passwordProtected: p.password_protected ?? false,
     reconnectAttempt: 0,
     reconnectDelayMs: 0
@@ -991,7 +995,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     const address = s.inviteCode || s.addr;
     if (!s.hosting && address && address !== 'p2p' && !address.includes('@')) {
       recentRooms.update((rooms) => [
-        { name: s.serverName || address, address, online: !!s.inviteCode, protected: s.passwordProtected },
+        { name: s.serverName || address, address, online: !!s.inviteCode, protected: s.passwordProtected, icon: s.roomIcon },
         ...rooms.filter((r) => r.address !== address)
       ].slice(0, 5));
     }
@@ -1505,6 +1509,20 @@ async function handle(env: Envelope): Promise<void> {
   switch (env.type) {
     case 'welcome':
       return onWelcome(env.payload);
+    case 'room_icon': {
+      const roomIcon = safeRoomIcon(env.payload.icon);
+      session.update((s) => ({ ...s, roomIcon }));
+      const current = session.get();
+      if (current.hosting) {
+        if (lastConnectParams?.host) lastConnectParams.roomIcon = roomIcon;
+        publishRoomIcon(roomIcon);
+        await updateSettings({ roomIcon });
+      } else {
+        const address = current.inviteCode || current.addr;
+        recentRooms.update((rooms) => rooms.map((r) => r.address === address ? { ...r, icon: roomIcon } : r));
+      }
+      return;
+    }
     case 'challenge':
       return onChallenge(env.payload.nonce);
     case 'denied':
@@ -1862,6 +1880,7 @@ async function migrateHost(plan: Succession, token: number): Promise<void> {
       host: true,
       port: DEFAULT_PORT,
       serverName: before.serverName,
+      roomIcon: before.roomIcon,
       channels: oldChannels
     };
     lastConnectParams = hostParams;
@@ -2131,7 +2150,8 @@ async function resolveConnectAddr(
         // Designates this client (by stable client_id) as the room
         // admin on the embedded server we are about to start.
         settings.get().clientId,
-        o.channels
+        o.channels,
+        o.roomIcon ?? settings.get().roomIcon
       );
       startedHere = true;
       o.port = port;
@@ -2273,6 +2293,16 @@ export async function quitApp(): Promise<void> {
 
 export function joinChannel(id: string): void {
   if (id !== session.get().channel) void post({ type: 'join_channel', payload: { channel: id } });
+}
+
+export async function changeRoomIcon(icon: string): Promise<void> {
+  const s = session.get();
+  if (!s.hosting || !s.admin || s.status !== 'online' || safeRoomIcon(icon) !== icon) {
+    throw new Error('Иконку может изменить только подключённый хост.');
+  }
+  if (!(await post({ type: 'room_icon', payload: { icon } }))) {
+    throw new Error('Иконка не отправлена. Проверьте подключение.');
+  }
 }
 
 export function createChannel(name: string): void {

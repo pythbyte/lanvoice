@@ -1,4 +1,5 @@
 :root {
+  --backdrop: rgb(0 0 0 / 50%);
   --side: var(--bg-elev);
   --surface: var(--bg-hover);
   --soft: color-mix(in srgb, var(--accent) 14%, var(--side));
@@ -77,6 +78,23 @@
 }
 @media (max-height: 660px) {
   :root { --room-head: 56px; }
+}
+
+:root[data-theme='ice'] {
+  --bg: #ecf8fb;
+  --bg-bar: #e1f0f4;
+  --bg-elev: #ffffff;
+  --bg-input: #f4fbfc;
+  --bg-hover: #d9edf2;
+  --border: #bfdde4;
+  --text: #122d36;
+  --text-dim: #486872;
+  --accent: #007185;
+  --accent-text: #ffffff;
+  --danger: #b52849;
+  --ok: #057459;
+  --speaking: #00866b;
+  color-scheme: light;
 }
 
 :root[data-theme='light'] {
@@ -808,6 +826,31 @@ body,
 /* Регистрация переменных темы как <color>: только после этого их можно
    анимировать в transition. Initial — значения темы по умолчанию (:root
    выше), каскад data-theme их перекрывает. */
+@property --side {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #161a21;
+}
+@property --surface {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1d222b;
+}
+@property --soft {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #292842;
+}
+@property --live {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #43c06b;
+}
+@property --on-live {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0f1115;
+}
 @property --bg {
   syntax: '<color>';
   inherits: true;
@@ -886,6 +929,11 @@ body,
    теней на каждый кадр и нет рассинхрона между элементами. */
 :root.theme-switching {
   transition:
+    --side var(--theme-switch-dur) var(--ease-in-out),
+    --surface var(--theme-switch-dur) var(--ease-in-out),
+    --soft var(--theme-switch-dur) var(--ease-in-out),
+    --live var(--theme-switch-dur) var(--ease-in-out),
+    --on-live var(--theme-switch-dur) var(--ease-in-out),
     --bg var(--theme-switch-dur) var(--ease-in-out),
     --bg-elev var(--theme-switch-dur) var(--ease-in-out),
     --bg-bar var(--theme-switch-dur) var(--ease-in-out),

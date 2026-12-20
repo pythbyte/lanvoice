@@ -105,15 +105,20 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 - Loopback-clean (`LvLoopbackClean` in `audio.ts`): subtracts the app's own mix from the broadcast's system capture. Telemetry — `console.debug('[loopback-clean]', ...)` every ~2 s (lag/corr/gains/RMS); fallback to the raw track is logged via `console.warn` in the controller. Acoustic echo through the sharer's microphone (speakers without headphones) is not covered by this mechanism — a separate path; `echoCancellation` is off by default.
 - Worklet classes live as strings in `audio.ts`; they are tested by extracting the class in Node with `AudioWorkletProcessor/sampleRate` stubs (synthetic delays/external sound — a working way to verify the estimator without a call).
 
+## Room icons
+
+- The host can upload or clear a square WebP thumbnail in ConnectScreen or ChannelTree. RoomIconPicker uses core/roomIcon.ts and caps the complete data URL at 4096 bytes. The embedded server receives the initial icon through host_start and accepts RoomIcon updates only from its admin. Welcome and /health include room_icon. Keep the UDP discovery packet small.
+- Public rooms include the same thumbnail in the signaling host/update metadata and GET /rooms. A server without this field still works with a flag or the default artwork. Handover keeps the existing room image.
+
 ## Chat
 
 - `Chat.svelte` merges messages and transfers by timestamp. `LiveOffers.svelte` lists available streams by `since` above the channel feed. Offers disappear on subscription or when sharing ends. They have no effect on unread counts or message history.
 - Typing: sending — `sendTyping` (throttled 2 s/context), receiving — `typingPeers` with keys `peerId` (channel) and `dm:peerId` (DM), TTL 4 s with timers in the controller; a message arriving from the author and their leaving clear the indicator.
 - Own messages are recognized by the stable `clientId`, not only by session id (history survives reconnects).
-- Select a channel or participant in `ChannelTree.svelte`. «Переписки» in the sidebar or chat header lists online peers across channels. Ctrl+K searches local history and people. The control bar opens the music queue. The header invite button opens `InviteDialog` for hosts and copies the join link or address for guests.
+- Select a channel or participant in `ChannelTree.svelte`. «Переписки» in the sidebar (chat header only while the sidebar is hidden) lists online peers across channels. Ctrl+K searches local history and people. The control bar opens the music queue. The header invite button opens `InviteDialog` for hosts and copies the join link or address for guests.
 - Drafts and replies are scoped to the active conversation. LAN drafts use `lanvoice.chatDrafts.v2` with the room history key. P2P drafts and all quotes stay in component memory. A fresh welcome marks restored messages as already read via `historyLoading`.
 - `ConnectScreen.svelte` accepts a code, join link or address. `recentRooms` keeps up to five successful guest connections in memory. Never store passwords in this list.
-- New profiles default to `renew`. The title bar toggles `renew` and `renew-light`. Existing theme IDs remain selectable in Settings.
+- New profiles default to `renew`. The title bar switches reversible dark/light pairs in `src/theme/themes.ts`. Keep new color tokens registered and transitioned in theme.css.
 
 ## Stickers
 

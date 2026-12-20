@@ -880,14 +880,16 @@
       <strong>{view === 'dm' ? target?.name || 'Переписка' : view === 'music' ? 'Музыка' : currentChannelName}</strong>
       <small>{view === 'dm' ? 'Личная переписка' : 'В канале · ' + participantCount}</small>
     </div>
-    <button class="action search" class:chosen={showSearch} title="Поиск по чату и участникам (Ctrl+K)"
+    <button class="action" class:chosen={showSearch} title="Поиск" aria-label="Поиск"
       aria-expanded={showSearch} onclick={() => showSearch ? closeSearch() : (showSearch = true)}>
-      <Icon name="search" size={16} /><span>Поиск</span><kbd>Ctrl K</kbd>
+      <Icon name="search" size={17} />
     </button>
-    <button class="action" title="Переписки" onclick={() => (showChats = true)}>
-      <Icon name="message" size={17}/>
-      {#if unreadDMs}<b class="scope-badge">{badgeText(unreadDMs)}</b>{/if}
-    </button>
+    {#if compact}
+      <button class="action" title="Переписки" onclick={() => (showChats = true)}>
+        <Icon name="message" size={17}/>
+        {#if unreadDMs}<b class="scope-badge">{badgeText(unreadDMs)}</b>{/if}
+      </button>
+    {/if}
     <button class="action invite" class:solo={inviteSolo} bind:this={inviteTileEl} title={inviteTileTitle}
       disabled={!$session.hosting && !participantJoinValue} onclick={() => void onInviteTile()}>
       <Icon name={!$session.hosting && inviteCopied ? 'check' : 'user-plus'} size={17} />
@@ -1251,6 +1253,7 @@
     display:flex; align-items:center; gap:8px;
   }
   .room-header {
+    background:var(--side);
     position:relative; height:var(--room-head); flex:none;
     padding:0 var(--chat-padding); border-bottom:1px solid var(--border);
   }
@@ -1270,7 +1273,6 @@
   .action.invite { color:var(--accent); background:var(--soft); border-color:transparent; }
   .action.invite:hover, .action.invite.solo { color:var(--accent-text); background:var(--accent); }
   .action.invite:not(.solo) span { display:none; }
-  kbd { font:11px var(--font); border-radius:5px; padding:2px 5px; border:1px solid var(--border); margin-left:16px; }
   .scope-badge {
     color:var(--accent-text); background:var(--accent); padding:1px 5px; font-size:11px; border-radius:9px;
   }
@@ -1281,12 +1283,12 @@
     color:var(--text); background:var(--bg-elev); border:1px solid var(--border);
     box-shadow:0 16px 42px #0005;
   }
-  .conversations::backdrop { background:#07091599; backdrop-filter:blur(5px); }
+  .conversations::backdrop { background:var(--backdrop); }
   .conversations header { justify-content:space-between; font-size:17px; margin:0 0 12px 10px; }
   .conversations .user-hit { border-radius:12px; width:100%; padding:10px; }
   .conversations small { max-width:40%; }
   @container (max-width:580px) {
-    .action span, kbd { display:none; }
+    .action span { display:none; }
     .room-header { gap:5px; }
     .heading strong { font-size:15px; }
     .action { padding:0; width:32px; height:32px; justify-content:center; }

@@ -211,6 +211,8 @@ pub enum Message {
         /// Human-readable room name set by whoever hosts the server.
         #[serde(default)]
         server_name: String,
+        #[serde(default)]
+        room_icon: String,
         /// Whether the room requires a password (never the password
         /// itself). Lets a hosting client publish an accurate flag in
         /// the signaling server's public listing.
@@ -250,6 +252,10 @@ pub enum Message {
     },
     JoinChannel {
         channel: String,
+    },
+    /// Host changes the room image. The server echoes accepted changes to everyone.
+    RoomIcon {
+        icon: String,
     },
     CreateChannel {
         name: String,

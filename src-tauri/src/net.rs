@@ -41,6 +41,7 @@ pub fn local_ip() -> String {
 /// One discovered LanVoice room from a LAN scan.
 #[derive(Serialize, Clone)]
 pub struct DiscoveredServer {
+    pub room_icon: String,
     pub addr: String,
     pub name: String,
     pub password_protected: bool,
@@ -292,6 +293,12 @@ async fn probe_health(
         return None;
     }
     Some(DiscoveredServer {
+        room_icon: value
+            .get("room_icon")
+            .and_then(|v| v.as_str())
+            .filter(|v| v.len() <= 4096)
+            .unwrap_or_default()
+            .to_string(),
         addr: format!("{ip}:{port}"),
         name: value
             .get("name")
@@ -492,6 +499,7 @@ pub async fn host_start(
     name: Option<String>,
     client_id: Option<String>,
     channels: Option<Vec<protocol::ChannelInfo>>,
+    icon: Option<String>,
 ) -> Result<u16, String> {
     if state.host.lock().unwrap().is_some() {
         return Err("Сервер уже запущен".into());
@@ -513,6 +521,7 @@ pub async fn host_start(
             name,
             client_id,
             channels.unwrap_or_default(),
+            icon,
             async move {
                 let _ = rx.await;
             },
@@ -718,6 +727,7 @@ mod tests {
     fn found(addr: &str, instance_id: &str) -> DiscoveredServer {
         DiscoveredServer {
             addr: addr.to_string(),
+            room_icon: String::new(),
             name: "LanVoice".to_string(),
             password_protected: false,
             peers: 0,

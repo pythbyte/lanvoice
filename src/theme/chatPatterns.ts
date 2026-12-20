@@ -57,6 +57,7 @@ const motifs: Record<ThemeId, string[]> = {
   ocean: ['wave2', 'fish', 'anchor', 'bubbles', 'drop', 'shell', 'star', 'cloud'],
   violet: ['planet', 'rocket', 'star', 'moon', 'sparkle', 'circle', 'wave'],
   sunset: ['sun', 'palm', 'bird', 'wave2', 'cloud', 'heart', 'star'],
+  ice: ['hex', 'wave', 'triangle', 'plus'],
   neon: ['bolt', 'circuit', 'hex', 'triangle', 'wave', 'plus', 'gear']
 };
 

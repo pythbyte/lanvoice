@@ -17,6 +17,7 @@ export interface Session {
   inviteCode: string;
   historyKey: string;
   serverName: string;
+  roomIcon: string;
   /** Whether the current room requires a password (from Welcome). The
    * hosting client publishes this flag in its public listing. */
   passwordProtected: boolean;
@@ -164,6 +165,7 @@ export const initialSession: Session = {
   inviteCode: '',
   historyKey: '',
   serverName: '',
+  roomIcon: '',
   passwordProtected: false,
   meId: '',
   meName: '',
@@ -214,7 +216,7 @@ export const initialLocalStats: LocalStats = {
 };
 
 // Successful guest connections for this app run only. Never store passwords.
-export type RecentRoom = { name: string; address: string; online: boolean; protected: boolean };
+export type RecentRoom = { name: string; address: string; online: boolean; protected: boolean; icon: string };
 export const recentRooms = writable<RecentRoom[]>([]);
 export const historyLoading = writable(false);
 export const session = writable<Session>({ ...initialSession });

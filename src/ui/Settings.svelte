@@ -550,7 +550,7 @@
                 <span style:background={t.preview[1]}></span>
                 <span style:background={t.preview[2]}></span>
               </span>
-              <span>{t.label}</span>
+              <span>{t.label}</span><small class="scheme">{t.scheme}</small>
             </button>
           {/each}
         </div>
@@ -757,6 +757,7 @@
     gap: 10px;
   }
   .theme {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -766,6 +767,10 @@
     background: var(--bg-input);
     border-radius: var(--radius);
     cursor: pointer;
+  }
+  .scheme {
+    position:absolute; top:10px; right:10px; font-size:10px; line-height:16px;
+    color:#fff; background:#111827cb; border-radius:5px; padding-inline:5px;
   }
   .theme:hover {
     border-color: var(--text-dim);

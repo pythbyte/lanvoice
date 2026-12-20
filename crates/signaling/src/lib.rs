@@ -153,6 +153,7 @@ struct Room {
     /// Host-reported ISO country code for the flag in the public
     /// listing ('' = unknown; see `clean_country_code`).
     country_code: String,
+    room_icon: String,
     /// Host app version for the public listing ('' = unknown: older
     /// hosts that never reported one; see `clean_version`).
     version: String,
@@ -507,6 +508,7 @@ async fn public_rooms(State(st): State<Arc<AppState>>) -> impl IntoResponse {
                     "password_protected": r.password_protected,
                     "country_code": r.country_code,
                     "version": r.version,
+                    "room_icon": r.room_icon,
                     "peers": r.peers_reported.unwrap_or(r.guests.len() + 1),
                 })
             })
@@ -530,6 +532,15 @@ async fn public_rooms(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         .headers_mut()
         .insert("access-control-allow-origin", HeaderValue::from_static("*"));
     response
+}
+
+fn valid_room_icon(icon: &str) -> bool {
+    icon.is_empty()
+        || (icon.len() <= 4096
+            && icon.starts_with("data:image/webp;base64,UklGR")
+            && icon["data:image/webp;base64,".len()..]
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')))
 }
 
 /// Sanitize a host-supplied room name for public display: strip control
@@ -667,6 +678,8 @@ enum In {
         #[serde(default)]
         country_code: Option<String>,
         #[serde(default)]
+        room_icon: Option<String>,
+        #[serde(default)]
         peers: Option<usize>,
         /// App version for update notices. Absent on older clients:
         /// no notice is sent to them.
@@ -684,6 +697,8 @@ enum In {
         password_protected: Option<bool>,
         #[serde(default)]
         country_code: Option<String>,
+        #[serde(default)]
+        room_icon: Option<String>,
         #[serde(default)]
         peers: Option<usize>,
         /// App version for the listing (see Host). Lets a host whose
@@ -870,6 +885,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             name,
             password_protected,
             country_code,
+            room_icon,
             peers,
             client_version,
         } => {
@@ -910,6 +926,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                     public,
                     name: clean_name(name.as_deref().unwrap_or("")),
                     password_protected,
+                    room_icon: room_icon.filter(|i| valid_room_icon(i)).unwrap_or_default(),
                     country_code: clean_country_code(country_code.as_deref().unwrap_or("")),
                     version: clean_version(client_version.as_deref().unwrap_or("")),
                     peers_reported: peers.map(|p| p.clamp(1, 100_000)),
@@ -928,6 +945,7 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
             name,
             password_protected,
             country_code,
+            room_icon,
             peers,
             client_version,
         } => {
@@ -948,6 +966,9 @@ fn handle_msg(st: &AppState, tx: &Tx, role: &mut Role, ip: &str, text: &str) {
                 }
                 if let Some(password_protected) = password_protected {
                     r.password_protected = password_protected;
+                }
+                if let Some(icon) = room_icon.filter(|i| valid_room_icon(i)) {
+                    r.room_icon = icon;
                 }
                 if let Some(country_code) = country_code {
                     r.country_code = clean_country_code(&country_code);

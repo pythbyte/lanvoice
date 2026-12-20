@@ -16,7 +16,7 @@
     probeRoomPing,
     type PublicRoom
   } from '../core/signaling';
-  import { countryDisplayName, countryFlagEmoji, countryFlagUrl } from '../core/safe';
+  import RoomIconPicker from './RoomIconPicker.svelte';
   import { roomCodeFromEntry } from '../core/roomUi';
   import { pendingInvite, recentRooms, session } from '../core/state';
   import Icon from './Icon.svelte';
@@ -28,6 +28,7 @@
   let port = $state($settings.hostPort);
   let password = $state('');
   let showPassword = $state(false);
+  let roomIcon = $state($settings.roomIcon);
   let serverName = $state($settings.serverName);
 
   let codeStatus = $state('');
@@ -41,9 +42,6 @@
   // Measured host round-trips (ms) keyed by room code, filled in
   // asynchronously by hidden ICE probes after the listing loads.
   let onlinePings = $state<Record<string, number>>({});
-  // Country codes whose flag image failed to load (offline/CDN down):
-  // those rows fall back to the regional-indicator emoji text.
-  let flagImgFailed = $state<Record<string, boolean>>({});
   let serverQuery = $state('');
   let serverSearchOpen = $state(false);
   let searchInput = $state<HTMLInputElement>();
@@ -161,7 +159,6 @@
     discovered = [];
     onlineRooms = [];
     onlinePings = {};
-    flagImgFailed = {};
     serverQuery = '';
     serverSearchOpen = false;
     // Public online rooms are fetched in parallel with the LAN scan;
@@ -285,6 +282,7 @@
     const target = mode === 'host' ? $settings.lastAddr : targetAddr;
     await updateSettings({
       lastAddr: target,
+      roomIcon: mode === 'host' ? roomIcon : $settings.roomIcon,
       hostPort: mode === 'host' ? port : $settings.hostPort,
       serverName: mode === 'host' ? serverName.trim() : $settings.serverName
     });
@@ -331,10 +329,22 @@
           {$settings.localNetworkOnly ? 'IP-адрес сервера' : 'Код комнаты, ссылка или IP-адрес'}
           {#if targetAddr}<b>{roomCode ? 'P2P' : 'Адрес'}</b>{/if}
         </span>
-        <input class="input" bind:value={addr} disabled={busy || codeBusy}
-          placeholder={$settings.localNetworkOnly ? '192.168.1.10:7777' : 'K7QX-9M2P или 192.168.1.10:7777'}
-          autocomplete="off" spellcheck="false" oninput={clearPasswordPrompt}
-          onkeydown={(e) => e.key === 'Enter' && go()} />
+        <span class="destination">
+          <input class="input" bind:value={addr} disabled={busy || codeBusy}
+            aria-label={$settings.localNetworkOnly ? 'IP-адрес сервера' : 'Код комнаты, ссылка или IP-адрес'}
+            autocomplete="off" spellcheck="false" oninput={clearPasswordPrompt}
+            onkeydown={(e) => e.key === 'Enter' && !e.isComposing && go()} />
+          {#if !addr}
+            <span class="examples" aria-hidden="true">
+              {#if $settings.localNetworkOnly}
+                <span>192.168.1.10:7777</span>
+              {:else}
+                <span class="code-example">K7QX-9M2P</span>
+                <span class="address-example">192.168.1.10:7777</span>
+              {/if}
+            </span>
+          {/if}
+        </span>
       </label>
       {#if ambiguousHost}
         <button class="as-host" disabled={busy || codeBusy} onclick={() => choose(targetAddr + ':7777')}>
@@ -395,7 +405,7 @@
           {#each filteredRecent as r (r.address)}
             <button class="server-row" class:selected={r.address === (roomCode || targetAddr)}
               disabled={busy || codeBusy} onclick={() => choose(r.address)}>
-              <RoomMark hue={r.online ? 0 : -85} />
+              <RoomMark icon={r.icon} hue={r.online ? 0 : -85} />
               <span class="server-main"><b>{r.name}</b><span class="dim small-text">Недавно · {r.address}</span></span>
               {#if r.protected}<Icon name="lock" size={15} />{/if}
             </button>
@@ -408,7 +418,7 @@
               disabled={busy || codeBusy}
               onclick={() => choose(server.addr)}
             >
-              <RoomMark hue={-85} />
+              <RoomMark icon={server.room_icon} hue={-85} />
               <span class="server-main">
                 <b title={server.name || server.addr}>{server.name || server.addr}</b>
                 <span class="dim small-text">LAN · {server.addr} · {server.peers} участн.</span>
@@ -437,32 +447,9 @@
               disabled={busy || codeBusy}
               onclick={() => choose(room.code)}
             >
-              <RoomMark />
+              <RoomMark icon={room.room_icon} country={room.country_code} />
               <span class="server-main">
                 <span class="server-title">
-                  {#if countryFlagUrl(room.country_code)}
-                    {@const flagName = countryDisplayName(room.country_code)}
-                    {#if flagImgFailed[room.country_code]}
-                      <span class="flag" title={flagName} aria-label={flagName}
-                        >{countryFlagEmoji(room.country_code)}</span
-                      >
-                    {:else}
-                      <img
-                        class="flag-img"
-                        src={countryFlagUrl(room.country_code)}
-                        alt={flagName}
-                        title={flagName}
-                        width="18"
-                        height="14"
-                        loading="lazy"
-                        onerror={() =>
-                          (flagImgFailed = {
-                            ...flagImgFailed,
-                            [room.country_code]: true
-                          })}
-                      />
-                    {/if}
-                  {/if}
                   <b title={room.name || room.code}>{room.name || room.code}</b>
                 </span>
                 <span class="dim small-text">P2P · {room.version ? `v${room.version}` : `${room.code}`} · {room.peers} участн.</span>
@@ -492,6 +479,7 @@
         </div>
       {/if}
     {:else}
+      <RoomIconPicker icon={roomIcon} disabled={busy || codeBusy} onchange={(value) => { roomIcon = value; }} />
       <label>
         <span class="dim">Название комнаты</span>
         <input
@@ -589,6 +577,28 @@
   h1 { margin: 0; font-size: 23px; letter-spacing: -0.6px; }
   .as-host { padding:0; color:var(--accent); background:none; border:none; text-align:left; font-size:12px; cursor:pointer; }
   .as-host:hover { text-decoration:underline; }
+  .destination { position:relative; display:block; }
+  .destination .input { height:54px; width:100%; padding:0 15px; font-size:19px; }
+  .examples {
+    position:absolute; inset:0 16px; display:grid; align-items:center; pointer-events:none;
+    font-size:19px; letter-spacing:0.6px; font-variant-numeric:tabular-nums; color:var(--text-dim);
+  }
+  .examples span { grid-area:1/1; }
+  .code-example { animation:code-hint 7s ease-in-out infinite; }
+  .address-example { animation:address-hint 7s ease-in-out infinite; opacity:0; }
+  @keyframes code-hint {
+    0%, 40%, 100% { opacity:1; transform:translateY(0); }
+    49%, 91% { opacity:0; transform:translateY(-4px); }
+  }
+  @keyframes address-hint {
+    0%, 41%, 100% { opacity:0; transform:translateY(4px); }
+    50%, 90% { opacity:1; transform:translateY(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .examples span { animation:none; }
+    .examples { display:flex; flex-wrap:wrap; gap:10px; font-size:16px; }
+    .address-example { opacity:1; }
+  }
   .entry-label { display: flex; justify-content: space-between; font-size: 13px; }
   .entry-label b { color: var(--accent); }
   .empty { font-size: 13px; line-height: 1.55; padding: 10px; }
@@ -737,20 +747,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .flag {
-    flex: none;
-    font-size: 14px;
-    line-height: 1;
-  }
-  .flag-img {
-    flex: none;
-    width: 18px;
-    height: 14px;
-    object-fit: cover;
-    border-radius: 2px;
-    outline: 1px solid rgb(0 0 0 / 0.18);
-    outline-offset: -1px;
   }
   .ping {
     display: inline-flex;

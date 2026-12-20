@@ -68,7 +68,7 @@
     color:var(--text); background:var(--bg-elev); box-shadow:0 18px 60px #0005;
     max-height:85%; overflow:auto;
   }
-  dialog::backdrop { background:#080b14a8; backdrop-filter:blur(5px); }
+  dialog::backdrop { background:var(--backdrop); }
   header, .presets, .person { display:flex; align-items:center; gap:10px; }
   header { color:var(--accent); }
   h2 { font-size:20px; flex:1; margin:0; color:var(--text); }

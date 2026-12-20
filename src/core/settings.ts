@@ -1,3 +1,4 @@
+import { safeRoomIcon } from './roomIcon';
 import { ipc } from './ipc';
 import { clearAllHistory } from './history';
 import { safeAvatar, safeFontFamily } from './safe';
@@ -44,6 +45,7 @@ export interface Settings {
   screenAudio: boolean;
   /** Name given to a room this client hosts (shown to scanners). */
   serverName: string;
+  roomIcon: string;
   soundsEnabled: boolean;
   /** 0..1 UI sound volume. */
   soundVolume: number;
@@ -160,6 +162,7 @@ const defaults: Settings = {
   screenHint: 'motion',
   screenAudio: true,
   serverName: '',
+  roomIcon: '',
   soundsEnabled: true,
   soundVolume: 0.6,
   uiScale: 0.95,
@@ -243,6 +246,7 @@ function load(): Settings {
       screenBitrate: Math.round(num('screenBitrate', 100, 200_000)),
       screenHint: raw.screenHint === 'detail' ? 'detail' : defaults.screenHint,
       screenAudio: bool('screenAudio'),
+      roomIcon: safeRoomIcon(raw.roomIcon),
       serverName: str('serverName').trim().slice(0, 48),
       soundsEnabled: bool('soundsEnabled'),
       soundVolume: num('soundVolume', 0, 1),

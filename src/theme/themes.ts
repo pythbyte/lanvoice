@@ -15,10 +15,27 @@ export const themes = [
   { id: 'ocean', label: 'Океан', scheme: 'dark', preview: ['#0a1620', '#163044', '#1ec8d8'] },
   { id: 'violet', label: 'Ультрафиолет', scheme: 'dark', preview: ['#120f1d', '#251f3a', '#8b6cff'] },
   { id: 'sunset', label: 'Закат', scheme: 'dark', preview: ['#1a0f0c', '#33211a', '#ff7a3d'] },
+  { id: 'ice', label: 'Лёд', scheme: 'light', preview: ['#ecf8fb', '#ffffff', '#007185'] },
   { id: 'neon', label: 'Неон', scheme: 'dark', preview: ['#07070d', '#151527', '#00f0ff'] }
 ] as const;
 
 export type ThemeId = (typeof themes)[number]['id'];
+
+const counterparts = {
+  renew: 'renew-light', 'renew-light': 'renew',
+  dark: 'light', light: 'dark',
+  sunset: 'paper', paper: 'sunset',
+  forest: 'mint', mint: 'forest',
+  ocean: 'sky', sky: 'ocean',
+  rose: 'blush', blush: 'rose',
+  carbon: 'lemon', lemon: 'carbon',
+  violet: 'lavender', lavender: 'violet',
+  neon: 'ice', ice: 'neon'
+} as const satisfies Record<ThemeId, ThemeId>;
+
+export function oppositeTheme(id: ThemeId): ThemeId {
+  return counterparts[id];
+}
 
 export function isThemeId(value: unknown): value is ThemeId {
   return themes.some((t) => t.id === value);

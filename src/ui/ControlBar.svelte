@@ -221,8 +221,8 @@
         </div>
       {/if}
     </div>
-    <button class="icon-btn mixer" title="Микшер" onclick={() => (showMixer = true)}>
-      <Icon name="mixer" size={19} /><span>Микшер</span>
+    <button class="icon-btn" title="Микшер" aria-label="Микшер" onclick={() => (showMixer = true)}>
+      <Icon name="mixer" size={20} />
     </button>
   </div>
 
@@ -300,11 +300,11 @@
   .icon-btn.active { color:var(--accent); background:var(--soft); }
   .icon-btn.danger { color:var(--danger); background:color-mix(in srgb,var(--danger) 12%,var(--side)); border-color:transparent; }
   .icon-btn.danger:hover { border-color:var(--danger); }
-  .icon-btn.mixer, .icon-btn.leave-btn { width:auto; gap:8px; font-weight:600; padding:0 13px; font-size:13px; }
+  .icon-btn.leave-btn { width:auto; gap:8px; font-weight:600; padding:0 13px; font-size:13px; }
   .has-stage .profile, .has-stage .right { flex:0 1 auto; }
-  .has-stage .profile { max-width:18%; }
+  .has-stage .profile span { display:none; }
   .has-stage .stage-center { flex:1; justify-content:center; }
-  .bar:not(.has-stage) .stage-center, .narrow .profile span, .narrow .mixer span, .narrow .leave-btn span { display:none; }
+  .bar:not(.has-stage) .stage-center, .narrow .profile span, .narrow .leave-btn span { display:none; }
   .bar.narrow { gap:8px; padding:10px; }
   .narrow .icon-btn { width:38px; height:38px; padding:0; }
   .narrow .group { gap:5px; }

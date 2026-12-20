@@ -12,8 +12,10 @@
   import { settings } from '../core/settings';
   import { quitApp, updateSettings } from '../core/controller';
 
-  const nextTheme = $derived($settings.theme === 'renew' ? 'renew-light' : 'renew');
-  const nextLabel = $derived(nextTheme === 'renew' ? 'Включить Renew' : 'Включить Renew Light');
+  import { oppositeTheme, themes, themeScheme } from '../theme/themes';
+
+  const nextTheme = $derived(oppositeTheme($settings.theme));
+  const nextLabel = $derived('Включить ' + themes.find((t) => t.id === nextTheme)?.label);
 
   const appWindow = isTauri() ? getCurrentWindow() : null;
   // A server name longer than the sidebar can hold moves up here, after
@@ -23,7 +25,7 @@
   );
   // Fallback for plain-browser dev; keep in sync with package.json /
   // tauri.conf.json version (getVersion() is authoritative under Tauri).
-  let appVersion = $state('0.4.4');
+  let appVersion = $state('0.5.0');
   let maximized = $state(false);
   // The X button asks first: hide to the tray (the old close behaviour)
   // or quit the app entirely.
@@ -81,7 +83,7 @@
 
   <div class="controls">
     <button title={nextLabel} aria-label={nextLabel} onclick={() => updateSettings({ theme: nextTheme })}>
-      <Icon name={nextTheme === 'renew' ? 'moon' : 'sun'} size={17} />
+      <Icon name={themeScheme(nextTheme) === 'dark' ? 'moon' : 'sun'} size={17} />
     </button>
     <button type="button" title="Свернуть" aria-label="Свернуть" onclick={minimize}>
       <Icon name="minimize" size={12} />
