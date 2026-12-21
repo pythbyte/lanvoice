@@ -1,6 +1,7 @@
 import { writable } from './store';
 import { MAX_STICKER_CHARS, safeSticker, safeStickerImage } from './safe';
 import type { StickerInfo } from './bindings';
+import { tr } from './i18n';
 
 /** One of the user's own sticker packs, kept locally (IndexedDB) whether
  * or not it is published to the room. Publishing mirrors it to the server
@@ -114,7 +115,7 @@ function sanitizePacks(parsed: unknown): LocalStickerPack[] {
       .slice(0, MAX_LOCAL_STICKERS);
     const pack: LocalStickerPack = {
       id: p.id,
-      name: typeof p.name === 'string' ? p.name.trim().slice(0, 48) || 'Пак' : 'Пак',
+      name: typeof p.name === 'string' ? p.name.trim().slice(0, 48) || tr('Пак') : tr('Пак'),
       stickers
     };
     if (
@@ -175,7 +176,7 @@ function updatePack(
 export function createLocalPack(name: string): LocalStickerPack {
   const pack: LocalStickerPack = {
     id: newId(),
-    name: name.trim().slice(0, 48) || 'Новый пак',
+    name: name.trim().slice(0, 48) || tr('Новый пак'),
     stickers: []
   };
   localStickerPacks.update((packs) => [...packs, pack]);
@@ -258,7 +259,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Не удалось открыть изображение'));
+    img.onerror = () => reject(new Error(tr('Не удалось открыть изображение')));
     img.src = src;
   });
 }
@@ -359,7 +360,7 @@ async function rasterize(
 function nameFromFile(name: string | undefined): string {
   const base = (name ?? '').split(/[\\/]/).pop() ?? '';
   const stem = base.replace(/\.[^.]+$/, '').trim();
-  return stem.slice(0, 48) || 'Стикер';
+  return stem.slice(0, 48) || tr('Стикер');
 }
 
 export interface StickerProcessOptions {

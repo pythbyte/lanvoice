@@ -2,6 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { register, unregisterAll } from '@tauri-apps/plugin-global-shortcut';
 import { ipc } from './ipc';
+import { tr } from './i18n';
 
 export interface Binding {
   combo: string;
@@ -28,8 +29,8 @@ export function isMouseCombo(combo: string): boolean {
 }
 
 export function formatCombo(combo: string): string {
-  if (!combo) return 'Не назначено';
-  if (MOUSE_LABELS[combo]) return MOUSE_LABELS[combo];
+  if (!combo) return tr('Не назначено');
+  if (MOUSE_LABELS[combo]) return tr(MOUSE_LABELS[combo]);
   return combo
     .replace(/Key([A-Z])/g, '$1')
     .replace(/Digit(\d)/g, '$1')

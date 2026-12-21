@@ -8,6 +8,7 @@
   } from '../core/media';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   // Avatar editing shared by the first-run wizard and Settings: clicking the
   // avatar (pencil badge) picks a file, then an inline crop panel (drag to
@@ -126,7 +127,7 @@
       if (await isAnimatedAvatarFile(file)) {
         const data = await encodeAnimatedAvatar(file);
         closeCrop();
-        applyAvatar(data, src ?? null, 'Анимированный аватар установлен');
+        applyAvatar(data, src ?? null, $tr('Анимированный аватар установлен'));
         return;
       }
       const loaded = await loadAvatarBitmap(file);
@@ -166,7 +167,7 @@
 
   function removeAvatar(): void {
     if (!src) return;
-    applyAvatar(null, src, 'Аватар удалён');
+    applyAvatar(null, src, $tr('Аватар удалён'));
   }
 
   function undo(): void {
@@ -193,7 +194,7 @@
       const data = encodeAvatarCrop(bitmap, { zoom, offsetX, offsetY });
       const previous = src ?? null;
       closeCrop();
-      applyAvatar(data, previous, 'Аватар изменён');
+      applyAvatar(data, previous, $tr('Аватар изменён'));
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
@@ -265,8 +266,8 @@
       <button
         type="button"
         class="avatar-button"
-        title="Изменить аватар"
-        aria-label="Изменить аватар"
+        title={$tr('Изменить аватар')}
+        aria-label={$tr('Изменить аватар')}
         onclick={openFile}
       >
         <Avatar {name} {src} {size} {speaking} />
@@ -276,20 +277,19 @@
     </div>
 
     <div class="avatar-side">
-      <span class="dim small-text">Нажмите на аватар, чтобы изменить</span>
+      <span class="dim small-text">{$tr('Нажмите на аватар, чтобы изменить')}</span>
       {#if src?.startsWith('data:image/gif')}
         <span class="dim small-text">
-          Анимированный аватар (GIF): кадрирование не применяется, картинка
-          вписывается по центру.
+          {$tr('Анимированный аватар (GIF): кадрирование не применяется, картинка вписывается по центру.')}
         </span>
       {/if}
       {#if src && !bitmap}
-        <button type="button" class="link-btn danger" onclick={removeAvatar}>Убрать аватар</button>
+        <button type="button" class="link-btn danger" onclick={removeAvatar}>{$tr('Убрать аватар')}</button>
       {/if}
       {#if showUndo && !bitmap}
         <span class="dim small-text">
           {undoText}.
-          <button type="button" class="link-btn" onclick={undo}>Отменить</button>
+          <button type="button" class="link-btn" onclick={undo}>{$tr('Отменить')}</button>
         </span>
       {/if}
       {#if error && !bitmap}
@@ -301,8 +301,8 @@
   {#if bitmap && sourceUrl}
     <div class="crop-panel panel">
       <div class="crop-head">
-        <b>Кадрирование аватара</b>
-        <span class="dim small-text">Перетаскивайте картинку и меняйте масштаб</span>
+        <b>{$tr('Кадрирование аватара')}</b>
+        <span class="dim small-text">{$tr('Перетаскивайте картинку и меняйте масштаб')}</span>
       </div>
       <div class="crop-body">
         <button
@@ -310,8 +310,8 @@
           class="crop-viewport"
           class:dragging
           bind:this={viewportEl}
-          aria-label="Кадрирование аватара: стрелки перемещают картинку, плюс и минус меняют масштаб"
-          title="Перетаскивайте картинку; стрелки — перемещение, +/− — масштаб"
+          aria-label={$tr('Кадрирование аватара: стрелки перемещают картинку, плюс и минус меняют масштаб')}
+          title={$tr('Перетаскивайте картинку; стрелки — перемещение, +/− — масштаб')}
           onkeydown={onViewportKey}
           onpointerdown={onPointerDown}
           onpointermove={onPointerMove}
@@ -322,7 +322,7 @@
           <img src={sourceUrl} alt="" draggable="false" style={imgStyle} />
         </button>
         <div class="crop-side">
-          <span class="dim small-text">Так будет видно в чате</span>
+          <span class="dim small-text">{$tr('Так будет видно в чате')}</span>
           <div class="mini-row">
             {#each [44, 28] as px (px)}
               <span class="mini" style:width={`${px}px`} style:height={`${px}px`}>
@@ -331,7 +331,7 @@
             {/each}
           </div>
           <label class="zoom">
-            <span class="dim small-text">Масштаб: {Math.round(zoom * 100)}%</span>
+            <span class="dim small-text">{$tr('Масштаб: {percent}%', { percent: Math.round(zoom * 100) })}</span>
             <input
               type="range"
               min="100"
@@ -341,7 +341,7 @@
               oninput={(e) => setZoom(Number(e.currentTarget.value) / 100)}
             />
           </label>
-          <span class="dim small-text">Колесо мыши над картинкой тоже меняет масштаб</span>
+          <span class="dim small-text">{$tr('Колесо мыши над картинкой тоже меняет масштаб')}</span>
         </div>
       </div>
       {#if error}
@@ -349,12 +349,12 @@
       {/if}
       <div class="crop-actions">
         <button class="btn small" onclick={resetCrop}>
-          <Icon name="refresh" size={14} />Сбросить
+          <Icon name="refresh" size={14} />{$tr('Сбросить')}
         </button>
         <span class="spacer"></span>
-        <button class="btn small" onclick={cancelCrop}>Отмена</button>
+        <button class="btn small" onclick={cancelCrop}>{$tr('Отмена')}</button>
         <button class="btn small primary" onclick={applyCrop}>
-          <Icon name="check" size={14} />Готово
+          <Icon name="check" size={14} />{$tr('Готово')}
         </button>
       </div>
     </div>

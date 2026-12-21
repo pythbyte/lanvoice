@@ -11,6 +11,7 @@
   } from '../core/stage';
   import { local, peers, session } from '../core/state';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   let { compact = false }: { compact?: boolean } = $props();
 
@@ -49,16 +50,16 @@
 </script>
 
 <div class="stage-controls" class:compact in:fade={{ duration: ms(200) }} out:fade={{ duration: ms(150) }}>
-  <div class="seg" role="group" aria-label="Режим раскладки сцены" style:--seg-i={modeIndex}>
+  <div class="seg" role="group" aria-label={$tr('Режим раскладки сцены')} style:--seg-i={modeIndex}>
     {#each modeButtons as b (b.mode)}
       <button
         class="seg-btn"
         class:active={mode === b.mode}
-        title={b.label}
+        title={$tr(b.label)}
         aria-pressed={mode === b.mode}
         onclick={() => setStageMode(b.mode)}
       >
-        <Icon name={b.icon} size={15} /><span>{b.label}</span>
+        <Icon name={b.icon} size={15} /><span>{$tr(b.label)}</span>
       </button>
     {/each}
   </div>
@@ -66,7 +67,7 @@
     <button
       class="tool-btn"
       class:active={snap}
-      title={snap ? 'Привязка включена — нажмите, чтобы выключить' : 'Включить привязку к краям и сетке 16 px'}
+      title={snap ? $tr('Привязка включена — нажмите, чтобы выключить') : $tr('Включить привязку к краям и сетке 16 px')}
       aria-pressed={snap}
       onclick={() => setStageSnap(!snap)}
     >
@@ -76,7 +77,7 @@
   <button
     class="tool-btn"
     class:active={$cinemaMode}
-    title={$cinemaMode ? 'Выйти из кинорежима' : 'Кинорежим: скрыть каналы и чат'}
+    title={$cinemaMode ? $tr('Выйти из кинорежима') : $tr('Кинорежим: скрыть каналы и чат')}
     aria-pressed={$cinemaMode}
     onclick={() => cinemaMode.set(!$cinemaMode)}
   >
@@ -86,8 +87,8 @@
     class="tool-btn exit-watch"
     disabled={!canExitStage}
     title={canExitStage
-      ? 'Выйти со сцены: прекратить просмотр и завершить свою трансляцию (экран и камеру)'
-      : 'Вы не смотрите трансляции и не раздаёте'}
+      ? $tr('Выйти со сцены: прекратить просмотр и завершить свою трансляцию (экран и камеру)')
+      : $tr('Вы не смотрите трансляции и не раздаёте')}
     onclick={exitStage}
   >
     <Icon name="leave" size={15} />

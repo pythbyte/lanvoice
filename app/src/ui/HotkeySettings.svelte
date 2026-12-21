@@ -5,6 +5,7 @@
   import { settings, type Settings } from '../core/settings';
   import { capturing } from '../core/state';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   // Global hotkey assignment (mute / deafen / overlay / push-to-talk),
   // shared by Settings -> Клавиши and the first-run wizard (step 2). Click
@@ -72,7 +73,7 @@
     if (!field) return;
     const clash = keyRows.find((r) => r.field !== field && $settings[r.field] === combo);
     if (clash) {
-      keyError = `${formatCombo(combo)} уже назначено: ${clash.label}`;
+      keyError = $tr('{combo} уже назначено: {label}', { combo: formatCombo(combo), label: $tr(clash.label) });
       setCapturing(null);
       return;
     }
@@ -103,14 +104,13 @@
 <div class="hotkeys">
   {#if showHints}
     <div class="dim small-text">
-      Работают глобально, даже когда окно не в фокусе. Для мыши доступны средняя кнопка и боковые
-      кнопки «назад» и «вперёд». Нажмите на назначение, затем нужную клавишу или кнопку мыши.
+      {$tr('Работают глобально, даже когда окно не в фокусе. Для мыши доступны средняя кнопка и боковые кнопки «назад» и «вперёд». Нажмите на назначение, затем нужную клавишу или кнопку мыши.')}
     </div>
   {/if}
 
   {#each keyRows as row (row.field)}
     <div class="row keyrow">
-      <span>{row.label}</span>
+      <span>{$tr(row.label)}</span>
       <span class="keyctl">
         <button
           class="btn small"
@@ -120,10 +120,10 @@
             setCapturing(capturingField === row.field ? null : row.field);
           }}
         >
-          {capturingField === row.field ? 'Нажмите клавишу…' : formatCombo($settings[row.field])}
+          {capturingField === row.field ? $tr('Нажмите клавишу…') : formatCombo($settings[row.field])}
         </button>
         {#if $settings[row.field] && capturingField !== row.field}
-          <button class="btn small" title="Сбросить" onclick={() => clearKey(row.field)}>
+          <button class="btn small" title={$tr('Сбросить')} onclick={() => clearKey(row.field)}>
             <Icon name="close" size={12} />
           </button>
         {/if}
@@ -132,13 +132,13 @@
   {/each}
 
   {#if showHints && capturingField}
-    <div class="dim small-text">Esc — отмена.</div>
+    <div class="dim small-text">{$tr('Esc — отмена.')}</div>
   {/if}
   {#if keyError}
     <div class="error small-text">{keyError}</div>
   {/if}
   {#if showHints && $settings.micMode !== 'ptt'}
-    <div class="dim small-text">Push-to-talk действует в режиме «Push-to-talk».</div>
+    <div class="dim small-text">{$tr('Push-to-talk действует в режиме «Push-to-talk».')}</div>
   {/if}
 </div>
 

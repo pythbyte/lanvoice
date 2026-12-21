@@ -5,6 +5,7 @@ import { safeAvatar, safeFontFamily } from './safe';
 import { isThemeId, type ThemeId } from '../theme/themes';
 import { writable } from './store';
 import { debugKeyPresent } from './debug';
+import { DEFAULT_LOCALE, detectLocale, isLocale, setLocale, type Locale } from './i18n';
 
 export type MicMode = 'ptt' | 'voice';
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
@@ -12,6 +13,7 @@ export type StreamHint = 'motion' | 'detail';
 export type OverlayPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface Settings {
+  language: Locale;
   name: string;
   avatar: string | null;
   about: string;
@@ -130,6 +132,7 @@ export const screenPresets: Record<
 };
 
 const defaults: Settings = {
+  language: DEFAULT_LOCALE,
   name: 'User',
   avatar: null,
   about: '',
@@ -210,6 +213,7 @@ function load(): Settings {
     // first-run flow entirely; only a truly fresh profile sees it.
     const migrated = Object.keys(raw).length > 0;
     const merged: Settings = {
+      language: isLocale(raw.language) ? raw.language : migrated ? DEFAULT_LOCALE : detectLocale(),
       name: str('name'),
       avatar: safeAvatar(raw.avatar),
       about: str('about'),
@@ -358,6 +362,7 @@ export function adaptCameraBitrate(bitrate: number, level: number): number {
 export const settings = writable<Settings>(load());
 
 settings.subscribe((value) => {
+  setLocale(value.language);
   try {
     localStorage.setItem(KEY, JSON.stringify(value));
   } catch {

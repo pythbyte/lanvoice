@@ -2,6 +2,7 @@ import type { MusicState } from './bindings';
 import { ipc } from './ipc';
 import { experimentalFeaturesEnabled, settings } from './settings';
 import { musicPlayerDiag, type MusicPlayerDiag } from './state';
+import { tr } from './i18n';
 
 /**
  * Local synchronized playback for the shared music queue.
@@ -259,7 +260,7 @@ function onStreamError(): void {
   streamFailed = true;
   setDiag({ state: -1, ready: false, error: 1 });
   handlers?.onError(
-    'Не удалось воспроизвести аудиопоток (ссылка устарела или инстанс недоступен). Автор или администратор может пропустить трек.'
+    tr('Не удалось воспроизвести аудиопоток (ссылка устарела или инстанс недоступен). Автор или администратор может пропустить трек.')
   );
 }
 
@@ -308,7 +309,7 @@ async function loadCurrent(gen: number): Promise<void> {
     streamFailed = true;
     setDiag({ api: 'ошибка загрузки', ready: false, state: -1, error: 1 });
     handlers?.onError(
-      `Не удалось получить аудиопоток: ${e instanceof Error ? e.message : String(e)}`
+      tr('Не удалось получить аудиопоток: {error}', { error: e instanceof Error ? e.message : String(e) })
     );
     return;
   }

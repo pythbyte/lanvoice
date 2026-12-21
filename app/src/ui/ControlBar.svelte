@@ -29,6 +29,7 @@
   import LeaveDialog from './LeaveDialog.svelte';
   import StageControls from './StageControls.svelte';
   import { ms } from './motion';
+  import { tr } from '../core/i18n';
 
   let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
@@ -103,7 +104,7 @@
 
 <div class="bar" class:has-stage={$stageVisible} class:narrow={width < ($stageVisible ? 1120 : 770)}
   class:tiny={width < 590} class:stacked={width < 810} bind:clientWidth={width}>
-  <button class="profile" title="Настройки профиля" onclick={() => onsettings(true)}>
+  <button class="profile" title={$tr('Настройки профиля')} onclick={() => onsettings(true)}>
     <Avatar name={$session.meName} src={$settings.avatar} speaking={$local.speaking} size={36} />
     <strong>{$session.meName}</strong>
   </button>
@@ -112,15 +113,15 @@
       class="icon-btn"
       class:danger={micOff}
       aria-pressed={micOff}
-      title={$session.serverMuted ? 'Микрофон отключён администратором' : !$local.micAvailable ? 'Нет микрофона' : 'Микрофон'}
+      title={$session.serverMuted ? $tr('Микрофон отключён администратором') : !$local.micAvailable ? $tr('Нет микрофона') : $tr('Микрофон')}
       onclick={toggleMute}
     >
       {#key micOff}<span class="swap"><Icon name={micOff ? 'mic-off' : 'mic'} size={20} /></span>{/key}
     </button>
-    <button class="icon-btn" class:danger={$local.deafened} aria-pressed={$local.deafened} title="Звук" onclick={toggleDeafen}>
+    <button class="icon-btn" class:danger={$local.deafened} aria-pressed={$local.deafened} title={$tr('Звук')} onclick={toggleDeafen}>
       {#key $local.deafened}<span class="swap"><Icon name={$local.deafened ? 'headphones-off' : 'headphones'} size={20} /></span>{/key}
     </button>
-    <button class="icon-btn" class:active={$local.cam !== null} class:live={$local.cam !== null} aria-pressed={$local.cam !== null} title="Камера" onclick={toggleCamera}>
+    <button class="icon-btn" class:active={$local.cam !== null} class:live={$local.cam !== null} aria-pressed={$local.cam !== null} title={$tr('Камера')} onclick={toggleCamera}>
       {#key !!$local.cam}<span class="swap"><Icon name={$local.cam ? 'camera' : 'camera-off'} size={20} /></span>{/key}
     </button>
 
@@ -131,7 +132,7 @@
         class:live={$local.screen !== null}
         class:armed={showStreamMenu}
         aria-pressed={$local.screen !== null}
-        title="Демонстрация экрана"
+        title={$tr('Демонстрация экрана')}
         onclick={onScreenButton}
       >
         {#key !!$local.screen}<span class="swap"><Icon name={$local.screen ? 'monitor' : 'monitor-off'} size={20} /></span>{/key}
@@ -143,7 +144,7 @@
           in:fly={{ y: 14, duration: ms(240), easing: cubicOut }}
           out:fade={{ duration: ms(130) }}
           role="dialog"
-          aria-label="Настройки трансляции экрана"
+          aria-label={$tr('Настройки трансляции экрана')}
           tabindex="-1"
           onpointerdown={(e) => e.stopPropagation()}
           onclick={(e) => e.stopPropagation()}
@@ -152,20 +153,20 @@
           }}
         >
           <div class="win-scroll stack">
-          <div class="pop-title">Трансляция экрана</div>
+          <div class="pop-title">{$tr('Трансляция экрана')}</div>
 
           <label>
-            <span class="dim">Качество трансляции экрана</span>
+            <span class="dim">{$tr('Качество трансляции экрана')}</span>
             <select class="input" value={$settings.screenPreset} onchange={(e) => setPreset(e.currentTarget.value as QualityPreset)}>
               {#each Object.entries(screenPresets) as [id, p] (id)}
-                <option value={id}>{p.label} — {p.height}p, {p.fps} к/с</option>
+                <option value={id}>{$tr('{label} — {height}p, {fps} к/с', { label: $tr(p.label), height: p.height, fps: p.fps })}</option>
               {/each}
-              <option value="custom">Свои настройки</option>
+              <option value="custom">{$tr('Свои настройки')}</option>
             </select>
           </label>
 
           <label>
-            <span class="dim">Битрейт: {($settings.screenBitrate / 1000).toFixed(1)} Мбит/с</span>
+            <span class="dim">{$tr('Битрейт: {mbps} Мбит/с', { mbps: ($settings.screenBitrate / 1000).toFixed(1) })}</span>
             <input
               type="range"
               min="500"
@@ -178,43 +179,43 @@
 
           {#if $settings.screenPreset === 'custom'}
             <label>
-              <span class="dim">Разрешение</span>
+              <span class="dim">{$tr('Разрешение')}</span>
               <select class="input" value={$settings.screenHeight} onchange={(e) => updateSettings({ screenHeight: Number(e.currentTarget.value) })}>
                 <option value={360}>360p</option>
                 <option value={480}>480p</option>
                 <option value={720}>720p</option>
                 <option value={1080}>1080p</option>
                 <option value={1440}>1440p</option>
-                <option value={0}>Как на экране</option>
+                <option value={0}>{$tr('Как на экране')}</option>
               </select>
             </label>
             <label>
-              <span class="dim">Частота кадров</span>
+              <span class="dim">{$tr('Частота кадров')}</span>
               <select class="input" value={$settings.screenFps} onchange={(e) => updateSettings({ screenFps: Number(e.currentTarget.value) })}>
-                <option value={5}>5 к/с</option>
-                <option value={15}>15 к/с</option>
-                <option value={30}>30 к/с</option>
-                <option value={60}>60 к/с</option>
+                <option value={5}>{$tr('5 к/с')}</option>
+                <option value={15}>{$tr('15 к/с')}</option>
+                <option value={30}>{$tr('30 к/с')}</option>
+                <option value={60}>{$tr('60 к/с')}</option>
               </select>
             </label>
           {/if}
 
           <label>
-            <span class="dim">Приоритет</span>
+            <span class="dim">{$tr('Приоритет')}</span>
             <select class="input" value={$settings.screenHint} onchange={(e) => updateSettings({ screenHint: e.currentTarget.value as Settings['screenHint'] })}>
-              <option value="motion">Плавность (игры, видео)</option>
-              <option value="detail">Чёткость (текст, код)</option>
+              <option value="motion">{$tr('Плавность (игры, видео)')}</option>
+              <option value="detail">{$tr('Чёткость (текст, код)')}</option>
             </select>
           </label>
 
           <label class="check">
             <input type="checkbox" checked={$settings.screenAudio} onchange={(e) => updateSettings({ screenAudio: e.currentTarget.checked })} />
-            Системный звук в трансляции экрана
+            {$tr('Системный звук в трансляции экрана')}
           </label>
 
           <div class="pop-actions">
-            <button class="btn small" onclick={() => (showStreamMenu = false)}>Отмена</button>
-            <button class="btn small primary" onclick={startStream}>Начать трансляцию</button>
+            <button class="btn small" onclick={() => (showStreamMenu = false)}>{$tr('Отмена')}</button>
+            <button class="btn small primary" onclick={startStream}>{$tr('Начать трансляцию')}</button>
           </div>
           </div>
         </div>
@@ -228,7 +229,7 @@
     {/if}
   </div>
 
-  <button class="icon-btn mixer" title="Микшер" aria-label="Микшер" onclick={() => (showMixer = true)}>
+  <button class="icon-btn mixer" title={$tr('Микшер')} aria-label={$tr('Микшер')} onclick={() => (showMixer = true)}>
     <Icon name="mixer" size={20} />
   </button>
 
@@ -237,7 +238,7 @@
       class="icon-btn"
       class:active={$settings.overlayEnabled}
       aria-pressed={$settings.overlayEnabled}
-      title={`Оверлей участников поверх других окон${$settings.overlayKey ? ` (${formatCombo($settings.overlayKey)})` : ''} (настройка позиции и клавиши — в Настройках)`}
+      title={$settings.overlayKey ? $tr('Оверлей участников поверх других окон ({combo}) (настройка позиции и клавиши — в Настройках)', { combo: formatCombo($settings.overlayKey) }) : $tr('Оверлей участников поверх других окон (настройка позиции и клавиши — в Настройках)')}
       onclick={toggleOverlay}
     >
       <Icon name="pin" size={20} />
@@ -248,12 +249,12 @@
         class:active={musicActive}
         class:live={musicPlaying}
         aria-pressed={musicActive}
-        title="Музыка канала — очередь и прослушивание"
+        title={$tr('Музыка канала — очередь и прослушивание')}
         onclick={toggleMusicPanel}><Icon name="music" size={20} /></button>
     {/if}
-    <button class="icon-btn" title="Настройки" onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
-    <button class="icon-btn danger leave-btn" title="Выйти" onclick={() => (showLeaveDialog = true)}>
-      <Icon name="phone" size={19} /><span>Выйти</span>
+    <button class="icon-btn" title={$tr('Настройки')} onclick={() => onsettings()}><Icon name="settings" size={20} /></button>
+    <button class="icon-btn danger leave-btn" title={$tr('Выйти')} onclick={() => (showLeaveDialog = true)}>
+      <Icon name="phone" size={19} /><span>{$tr('Выйти')}</span>
     </button>
   </div>
 </div>

@@ -1,4 +1,5 @@
 import { ipc, type DownloadOutcome } from './ipc';
+import { tr } from './i18n';
 
 const FRAME_PAYLOAD = 64 * 1024;
 const READ_BLOCK = 1024 * 1024;
@@ -106,7 +107,7 @@ export function attachFileChannel(peerId: string, dc: RTCDataChannel): void {
   dc.onclose = () => {
     if (channels.get(peerId) === dc) channels.delete(peerId);
     for (const rx of [...receiving.values()]) {
-      if (rx.dc === dc) failReceive(rx, new Error('Соединение с отправителем потеряно'));
+      if (rx.dc === dc) failReceive(rx, new Error(tr('Соединение с отправителем потеряно')));
     }
     for (const [key, st] of serving) {
       if (key.startsWith(`${peerId}:`)) {
@@ -126,7 +127,7 @@ async function waitChannel(peerId: string, id: string): Promise<RTCDataChannel> 
     if (dc && dc.readyState === 'open') return dc;
     if (Date.now() > deadline) {
       throw new Error(
-        'Нет прямого соединения с отправителем. Передача файлов онлайн работает, когда вы с ним в одном канале.'
+        tr('Нет прямого соединения с отправителем. Передача файлов онлайн работает, когда вы с ним в одном канале.')
       );
     }
     await new Promise((r) => window.setTimeout(r, 150));
@@ -171,7 +172,7 @@ function onControl(peerId: string, dc: RTCDataChannel, msg: Record<string, unkno
     case 'err': {
       const rx = receiving.get(id);
       if (rx && rx.peerId === peerId && rx.seq === Number(msg.seq)) {
-        failReceive(rx, new Error(typeof msg.m === 'string' ? msg.m : 'Ошибка отправителя'));
+        failReceive(rx, new Error(typeof msg.m === 'string' ? msg.m : tr('Ошибка отправителя')));
       }
       break;
     }
@@ -216,7 +217,7 @@ async function serve(
   try {
     const size = await ipc.p2pShareSize(id);
     if (!Number.isFinite(offset) || offset < 0 || offset > size) {
-      throw new Error('Некорректная позиция докачки');
+      throw new Error(tr('Некорректная позиция докачки'));
     }
     sendControl(dc, { t: 'meta', id, seq, size, offset });
     const header = new Uint8Array(HEADER_BYTES);
@@ -225,7 +226,7 @@ async function serve(
     let pos = offset;
     while (pos < size && !st.stopped && dc.readyState === 'open') {
       const block = new Uint8Array(await ipc.p2pReadShare(id, pos, READ_BLOCK));
-      if (block.length === 0) throw new Error('Файл изменился или стал недоступен');
+      if (block.length === 0) throw new Error(tr('Файл изменился или стал недоступен'));
       for (let i = 0; i < block.length; i += FRAME_PAYLOAD) {
         while (
           !st.stopped &&
@@ -254,7 +255,7 @@ async function serve(
 function armIdle(rx: ReceiveState): void {
   window.clearTimeout(rx.idleTimer);
   rx.idleTimer = window.setTimeout(() => {
-    failReceive(rx, new Error('Отправитель не отвечает'));
+    failReceive(rx, new Error(tr('Отправитель не отвечает')));
   }, IDLE_TIMEOUT_MS);
 }
 
@@ -273,7 +274,7 @@ function failReceive(rx: ReceiveState, err: Error): void {
 
 function onMeta(rx: ReceiveState, size: number, offset: number): void {
   if (rx.expectedSize > 0 && size !== rx.expectedSize) {
-    failReceive(rx, new Error('Размер файла у отправителя изменился'));
+    failReceive(rx, new Error(tr('Размер файла у отправителя изменился')));
     return;
   }
   rx.expectedSize = size;
@@ -367,8 +368,8 @@ export async function p2pDownload(
   t: { id: string; from: string; name: string; size: number; hash: string },
   onProgress: (received: number, total: number) => void
 ): Promise<DownloadOutcome> {
-  if (!isToken(t.id)) throw new Error('Некорректный идентификатор загрузки');
-  if (receiving.has(t.id) || starting.has(t.id)) throw new Error('Загрузка уже идёт');
+  if (!isToken(t.id)) throw new Error(tr('Некорректный идентификатор загрузки'));
+  if (receiving.has(t.id) || starting.has(t.id)) throw new Error(tr('Загрузка уже идёт'));
   starting.add(t.id);
   try {
     const dc = await waitChannel(t.from, t.id);
@@ -402,7 +403,7 @@ export async function p2pDownload(
       startFlags.delete(t.id);
       armIdle(rx);
       if (t.size > 0 && offset > t.size) {
-        failReceive(rx, new Error('Локальный файл докачки больше оригинала, отмените и начните заново'));
+        failReceive(rx, new Error(tr('Локальный файл докачки больше оригинала, отмените и начните заново')));
         return;
       }
       sendControl(dc, { t: 'get', id: t.id, seq: rx.seq, offset });

@@ -5,6 +5,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let { onclose }: { onclose: () => void } = $props();
   let dialog: HTMLDialogElement;
@@ -26,15 +27,15 @@
   <div class="win-scroll">
   <header>
     <Icon name="mixer" size={22}/>
-    <h2 id="mixer-title">Микшер</h2>
+    <h2 id="mixer-title">{$tr('Микшер')}</h2>
     <DialogCloseButton onclick={() => dialog.close()} />
   </header>
-  <p>Громкость в ваших наушниках. Изменения сохраняются для каждого участника.</p>
+  <p>{$tr('Громкость в ваших наушниках. Изменения сохраняются для каждого участника.')}</p>
   {#if members.length}
     <div class="presets">
-      <button class="btn small" disabled={!hasScreen} title="Голос 100%, экран 25%" onclick={() => preset(1, 0.25)}>Слышать голос</button>
-      <button class="btn small" disabled={!hasScreen} title="Голос 65%, экран 100%" onclick={() => preset(0.65, 1)}>Слышать эфир</button>
-      <button class="btn small" onclick={() => preset(1, 1)}>Всё на 100%</button>
+      <button class="btn small" disabled={!hasScreen} title={$tr('Голос 100%, экран 25%')} onclick={() => preset(1, 0.25)}>{$tr('Слышать голос')}</button>
+      <button class="btn small" disabled={!hasScreen} title={$tr('Голос 65%, экран 100%')} onclick={() => preset(0.65, 1)}>{$tr('Слышать эфир')}</button>
+      <button class="btn small" onclick={() => preset(1, 1)}>{$tr('Всё на 100%')}</button>
     </div>
   {/if}
   <section>
@@ -43,23 +44,23 @@
         <div class="person">
           <Avatar name={p.name} src={p.avatar} speaking={p.speaking} size={30} />
           <strong>{p.name}</strong>
-          {#if p.localMuted}<small>Звук отключён у вас</small>{/if}
+          {#if p.localMuted}<small>{$tr('Звук отключён у вас')}</small>{/if}
         </div>
-        <label>Голос
-          <input type="range" min="0" max="2" step="0.05" value={p.volume} aria-label={'Голос · ' + p.name}
+        <label>{$tr('Голос')}
+          <input type="range" min="0" max="2" step="0.05" value={p.volume} aria-label={$tr('Голос · {name}', { name: p.name })}
             oninput={(e) => setVolume(p.id, e.currentTarget.valueAsNumber)} />
           <span>{Math.round(p.volume * 100)}%</span>
         </label>
         {#if p.state.screen}
-          <label class="screen">Экран
-            <input type="range" min="0" max="2" step="0.05" value={p.screenVolume} aria-label={'Экран · ' + p.name}
+          <label class="screen">{$tr('Экран')}
+            <input type="range" min="0" max="2" step="0.05" value={p.screenVolume} aria-label={$tr('Экран · {name}', { name: p.name })}
               oninput={(e) => setScreenVolume(p.id, e.currentTarget.valueAsNumber)} />
             <span>{Math.round(p.screenVolume * 100)}%</span>
           </label>
         {/if}
       </article>
     {:else}
-      <p>Здесь появятся регуляторы, когда в канал войдёт кто-нибудь ещё.</p>
+      <p>{$tr('Здесь появятся регуляторы, когда в канал войдёт кто-нибудь ещё.')}</p>
     {/each}
   </section>
   </div>

@@ -1,4 +1,5 @@
 import type { ScreenQuality, Settings } from './settings';
+import { tr, trMessage } from './i18n';
 
 export interface Devices {
   mics: MediaDeviceInfo[];
@@ -27,7 +28,7 @@ export async function acquireMic(s: Settings): Promise<MediaStream> {
     return await navigator.mediaDevices.getUserMedia(build(s.micId));
   } catch (e) {
     if (e instanceof DOMException && e.name === 'OverconstrainedError') {
-      throw new DOMException('Выбранный микрофон недоступен', 'OverconstrainedError');
+      throw new DOMException(tr('Выбранный микрофон недоступен'), 'OverconstrainedError');
     }
     throw e;
   }
@@ -48,7 +49,7 @@ export async function acquireCamera(s: Settings): Promise<MediaStream> {
     return await navigator.mediaDevices.getUserMedia(build(s.cameraId));
   } catch (e) {
     if (e instanceof DOMException && e.name === 'OverconstrainedError') {
-      throw new DOMException('Выбранная камера недоступна', 'OverconstrainedError');
+      throw new DOMException(tr('Выбранная камера недоступна'), 'OverconstrainedError');
     }
     throw e;
   }
@@ -131,7 +132,7 @@ export function encodeAvatarCrop(bitmap: ImageBitmap, crop: AvatarCrop): string 
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas недоступен');
+  if (!ctx) throw new Error(tr('Canvas недоступен'));
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(bitmap, centerX - half, centerY - half, side, side, 0, 0, size, size);
   for (const quality of [0.85, 0.7, 0.5, 0.35]) {
@@ -139,7 +140,7 @@ export function encodeAvatarCrop(bitmap: ImageBitmap, crop: AvatarCrop): string 
     if (!data.startsWith('data:image/webp')) data = canvas.toDataURL('image/jpeg', quality);
     if (data.length <= 55_000) return data;
   }
-  throw new Error('Изображение слишком сложное, выберите другое');
+  throw new Error(tr('Изображение слишком сложное, выберите другое'));
 }
 
 /** Sniff an avatar candidate file's header (first chunk only — no
@@ -214,10 +215,10 @@ export async function encodeAnimatedAvatar(file: File): Promise<string> {
   const sniffed = await sniffAvatarAnimation(file);
   const checkDims = (width: number, height: number): void => {
     if (width > 1024 || height > 1024) {
-      throw new Error('Анимированная аватарка слишком большая (максимум 1024×1024) — обрежьте файл заранее');
+      throw new Error(tr('Анимированная аватарка слишком большая (максимум 1024×1024) — обрежьте файл заранее'));
     }
     if (width < 16 || height < 16) {
-      throw new Error('Анимированная аватарка слишком маленькая (минимум 16×16)');
+      throw new Error(tr('Анимированная аватарка слишком маленькая (минимум 16×16)'));
     }
   };
   if (sniffed.width !== undefined && sniffed.height !== undefined) {
@@ -226,7 +227,7 @@ export async function encodeAnimatedAvatar(file: File): Promise<string> {
   if (file.size > 41_500) {
     // 55_000 data-URL chars ≈ 41.2K raw bytes; reject before decoding
     // or reading the whole file into a data-URL.
-    throw new Error('Анимированный файл слишком большой для аватарки (нужен GIF/WebP до ~40 КБ) — сожмите его заранее');
+    throw new Error(tr('Анимированный файл слишком большой для аватарки (нужен GIF/WebP до ~40 КБ) — сожмите его заранее'));
   }
   // Dimensions not declared in the header (or to prove the file
   // actually decodes): one bitmap decode, first frame only.
@@ -239,11 +240,11 @@ export async function encodeAnimatedAvatar(file: File): Promise<string> {
   const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+    reader.onerror = () => reject(new Error(tr('Не удалось прочитать файл')));
     reader.readAsDataURL(file);
   });
   if (data.length > 55_000) {
-    throw new Error('Анимированный файл слишком большой для аватарки (нужен GIF/WebP до ~40 КБ) — сожмите его заранее');
+    throw new Error(tr('Анимированный файл слишком большой для аватарки (нужен GIF/WebP до ~40 КБ) — сожмите его заранее'));
   }
   return data;
 }
@@ -274,6 +275,6 @@ export function stopStream(stream: MediaStream | null): void {
 
 export function errorText(e: unknown): string {
   if (e instanceof DOMException) return `${e.name}: ${e.message}`;
-  if (e instanceof Error) return e.message;
-  return String(e);
+  if (e instanceof Error) return trMessage(e.message);
+  return trMessage(String(e));
 }

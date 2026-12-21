@@ -5,6 +5,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import TileContextMenu from './TileContextMenu.svelte';
+  import { tr } from '../core/i18n';
 
   // Fullscreen itself is managed by Stage (one fullscreen container with a
   // main window and a strip). This component only reports intent:
@@ -106,7 +107,7 @@
   const shownViewers = $derived(viewers.slice(0, VIEWER_MAX));
   const extraViewers = $derived(Math.max(0, viewers.length - VIEWER_MAX));
   const viewersTitle = $derived(
-    viewers.length ? `Смотрят: ${viewers.map((v) => v.name).join(', ')}` : ''
+    viewers.length ? $tr('Смотрят: {names}', { names: viewers.map((v) => v.name).join(', ') }) : ''
   );
 
   $effect(() => {
@@ -211,17 +212,17 @@
           <span>{Math.round(volume * 100)}%</span>
         </label>
       {/if}
-      <button class="exit" title="Картинка в картинке" onclick={onPip}>
+      <button class="exit" title={$tr('Картинка в картинке')} onclick={onPip}>
         <Icon name="pip" size={16} />
       </button>
-      <button class="exit" title="Выйти из полноэкранного режима" onclick={() => onFullscreen?.()}>
-        <Icon name="fullscreen-exit" size={16} />Выйти
+      <button class="exit" title={$tr('Выйти из полноэкранного режима')} onclick={() => onFullscreen?.()}>
+        <Icon name="fullscreen-exit" size={16} />{$tr('Выйти')}
       </button>
     </div>
   {:else if onMinimize && !frameless}
     <button
       class="fs-btn min-btn"
-      title="Свернуть (отписаться от потока)"
+      title={$tr('Свернуть (отписаться от потока)')}
       onclick={(e) => {
         e.stopPropagation();
         onMinimize();
@@ -233,7 +234,7 @@
     {#if onFullscreen}
       <button
         class="fs-btn"
-        title="Во весь экран"
+        title={$tr('Во весь экран')}
         onclick={(e) => {
           e.stopPropagation();
           onFullscreen();
@@ -246,7 +247,7 @@
   {:else if onFullscreen && !frameless}
     <button
       class="fs-btn"
-      title="Во весь экран"
+      title={$tr('Во весь экран')}
       onclick={(e) => {
         e.stopPropagation();
         onFullscreen();

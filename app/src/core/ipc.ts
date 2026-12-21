@@ -2,6 +2,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Envelope, FileOffer, Message } from './bindings';
 import { createFrameReader, sendOverChannel } from './dcframe';
+import { tr } from './i18n';
+
+export interface TrayLabels {
+  show: string;
+  mic: string;
+  sound: string;
+  quit: string;
+  unread: string;
+  noticeTitle: string;
+  noticeBody: string;
+}
 
 export interface FileProgress {
   id: string;
@@ -187,7 +198,7 @@ export const ipc = {
     const text = JSON.stringify({ v: PROTOCOL_VERSION, ...msg });
     if (p2pDc) {
       if (p2pDc.readyState !== 'open') {
-        return Promise.reject(new Error('P2P-канал закрыт'));
+        return Promise.reject(new Error(tr('P2P-канал закрыт')));
       }
       return sendOverChannel(p2pDc, text);
     }
@@ -234,8 +245,13 @@ export const ipc = {
   ytAudioUrl: (videoId: string) => invoke<YtAudioStream>('yt_audio_url', { videoId }),
   /** Pre-download the yt-dlp extractor at app start (no-op when cached). */
   ytWarmup: () => invoke<void>('yt_warmup'),
-  setTrayState: (muted: boolean, deafened: boolean, enabled: boolean, unreadCount: number) =>
-    invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount }),
+  setTrayState: (
+    muted: boolean,
+    deafened: boolean,
+    enabled: boolean,
+    unreadCount: number,
+    labels: TrayLabels
+  ) => invoke<void>('set_tray_state', { muted, deafened, enabled, unread: unreadCount, labels }),
   setTrayIconColor: (accent: string) => invoke<void>('set_tray_icon_color', { accent }),
   // Overlay window control (Rust-side: positioning/click-through/no-activate
   // show — see src-tauri/src/overlay.rs). Size is logical px.

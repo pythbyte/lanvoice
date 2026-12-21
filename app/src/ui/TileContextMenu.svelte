@@ -4,6 +4,7 @@
   import { ms } from './motion';
   import type { StreamKind } from '../core/stage';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   /**
    * Right-click menu for a live remote tile, shared by every stage mode
@@ -66,14 +67,14 @@
     }}
   >
     <Icon name="eye-off" size={15} />{kind === 'cam'
-      ? 'Прекратить смотреть камеру'
-      : 'Прекратить смотреть экран'}
+      ? $tr('Прекратить смотреть камеру')
+      : $tr('Прекратить смотреть экран')}
   </button>
   {#if showVolume}
     <div class="tile-menu-vol">
       <div class="vrow">
         <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={15} />
-        <span>Громкость экрана</span>
+        <span>{$tr('Громкость экрана')}</span>
         <span class="dim pct">{Math.round(volume * 100)}%</span>
       </div>
       <input

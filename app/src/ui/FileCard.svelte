@@ -12,6 +12,7 @@
   import Icon from './Icon.svelte';
   import ImageMessage from './ImageMessage.svelte';
   import { formatSize, formatTime } from './format';
+  import { tr } from '../core/i18n';
 
   let { transfer }: { transfer: Transfer } = $props();
 
@@ -36,13 +37,13 @@
   const isImage = $derived(/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(transfer.name));
   const statusText = $derived(
     transfer.status === 'cancelled'
-      ? 'Отменено'
+      ? $tr('Отменено')
       : transfer.status === 'declined'
         ? transfer.direction === 'in'
-          ? 'Отклонено'
-          : 'Получатель отклонил'
+          ? $tr('Отклонено')
+          : $tr('Получатель отклонил')
         : transfer.status === 'revoked'
-          ? 'Доступ отозван'
+          ? $tr('Доступ отозван')
           : ''
   );
 </script>
@@ -56,40 +57,40 @@
         <Icon name="image" size={28} />
         {#if transfer.status === 'preparing'}
           <progress max="1"></progress>
-          <span>Подготовка изображения…</span>
+          <span>{$tr('Подготовка изображения…')}</span>
         {:else if transfer.status === 'queued'}
-          <span>В очереди…</span>
-          <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+          <span>{$tr('В очереди…')}</span>
+          <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>{$tr('Отменить')}</button>
         {:else if transfer.status === 'downloading'}
           <progress max={transfer.size || 1} value={transfer.received}></progress>
-          <span>{connecting ? 'Подключение…' : `Загрузка · ${percent}%`}</span>
+          <span>{connecting ? $tr('Подключение…') : $tr('Загрузка · {percent}%', { percent })}</span>
           <span class="placeholder-actions">
             <button class="btn small" onclick={() => void pauseDownload(transfer.id)}>
-              <Icon name="pause" size={13} />Пауза
+              <Icon name="pause" size={13} />{$tr('Пауза')}
             </button>
-            <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+            <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>{$tr('Отменить')}</button>
           </span>
         {:else if transfer.status === 'paused'}
-          <span>Пауза · {percent}%</span>
+          <span>{$tr('Пауза · {percent}%', { percent })}</span>
           <span class="placeholder-actions">
             <button class="btn small primary" onclick={() => download(transfer.id)}>
-              <Icon name="play" size={13} />Продолжить
+              <Icon name="play" size={13} />{$tr('Продолжить')}
             </button>
-            <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+            <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>{$tr('Отменить')}</button>
           </span>
         {:else if transfer.status === 'error'}
           <span class="error">{transfer.error}</span>
           {#if transfer.direction === 'in'}
             <span class="placeholder-actions">
               <button class="btn small" onclick={() => download(transfer.id)}>
-                <Icon name="download" size={13} />{transfer.received > 0 ? 'Продолжить' : 'Скачать'}
+                <Icon name="download" size={13} />{transfer.received > 0 ? $tr('Продолжить') : $tr('Скачать')}
               </button>
-              <button class="btn small" onclick={() => rejectOffer(transfer.id)}>Отклонить</button>
+              <button class="btn small" onclick={() => rejectOffer(transfer.id)}>{$tr('Отклонить')}</button>
             </span>
           {/if}
         {:else if transfer.status === 'offered' && transfer.direction === 'in'}
           <button class="btn small primary" onclick={() => download(transfer.id)}>
-            <Icon name="download" size={13} />Показать изображение
+            <Icon name="download" size={13} />{$tr('Показать изображение')}
           </button>
         {:else}
           <span>{statusText}</span>
@@ -97,7 +98,7 @@
       </div>
     {/if}
     <div class="image-meta dim">
-      {#if transfer.direction === 'out'}{transfer.to ? `Вы → ${transfer.toName}` : 'Вы'}{:else}{transfer.fromName}{transfer.to ? ' · лично вам' : ''}{/if}
+      {#if transfer.direction === 'out'}{transfer.to ? $tr('Вы → {toName}', { toName: transfer.toName }) : $tr('Вы')}{:else}{transfer.fromName}{transfer.to ? $tr(' · лично вам') : ''}{/if}
       · {formatTime(transfer.ts)}{#if statusText} · {statusText}{/if}
     </div>
   </div>
@@ -108,7 +109,7 @@
     <div class="info">
       <div class="title" title={transfer.name}>{transfer.name}</div>
       <div class="dim sub">
-        {#if transfer.direction === 'out'}{transfer.to ? `Вы → ${transfer.toName}` : 'Вы раздаёте'}{:else}{transfer.fromName}{transfer.to ? ' · лично вам' : ''}{/if}
+        {#if transfer.direction === 'out'}{transfer.to ? $tr('Вы → {toName}', { toName: transfer.toName }) : $tr('Вы раздаёте')}{:else}{transfer.fromName}{transfer.to ? $tr(' · лично вам') : ''}{/if}
         {#if transfer.size}· {formatSize(transfer.size)} {/if}· {formatTime(transfer.ts)}
       </div>
     </div>
@@ -116,15 +117,15 @@
 
   {#if transfer.status === 'preparing'}
     <progress max="1"></progress>
-    <div class="dim sub">Подготовка файла… (расчёт хэша, для больших файлов может занять время)</div>
+    <div class="dim sub">{$tr('Подготовка файла… (расчёт хэша, для больших файлов может занять время)')}</div>
   {/if}
 
   {#if transfer.status === 'downloading' || transfer.status === 'paused' || transfer.status === 'queued'}
     <progress max={transfer.size || 1} value={transfer.received}></progress>
     <div class="dim sub">
-      {#if transfer.status === 'downloading'}{connecting ? 'Подключение…' : `Скачивание · ${percent}%`}
-      {:else if transfer.status === 'paused'}Пауза · скачано {formatSize(transfer.received)} из {formatSize(transfer.size)}
-      {:else}В очереди…{/if}
+      {#if transfer.status === 'downloading'}{connecting ? $tr('Подключение…') : $tr('Скачивание · {percent}%', { percent })}
+      {:else if transfer.status === 'paused'}{$tr('Пауза · скачано {received} из {total}', { received: formatSize(transfer.received), total: formatSize(transfer.size) })}
+      {:else}{$tr('В очереди…')}{/if}
     </div>
   {/if}
   {#if transfer.status === 'error'}
@@ -135,44 +136,44 @@
     {#if transfer.direction === 'in'}
       {#if transfer.status === 'offered'}
         <button class="btn small" onclick={() => download(transfer.id)}>
-          <Icon name="download" size={14} />Скачать
+          <Icon name="download" size={14} />{$tr('Скачать')}
         </button>
-        <button class="btn small" onclick={() => rejectOffer(transfer.id)}>Отклонить</button>
+        <button class="btn small" onclick={() => rejectOffer(transfer.id)}>{$tr('Отклонить')}</button>
       {:else if transfer.status === 'queued'}
-        <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+        <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>{$tr('Отменить')}</button>
       {:else if transfer.status === 'downloading'}
         <button class="btn small" onclick={() => void pauseDownload(transfer.id)}>
-          <Icon name="pause" size={14} />Пауза
+          <Icon name="pause" size={14} />{$tr('Пауза')}
         </button>
-        <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+        <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>{$tr('Отменить')}</button>
       {:else if transfer.status === 'paused'}
         <button class="btn small" onclick={() => download(transfer.id)}>
-          <Icon name="play" size={14} />Продолжить
+          <Icon name="play" size={14} />{$tr('Продолжить')}
         </button>
-        <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>Отменить</button>
+        <button class="btn small" onclick={() => void cancelDownload(transfer.id)}>{$tr('Отменить')}</button>
       {:else if transfer.status === 'error'}
         <button class="btn small" onclick={() => download(transfer.id)}>
-          <Icon name="download" size={14} />{transfer.received > 0 ? 'Продолжить' : 'Скачать снова'}
+          <Icon name="download" size={14} />{transfer.received > 0 ? $tr('Продолжить') : $tr('Скачать снова')}
         </button>
-        <button class="btn small" onclick={() => rejectOffer(transfer.id)}>Отклонить</button>
+        <button class="btn small" onclick={() => rejectOffer(transfer.id)}>{$tr('Отклонить')}</button>
       {:else if transfer.status === 'cancelled'}
-        <span class="dim sub">Отменено</span>
+        <span class="dim sub">{$tr('Отменено')}</span>
       {:else if transfer.status === 'declined'}
-        <span class="dim sub">Отклонено</span>
+        <span class="dim sub">{$tr('Отклонено')}</span>
       {:else if transfer.status === 'done'}
         <button class="btn small" onclick={() => revealFile(transfer.path)}>
-          <Icon name="folder" size={14} />Показать в папке
+          <Icon name="folder" size={14} />{$tr('Показать в папке')}
         </button>
       {/if}
     {:else if transfer.status === 'done'}
-      <span class="dim sub">Скачали</span>
+      <span class="dim sub">{$tr('Скачали')}</span>
     {:else if transfer.status === 'revoked'}
-      <span class="dim sub">Доступ отозван</span>
+      <span class="dim sub">{$tr('Доступ отозван')}</span>
     {:else if transfer.status === 'declined'}
-      <span class="dim sub">Получатель отклонил</span>
+      <span class="dim sub">{$tr('Получатель отклонил')}</span>
     {:else if transfer.status === 'offered'}
-      <span class="dim sub">{transfer.urls.some((u) => !u.startsWith('p2p:')) ? 'Доступен по защищённой ссылке ≈30 мин' : 'Доступен участникам канала ≈30 мин'}</span>
-      <button class="btn small" onclick={() => revokeShare(transfer.id)}>Закрыть доступ</button>
+      <span class="dim sub">{transfer.urls.some((u) => !u.startsWith('p2p:')) ? $tr('Доступен по защищённой ссылке ≈30 мин') : $tr('Доступен участникам канала ≈30 мин')}</span>
+      <button class="btn small" onclick={() => revokeShare(transfer.id)}>{$tr('Закрыть доступ')}</button>
     {/if}
   </div>
 </div>

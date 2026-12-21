@@ -22,6 +22,7 @@
   import OfferCard from './OfferCard.svelte';
   import StageWindow from './StageWindow.svelte';
   import VideoTile from './VideoTile.svelte';
+  import { tr } from '../core/i18n';
 
   // Tiles and offers come from core/stage (single source shared with the
   // chat strip); this component only lays them out: grid | free | focus.
@@ -242,7 +243,7 @@
             volumeKey={tileVolumeKey(t)}
             streamKind={t.kind}
             siblings={visibleWindows.filter((w) => w.stableKey !== t.stableKey)}
-            closeTitle={t.peerId ? 'Отписаться и закрыть окно' : 'Закрыть'}
+            closeTitle={t.peerId ? $tr('Отписаться и закрыть окно') : $tr('Закрыть')}
             onClose={t.peerId ? () => closeTile(t) : undefined}
             onMinimize={() => onTileMinimizeButton(t, win.minimized)}
             onStopWatching={t.peerId ? () => stopWatchingTile(t) : undefined}
@@ -276,7 +277,7 @@
             stageH={canvasH}
             {snap}
             siblings={visibleWindows.filter((w) => w.stableKey !== o.stableKey)}
-            closeTitle="Убрать карточку"
+            closeTitle={$tr('Убрать карточку')}
             onMinimize={() => setWindowMinimized(o.stableKey, !win.minimized)}
           >
             <OfferCard offer={o} fill />

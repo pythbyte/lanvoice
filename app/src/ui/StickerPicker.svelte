@@ -4,6 +4,7 @@
   import { localStickerPacks, loadLocalStickerPacks } from '../core/stickers';
   import { stickerPacks } from '../core/state';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   let {
     onSend,
@@ -44,11 +45,11 @@
   </div>
 {/snippet}
 
-<div class="picker panel" role="dialog" aria-label="Стикеры">
+<div class="picker panel" role="dialog" aria-label={$tr('Стикеры')}>
   <div class="picker-head">
-    <span class="picker-title">Стикеры</span>
+    <span class="picker-title">{$tr('Стикеры')}</span>
     <button class="btn small" onclick={onEditPacks}>
-      <Icon name="pencil" size={13} />Редактор паков
+      <Icon name="pencil" size={13} />{$tr('Редактор паков')}
     </button>
   </div>
 
@@ -62,17 +63,17 @@
 
     {#each remotePacks as pack (pack.id)}
       <div class="pack-name">
-        {pack.name}<span class="dim owner"> · {pack.owner_name || 'участник'}</span>
+        {pack.name}<span class="dim owner"> · {pack.owner_name || $tr('участник')}</span>
       </div>
       {@render packGrid(pack)}
     {/each}
 
     {#if !hasAnyLocal && remotePacks.length === 0}
       <div class="empty dim">
-        <div class="empty-title">Стикерпаков пока нет</div>
-        <div>Создайте свой пак из картинок — после публикации его увидят все участники комнаты.</div>
+        <div class="empty-title">{$tr('Стикерпаков пока нет')}</div>
+        <div>{$tr('Создайте свой пак из картинок — после публикации его увидят все участники комнаты.')}</div>
         <button class="btn small primary" onclick={onEditPacks}>
-          <Icon name="plus" size={13} />Создать стикерпак
+          <Icon name="plus" size={13} />{$tr('Создать стикерпак')}
         </button>
       </div>
     {/if}

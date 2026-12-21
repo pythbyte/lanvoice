@@ -17,8 +17,9 @@
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
   import Logo from './Logo.svelte';
+  import { LANGUAGE_TITLE, LOCALES, tr } from '../core/i18n';
 
-  // First-run wizard (Act 1): welcome screen, then one-by-one device
+  // First-run wizard (Act 1): language choice, welcome screen, then one-by-one device
   // permissions (camera, then microphone — each click raises the native
   // WebView2 prompt while the app is dimmed behind a pointing arrow),
   // then profile, then devices/audio with a live preview of how others
@@ -35,6 +36,9 @@
   let about = $state($settings.about);
 
   const displayName = $derived(name.trim() || 'User');
+  const stepTitle = $derived(
+    step === 2 ? $tr('Разрешения') : step === 3 ? $tr('Профиль') : $tr('Устройства и звук')
+  );
 
   // Camera permission: enumerateDevices() returns empty ids/labels for
   // videoinput until getUserMedia({video}) has been granted once, so the
@@ -56,7 +60,7 @@
     if (!ok) cameraAccessDenied = true;
   }
 
-  // --- Permissions step (step 1), between welcome and profile ---------
+  // --- Permissions step (step 2), between welcome and profile ---------
   // Asked one by one: camera first, then microphone. While a request is
   // in flight (status 'requesting') the native WebView2 prompt is on
   // screen: the whole app is dimmed and only an arrow pointing up at
@@ -108,15 +112,15 @@
   function permStatusText(kind: PermKind): string {
     switch (permStatus(kind)) {
       case 'granted':
-        return 'Доступ разрешён';
+        return $tr('Доступ разрешён');
       case 'skipped':
-        return 'Пропущено — можно включить позже';
+        return $tr('Пропущено — можно включить позже');
       case 'denied':
-        return 'Доступ не получен';
+        return $tr('Доступ не получен');
       case 'requesting':
-        return 'Ожидаем ответа в системном окне…';
+        return $tr('Ожидаем ответа в системном окне…');
       default:
-        return activePerm === kind ? 'Нажмите «Разрешить»' : 'Следующим шагом';
+        return activePerm === kind ? $tr('Нажмите «Разрешить»') : $tr('Следующим шагом');
     }
   }
 
@@ -142,7 +146,7 @@
   // the wizard) show as granted instead of re-prompting.
   let permsPrechecked = false;
   $effect(() => {
-    if (step !== 1 || permsPrechecked) return;
+    if (step !== 2 || permsPrechecked) return;
     permsPrechecked = true;
     void (async () => {
       for (const kind of ['camera', 'mic'] as const) {
@@ -173,7 +177,7 @@
 
   // Mic test runs only while the audio step is visible.
   $effect(() => {
-    if (step !== 3) return;
+    if (step !== 4) return;
     void startMicTest();
     return () => {
       void stopMicTest();
@@ -186,7 +190,7 @@
 
   async function nextFromProfile() {
     await updateSettings({ name: name.trim() || 'User', about: about.trim() });
-    step = 3;
+    step = 4;
   }
 
   async function finish() {
@@ -201,36 +205,60 @@
     <div class="head">
       <h1>LanVoice</h1>
       <span class="dim">
-        {#if step > 0}
-          Шаг {step} из 3 — {step === 1 ? 'Разрешения' : step === 2 ? 'Профиль' : 'Устройства и звук'}
+        {#if step > 1}
+          {$tr('Шаг {step} из 3 — {title}', { step: step - 1, title: stepTitle })}
         {/if}
       </span>
       {#if onexit}
-        <button class="btn small" onclick={onexit}>Выйти</button>
+        <button class="btn small" onclick={onexit}>{$tr('Выйти')}</button>
       {/if}
     </div>
 
-    <div class="layout" class:welcome={step <= 1}>
+    <div class="layout" class:welcome={step <= 2}>
       <div class="form">
         {#if step === 0}
-          <div class="welcome">
+          <div class="welcome lang-screen">
             <Logo height={72} animated />
-            <h1 class="welcome-title">Добро пожаловать в LanVoice</h1>
-            <p class="dim welcome-text">
-              Голос, камера, демонстрация экрана и передача файлов по локальной сети и P2P — без
-              облаков и регистрации.
-            </p>
+            <h1 class="welcome-title">{LANGUAGE_TITLE}</h1>
+            <div class="lang-list" role="radiogroup" aria-label={LANGUAGE_TITLE}>
+              {#each LOCALES as item (item.id)}
+                {@const active = $settings.language === item.id}
+                <button
+                  class="lang-item"
+                  class:active
+                  role="radio"
+                  aria-checked={active}
+                  lang={item.id}
+                  onclick={() => void updateSettings({ language: item.id })}
+                >
+                  <span class="lang-name">{item.name}</span>
+                  <span class="lang-check" aria-hidden="true">
+                    {#if active}<Icon name="check" size={18} />{/if}
+                  </span>
+                </button>
+              {/each}
+            </div>
             <button class="btn primary welcome-btn" onclick={() => (step = 1)}>
-              Начать настройку
+              {$tr('Продолжить')}
             </button>
           </div>
         {:else if step === 1}
-          <div class="welcome perm-screen">
-            <h1 class="welcome-title">Разрешения на устройства</h1>
+          <div class="welcome">
+            <Logo height={72} animated />
+            <h1 class="welcome-title">{$tr('Добро пожаловать в LanVoice')}</h1>
             <p class="dim welcome-text">
-              LanVoice нужны камера и микрофон. Запросим их по очереди: на каждый
-              нажмите «Разрешить» и в появившемся окне WebView тоже выберите
-              «Разрешить». Любой доступ можно пропустить и включить позже.
+              {$tr('Голос, камера, демонстрация экрана и передача файлов по локальной сети и P2P — без облаков и регистрации.')}
+            </p>
+            <button class="btn primary welcome-btn" onclick={() => (step = 2)}>
+              {$tr('Начать настройку')}
+            </button>
+            <button class="btn small perm-back" onclick={() => (step = 0)}>{$tr('Назад')}</button>
+          </div>
+        {:else if step === 2}
+          <div class="welcome perm-screen">
+            <h1 class="welcome-title">{$tr('Разрешения на устройства')}</h1>
+            <p class="dim welcome-text">
+              {$tr('LanVoice нужны камера и микрофон. Запросим их по очереди: на каждый нажмите «Разрешить» и в появившемся окне WebView тоже выберите «Разрешить». Любой доступ можно пропустить и включить позже.')}
             </p>
 
             <ul class="perm-list">
@@ -243,8 +271,8 @@
                 >
                   <span class="perm-icon"><Icon name={item.icon} size={20} /></span>
                   <span class="perm-meta">
-                    <b>{item.title}</b>
-                    <span class="dim small-text">{item.why}</span>
+                    <b>{$tr(item.title)}</b>
+                    <span class="dim small-text">{$tr(item.why)}</span>
                     <span class="dim small-text">{permStatusText(item.kind)}</span>
                   </span>
                   <span class="perm-state" class:denied={status === 'denied'} aria-hidden="true">
@@ -263,9 +291,7 @@
             {#if activePerm}
               {#if permStatus(activePerm) === 'denied'}
                 <div class="dim small-text perm-denied">
-                  Доступ не получен. Нажмите «Разрешить» ещё раз или пропустите —
-                  если окно запроса больше не появляется, разрешите доступ в
-                  настройках Windows (камера/микрофон для этого приложения).
+                  {$tr('Доступ не получен. Нажмите «Разрешить» ещё раз или пропустите — если окно запроса больше не появляется, разрешите доступ в настройках Windows (камера/микрофон для этого приложения).')}
                 </div>
               {/if}
               <div class="perm-actions">
@@ -274,27 +300,27 @@
                   disabled={permRequesting}
                   onclick={() => activePerm && void allowPermission(activePerm)}
                 >
-                  Разрешить
+                  {$tr('Разрешить')}
                 </button>
                 <button
                   class="btn"
                   disabled={permRequesting}
                   onclick={() => activePerm && skipPermission(activePerm)}
                 >
-                  Пропустить
+                  {$tr('Пропустить')}
                 </button>
               </div>
             {:else}
               <div class="perm-actions">
-                <button class="btn primary welcome-btn" onclick={() => (step = 2)}>
-                  Продолжить
+                <button class="btn primary welcome-btn" onclick={() => (step = 3)}>
+                  {$tr('Продолжить')}
                 </button>
               </div>
             {/if}
 
-            <button class="btn small perm-back" onclick={() => (step = 0)}>Назад</button>
+            <button class="btn small perm-back" onclick={() => (step = 1)}>{$tr('Назад')}</button>
           </div>
-        {:else if step === 2}
+        {:else if step === 3}
           <div class="profile">
             <AvatarPicker
               name={displayName}
@@ -305,45 +331,45 @@
           </div>
 
           <label>
-            <span class="dim">Ваше имя</span>
-            <input class="input" bind:value={name} maxlength="32" placeholder="Как к вам обращаться" />
+            <span class="dim">{$tr('Ваше имя')}</span>
+            <input class="input" bind:value={name} maxlength="32" placeholder={$tr('Как к вам обращаться')} />
           </label>
           <label>
-            <span class="dim">О себе (необязательно)</span>
+            <span class="dim">{$tr('О себе (необязательно)')}</span>
             <input
               class="input"
               bind:value={about}
               maxlength="120"
-              placeholder="Коротко о себе"
+              placeholder={$tr('Коротко о себе')}
               onchange={(e) => updateSettings({ about: e.currentTarget.value })}
             />
           </label>
 
           <div class="actions">
             <button class="btn primary" disabled={!name.trim()} onclick={() => void nextFromProfile()}>
-              Продолжить
+              {$tr('Продолжить')}
             </button>
           </div>
         {:else}
           <label>
-            <span class="dim">Микрофон</span>
+            <span class="dim">{$tr('Микрофон')}</span>
             <select class="input" value={$settings.micId} onchange={(e) => updateSettings({ micId: e.currentTarget.value })}>
-              <option value="">По умолчанию</option>
+              <option value="">{$tr('По умолчанию')}</option>
               {#each $devices.mics as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
             </select>
           </label>
           <label>
-            <span class="dim">Вывод звука</span>
+            <span class="dim">{$tr('Вывод звука')}</span>
             <select class="input" value={$settings.speakerId} onchange={(e) => updateSettings({ speakerId: e.currentTarget.value })}>
-              <option value="">По умолчанию</option>
+              <option value="">{$tr('По умолчанию')}</option>
               {#each $devices.speakers as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
             </select>
             <button class="btn small test-sound" onclick={() => playSound('connect')}>
-              Проверить звук
+              {$tr('Проверить звук')}
             </button>
           </label>
           <label>
-            <span class="dim">Камера</span>
+            <span class="dim">{$tr('Камера')}</span>
             <select
               class="input"
               value={$settings.cameraId}
@@ -351,42 +377,40 @@
               onfocus={requestCameraOnInteract}
               onchange={(e) => updateSettings({ cameraId: e.currentTarget.value })}
             >
-              <option value="">По умолчанию</option>
+              <option value="">{$tr('По умолчанию')}</option>
               {#if cameraGranted}
                 {#each $devices.cameras as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
               {/if}
             </select>
             {#if cameraRequesting}
-              <div class="dim small-text">Запрашиваем доступ к камере…</div>
+              <div class="dim small-text">{$tr('Запрашиваем доступ к камере…')}</div>
             {:else if cameraAccessDenied}
               <div class="dim small-text">
-                Доступ к камере не получен. Нажмите на список ещё раз или разрешите
-                камеру в настройках Windows.
+                {$tr('Доступ к камере не получен. Нажмите на список ещё раз или разрешите камеру в настройках Windows.')}
               </div>
             {:else if !cameraGranted}
               <div class="dim small-text">
-                Нажмите на этот список, чтобы разрешить доступ к камере, — после
-                этого здесь появятся ваши камеры.
+                {$tr('Нажмите на этот список, чтобы разрешить доступ к камере, — после этого здесь появятся ваши камеры.')}
               </div>
             {/if}
           </label>
 
           <label>
-            <span class="dim">Режим микрофона</span>
+            <span class="dim">{$tr('Режим микрофона')}</span>
             <select class="input" value={$settings.micMode} onchange={(e) => updateSettings({ micMode: e.currentTarget.value as Settings['micMode'] })}>
-              <option value="voice">Активация по голосу</option>
+              <option value="voice">{$tr('Активация по голосу')}</option>
               <option value="ptt">Push-to-talk</option>
             </select>
           </label>
 
           <div class="box">
             <div class="row">
-              <b>Уровень микрофона</b>
+              <b>{$tr('Уровень микрофона')}</b>
               <span class="dim">
                 {#if !$local.micAvailable}
-                  микрофон недоступен
+                  {$tr('микрофон недоступен')}
                 {:else}
-                  {$meter.db <= -99 ? '−∞' : Math.round($meter.db)} дБ · {$meter.open ? 'передаётся' : 'тишина'}
+                  {$tr('{db} дБ ·', { db: $meter.db <= -99 ? '−∞' : Math.round($meter.db) })} {$meter.open ? $tr('передаётся') : $tr('тишина')}
                 {/if}
               </span>
             </div>
@@ -395,7 +419,7 @@
               <div class="mark" style:left={`${percent($settings.voiceThresholdDb)}%`}></div>
             </div>
             <label>
-              <span class="dim small-text">Порог активации: {$settings.voiceThresholdDb} дБ</span>
+              <span class="dim small-text">{$tr('Порог активации: {voiceThresholdDb} дБ', { voiceThresholdDb: $settings.voiceThresholdDb })}</span>
               <input
                 type="range"
                 min="-80"
@@ -406,41 +430,41 @@
               />
             </label>
             {#if $settings.micMode !== 'voice'}
-              <div class="dim small-text">Порог работает в режиме «Активация по голосу».</div>
+              <div class="dim small-text">{$tr('Порог работает в режиме «Активация по голосу».')}</div>
             {/if}
             <div class="row">
-              <span class="dim small-text">Послушать себя (лучше в наушниках)</span>
+              <span class="dim small-text">{$tr('Послушать себя (лучше в наушниках)')}</span>
               <button class="btn small" class:primary={$monitor} disabled={!$local.micAvailable} onclick={() => setMonitor(!$monitor)}>
-                <Icon name="headphones" size={14} />{$monitor ? 'Остановить' : 'Послушать себя'}
+                <Icon name="headphones" size={14} />{$monitor ? $tr('Остановить') : $tr('Послушать себя')}
               </button>
             </div>
           </div>
 
           <label class="check">
             <input type="checkbox" checked={$settings.echoCancellation} onchange={(e) => updateSettings({ echoCancellation: e.currentTarget.checked })} />
-            Эхоподавление
-            <span class="for-speakers">Для колонок</span>
+            {$tr('Эхоподавление')}
+            <span class="for-speakers">{$tr('Для колонок')}</span>
           </label>
           <label class="check">
             <input type="checkbox" checked={$settings.noiseSuppression} onchange={(e) => updateSettings({ noiseSuppression: e.currentTarget.checked })} />
-            Шумоподавление
+            {$tr('Шумоподавление')}
           </label>
           <label class="check">
             <input type="checkbox" checked={$settings.autoGain} onchange={(e) => updateSettings({ autoGain: e.currentTarget.checked })} />
-            Автоусиление
+            {$tr('Автоусиление')}
           </label>
 
           <div class="actions">
-            <button class="btn" onclick={() => (step = 2)}>Назад</button>
-            <button class="btn primary" onclick={() => void finish()}>Завершить настройку</button>
+            <button class="btn" onclick={() => (step = 3)}>{$tr('Назад')}</button>
+            <button class="btn primary" onclick={() => void finish()}>{$tr('Завершить настройку')}</button>
           </div>
         {/if}
       </div>
 
-      {#if step >= 2}
+      {#if step >= 3}
         <aside class="side">
           <div class="preview">
-          <span class="dim small-text">Так вас видят другие</span>
+          <span class="dim small-text">{$tr('Так вас видят другие')}</span>
           <div class="mock-row">
             <Avatar name={displayName} src={$settings.avatar} size={34} speaking={$meter.open} />
             <span class="mock-name">{displayName}</span>
@@ -450,13 +474,13 @@
           {/if}
           <div class="mock-bubble">
             <b>{displayName}</b>
-            <div>Привет! Это тестовое сообщение.</div>
+            <div>{$tr('Привет! Это тестовое сообщение.')}</div>
           </div>
         </div>
 
-          {#if step === 3}
+          {#if step === 4}
             <div class="hotkeys-side">
-              <b>Горячие клавиши</b>
+              <b>{$tr('Горячие клавиши')}</b>
               <HotkeySettings />
             </div>
           {/if}
@@ -482,7 +506,7 @@
             stroke-linejoin="round"
           />
         </svg>
-        <span>Разрешите доступ в окне выше</span>
+        <span>{$tr('Разрешите доступ в окне выше')}</span>
       </div>
     </div>
   {/if}
@@ -553,6 +577,43 @@
   .welcome-btn {
     min-width: 190px;
     margin-top: 8px;
+  }
+  .lang-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(320px, 100%);
+  }
+  .lang-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    font: inherit;
+    font-size: 16px;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  }
+  .lang-item:hover {
+    border-color: var(--accent);
+  }
+  .lang-item.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .lang-check {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
   }
   @media (max-width: 640px) {
     .layout {

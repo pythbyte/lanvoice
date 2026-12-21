@@ -5,6 +5,7 @@
   import { ms } from './motion';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let {
     onclose,
@@ -28,34 +29,33 @@
     out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     role="dialog"
     aria-modal="true"
-    aria-label="Закрытие окна"
+    aria-label={$tr('Закрытие окна')}
     tabindex="-1"
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.key === 'Escape' && onclose()}
   >
     <div class="head">
-      <h2>Закрыть окно?</h2>
-      <DialogCloseButton onclick={onclose} label="Остаться" />
+      <h2>{$tr('Закрыть окно?')}</h2>
+      <DialogCloseButton onclick={onclose} label={$tr('Остаться')} />
     </div>
 
     <p class="dim small-text">
-      Свернуть в трей — приложение продолжит работать в фоновом режиме.
-      Закрыть — полностью завершить LanVoice.
+      {$tr('Свернуть в трей — приложение продолжит работать в фоновом режиме. Закрыть — полностью завершить LanVoice.')}
     </p>
 
     <div class="options">
       <button class="option" bind:this={trayBtn} onclick={ontray}>
         <Icon name="minimize" size={20} />
         <span class="option-text">
-          <b>Свернуть в трей</b>
-          <span class="dim small-text">Скрыть окно, приложение останется в трее</span>
+          <b>{$tr('Свернуть в трей')}</b>
+          <span class="dim small-text">{$tr('Скрыть окно, приложение останется в трее')}</span>
         </span>
       </button>
       <button class="option danger" onclick={onquit}>
         <Icon name="close" size={20} />
         <span class="option-text">
-          <b>Закрыть приложение</b>
-          <span class="dim small-text">Полностью завершить LanVoice</span>
+          <b>{$tr('Закрыть приложение')}</b>
+          <span class="dim small-text">{$tr('Полностью завершить LanVoice')}</span>
         </span>
       </button>
     </div>

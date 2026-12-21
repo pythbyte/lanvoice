@@ -9,6 +9,7 @@
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
   import P2pDebug from './P2pDebug.svelte';
+  import { tr } from '../core/i18n';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -51,7 +52,7 @@
   function closeAccess() {
     closeInvite();
     copiedId = '';
-    note = 'Доступ по коду закрыт. Уже подключённые друзья остаются в комнате.';
+    note = $tr('Доступ по коду закрыт. Уже подключённые друзья остаются в комнате.');
   }
 
   let dialog: HTMLDialogElement;
@@ -119,7 +120,7 @@
       }, 1600);
     } catch {
       copiedId = '';
-      note = 'Не удалось скопировать. Выделите текст и нажмите Ctrl+C.';
+      note = $tr('Не удалось скопировать. Выделите текст и нажмите Ctrl+C.');
     }
   }
 
@@ -142,7 +143,7 @@
   <header>
     <RoomMark icon={$session.roomIcon} />
     <div>
-      <h2 id="invite-label">Пригласить друга</h2>
+      <h2 id="invite-label">{$tr('Пригласить друга')}</h2>
       <div class="room-name">{$session.serverName || 'LanVoice'}</div>
     </div>
     <DialogCloseButton onclick={() => dialog.close()} />
@@ -151,45 +152,45 @@
   {#if !$settings.localNetworkOnly}
     <section class="ticket">
       {#if code}
-        <div class="status"><i></i> Код активен</div>
+        <div class="status"><i></i> {$tr('Код активен')}</div>
         <div class="code">{code}</div>
         <div class="actions">
           <button
             class="btn"
             class:copied={copiedId === 'code'}
-            title="Скопировать код"
+            title={$tr('Скопировать код')}
             onclick={() => copy('code', code)}
           >
             {#if copiedId === 'code'}
-              <span class="check"><Icon name="check" size={15} /></span>Скопировано
+              <span class="check"><Icon name="check" size={15} /></span>{$tr('Скопировано')}
             {:else}
-              <Icon name="copy" size={15} />Код
+              <Icon name="copy" size={15} />{$tr('Код')}
             {/if}
           </button>
           <button
             class="btn primary"
             class:copied={copiedId === 'link'}
-            title="Скопировать ссылку"
+            title={$tr('Скопировать ссылку')}
             onclick={() => copy('link', inviteLink(code))}
           >
             {#if copiedId === 'link'}
-              <span class="check"><Icon name="check" size={16} /></span>Ссылка скопирована
+              <span class="check"><Icon name="check" size={16} /></span>{$tr('Ссылка скопирована')}
             {:else}
-              <Icon name="link" size={16} />Копировать ссылку
+              <Icon name="link" size={16} />{$tr('Копировать ссылку')}
             {/if}
           </button>
         </div>
         <button class="revoke" onclick={closeAccess}>
-          <Icon name="lock" size={15} />Закрыть доступ по коду
+          <Icon name="lock" size={15} />{$tr('Закрыть доступ по коду')}
         </button>
         <p class="revoke-hint">
-          Новые друзья не смогут войти по этому коду. Уже подключённые останутся в комнате.
+          {$tr('Новые друзья не смогут войти по этому коду. Уже подключённые останутся в комнате.')}
         </p>
       {:else}
-        <h3><Icon name="globe" size={17} /> Через интернет по прямому соединению</h3>
-        <p>Отправьте другу ссылку или код. Его можно ввести на экране входа в LanVoice.</p>
+        <h3><Icon name="globe" size={17} /> {$tr('Через интернет по прямому соединению')}</h3>
+        <p>{$tr('Отправьте другу ссылку или код. Его можно ввести на экране входа в LanVoice.')}</p>
         <button class="btn primary create" disabled={creating} onclick={createCode}>
-          <Icon name="user-plus" size={17} />{creating ? 'Создаём приглашение…' : 'Создать код'}
+          <Icon name="user-plus" size={17} />{creating ? $tr('Создаём приглашение…') : $tr('Создать код')}
         </button>
       {/if}
       {#if $hostInvite?.status}<p class="status-text">{$hostInvite.status}</p>{/if}
@@ -201,32 +202,32 @@
           publishPublic = e.currentTarget.checked;
           if (code) setHostPublic(publishPublic);
         }} />
-      Показывать в общем списке серверов
+      {$tr('Показывать в общем списке серверов')}
     </label>
     <p class="privacy">
       {#if published}
-        Название, иконку и код увидят все. {$session.passwordProtected ? 'Для входа нужен пароль.' : 'Войти сможет любой пользователь.'}
+        {$tr('Название, иконку и код увидят все.')} {$session.passwordProtected ? $tr('Для входа нужен пароль.') : $tr('Войти сможет любой пользователь.')}
       {:else}
-        Комната скрыта из общего списка. Поделиться кодом можно лично.
+        {$tr('Комната скрыта из общего списка. Поделиться кодом можно лично.')}
       {/if}
     </p>
     {#if code && $hostInvite}
       <details class="guests">
-        <summary>Подключения по коду · {$hostInvite.guests.length}</summary>
+        <summary>{$tr('Подключения по коду · {guestsCount}', { guestsCount: $hostInvite.guests.length })}</summary>
         {#each $hostInvite.guests as g (g.peerId)}
           <div class="guest"><b>{g.label}</b><span>{g.status}</span></div>
         {:else}
-          <p>Пока никто не подключился.</p>
+          <p>{$tr('Пока никто не подключился.')}</p>
         {/each}
       </details>
     {/if}
   {:else}
-    <p>Включён режим «Только локальная сеть». Для приглашений через интернет отключите его в настройках сети.</p>
+    <p>{$tr('Включён режим «Только локальная сеть». Для приглашений через интернет отключите его в настройках сети.')}</p>
   {/if}
 
   {#if displayAddrs.length}
     <section class="local-block">
-      <p class="local-title">В одной сети, VPN или VLAN</p>
+      <p class="local-title">{$tr('В одной сети, VPN или VLAN')}</p>
       {#each displayAddrs as a (a.value)}
         <div class="local">
           <div>
@@ -236,13 +237,13 @@
           <button
             class="btn small"
             class:copied={copiedId === a.value}
-            title="Скопировать адрес"
+            title={$tr('Скопировать адрес')}
             onclick={() => copy(a.value, a.value)}
           >
             {#if copiedId === a.value}
-              <span class="check"><Icon name="check" size={15} /></span>Скопировано
+              <span class="check"><Icon name="check" size={15} /></span>{$tr('Скопировано')}
             {:else}
-              <Icon name="copy" size={15} /> Адрес
+              <Icon name="copy" size={15} /> {$tr('Адрес')}
             {/if}
           </button>
         </div>
@@ -250,8 +251,8 @@
       {#if hiddenIfaceCount}
         <button class="btn small show-all" onclick={() => (showAllIfaces = !showAllIfaces)}>
           {showAllIfaces
-            ? 'Скрыть лишние интерфейсы'
-            : `Показать все интерфейсы · ${hiddenIfaceCount}`}
+            ? $tr('Скрыть лишние интерфейсы')
+            : $tr('Показать все интерфейсы · {hiddenIfaceCount}', { hiddenIfaceCount })}
         </button>
       {/if}
     </section>
@@ -262,12 +263,12 @@
   <footer>
     {#if !$settings.localNetworkOnly}
       <details>
-        <summary>Не получается войти?</summary>
-        <p>Проверьте код и пароль комнаты. В мобильных сетях и при строгом NAT может понадобиться TURN-сервер. Его можно указать в разделе «Настройки → Сеть».</p>
+        <summary>{$tr('Не получается войти?')}</summary>
+        <p>{$tr('Проверьте код и пароль комнаты. В мобильных сетях и при строгом NAT может понадобиться TURN-сервер. Его можно указать в разделе «Настройки → Сеть».')}</p>
       </details>
     {/if}
     {#if $debugKeyPresent && $settings.developerMode}
-      <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+      <button class="btn small" onclick={() => (showDebug = true)}>{$tr('Диагностика')}</button>
     {/if}
   </footer>
   </div>

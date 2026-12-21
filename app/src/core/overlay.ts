@@ -2,6 +2,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import type { ThemeId } from '../theme/themes';
 import { ipc } from './ipc';
+import type { Locale } from './i18n';
 import { effectiveUiFont, settings } from './settings';
 import { local, peerStats, peers, session } from './state';
 
@@ -60,6 +61,7 @@ export interface OverlaySnapshot {
    * null = theme default `--font`. The overlay applies it to :root,
    * like the main window does in main.ts. */
   font: string | null;
+  language: Locale;
 }
 
 /** Must match the overlay window width in tauri.conf.json. */
@@ -255,7 +257,8 @@ function syncOverlay(force = false, fullAvatars = false): void {
     opacity: set.overlayOpacity,
     clickThrough: set.overlayClickThrough,
     alwaysVisible: set.overlayAlwaysVisible,
-    font: effectiveUiFont(set)
+    font: effectiveUiFont(set),
+    language: set.language
   };
   const json = JSON.stringify(snapshot);
   if (json === lastJson) return;

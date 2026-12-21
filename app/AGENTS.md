@@ -47,6 +47,17 @@ Frontend tests in `src/core/*.test.ts` cover pure logic, including room entry, d
 | Tray, window, Rust client networking | `src-tauri/src/tray.rs`, `main.rs`, `net.rs`, `state.rs`; deep links `lanvoice://join/…` — `invite.rs`, TLS cert pinning for file downloads — `tls.rs` |
 | Protocol (TS↔Rust contract) | `crates/protocol/src/lib.rs` — enum `Message`; server handler — `crates/server/src/lib.rs` (`handle`/`hub`) |
 | Event sounds, notifications | `src/core/sounds.ts`, `src/core/notify.ts` |
+| Localization (ru/en/zh) | `src/core/i18n.ts`, dictionaries `src/core/locales/en.ts` and `zh.ts`, language page — step 0 of `src/ui/FirstRunSetup.svelte`, selector — `Settings.svelte` ("Appearance") |
+
+## Localization
+
+- The Russian source text **is the key**: `tr('Открыть')`, `tr('{name} подключился', { name })`. Russian needs no dictionary; `en.ts`/`zh.ts` map the same keys to translations. A missing key falls back to the Russian text.
+- `tr` is both a plain function (`.ts` files, event handlers; reads the active language at call time) and a store: in Svelte templates and component code write `$tr('...')` so the UI re-renders when the language changes. Never name a local variable `tr`.
+- Placeholders are `{name}` and must be identical in every translation (the `i18n.test.ts` suite checks key parity, placeholders and that every literal `tr('...')` key exists in both dictionaries).
+- Never concatenate translated fragments — put the whole sentence into one key with placeholders. Static data (labels in arrays/objects at module level, `themes.ts`, `screenPresets`, `permMeta`, hotkey rows) keeps the Russian literal and is translated at render: `$tr(item.label)`; the literal still has to be added to both dictionaries.
+- Messages that arrive finished from Rust or the server (`Err(String)`, `reason`) are Russian and are translated at display time: `errorText()` and `$tr($session.error)` run them through `translateMessage()`, which also matches keys with `{placeholders}` as patterns. Add every new user-visible Rust/server string to both dictionaries using named placeholders (`{e}`, `{status}`). Code must not compare against translated text.
+- The language lives in `settings.language` (`ru|en|zh`); `settings.ts` calls `setLocale()` on every change, the overlay window receives it in `OverlaySnapshot.language`, the tray menu/tooltip/notification texts are pushed to Rust with `set_tray_state` (`TrayLabels`). New profiles get the language from `navigator.languages`; existing profiles stay on `ru`.
+- The invite landing page served by `crates/signaling` and the console output of the Rust crates are not localized.
 
 ## Data flow
 

@@ -1,4 +1,6 @@
 <script lang="ts" generics="T extends string">
+  import { tr } from '../core/i18n';
+
   let {
     tabs,
     active,
@@ -27,7 +29,7 @@
           event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           onselect(tab.id);
         }}
-      >{tab.label}</button>
+      >{$tr(tab.label)}</button>
     {/each}
   </div>
 </div>

@@ -2,6 +2,7 @@ import { toggleCamera, toggleScreen, watch, watchCam } from './controller';
 import { resolveScreenQuality, settings } from './settings';
 import { broadcastViewers, local, localStats, peers, peerStats, presentedFps, session } from './state';
 import { writable } from './store';
+import { tr } from './i18n';
 
 /**
  * Single source of truth for everything the stage renders: live tiles and
@@ -141,7 +142,7 @@ function recomputeStage(): void {
       key: 'local-screen',
       stableKey: 'local:screen',
       stream: loc.screen,
-      label: `${ses.meName} — экран`,
+      label: tr('{meName} — экран', { meName: ses.meName }),
       kind: 'screen',
       isLocal: true,
       wide: true,
@@ -196,7 +197,7 @@ function recomputeStage(): void {
         key: `${p.id}:screen`,
         stableKey: stableKey(p.clientId, p.id, 'screen'),
         stream: p.screen,
-        label: `${p.name} — экран`,
+        label: tr('{name} — экран', { name: p.name }),
         kind: 'screen',
         isLocal: false,
         wide: true,
@@ -253,8 +254,8 @@ function recomputeStage(): void {
         name: p.name,
         avatar: p.avatar,
         kind: 'screen',
-        label: `${p.name} — экран`,
-        chatLabel: `${p.name} показывает экран${p.state.screen_height ? ` · ${p.state.screen_height}p` : ''} — смотреть`,
+        label: tr('{name} — экран', { name: p.name }),
+        chatLabel: p.state.screen_height ? tr('{name} показывает экран · {height}p — смотреть', { name: p.name, height: p.state.screen_height }) : tr('{name} показывает экран — смотреть', { name: p.name }),
         preset: p.state.screen_height > 0 ? `${p.state.screen_height}p` : '',
         since: 0
       });
@@ -269,7 +270,7 @@ function recomputeStage(): void {
         avatar: p.avatar,
         kind: 'cam',
         label: p.name,
-        chatLabel: `${p.name} включил камеру — смотреть`,
+        chatLabel: tr('{name} включил камеру — смотреть', { name: p.name }),
         since: 0
       });
     }
@@ -311,21 +312,21 @@ export function formatTileMeta(tile: Pick<StageTile, 'stats' | 'preset'>): strin
   const stats = tile.stats;
   const parts: string[] = [];
   if (tile.preset) parts.push(tile.preset);
-  if (stats?.rttMs !== null && stats?.rttMs !== undefined) parts.push(`${Math.round(stats.rttMs)} мс`);
-  if (stats?.fps !== null && stats?.fps !== undefined) parts.push(`${stats.fps} к/с`);
+  if (stats?.rttMs !== null && stats?.rttMs !== undefined) parts.push(tr('{ms} мс', { ms: Math.round(stats.rttMs) }));
+  if (stats?.fps !== null && stats?.fps !== undefined) parts.push(tr('{fps} к/с', { fps: stats.fps }));
   if (stats?.sentFps !== null && stats?.sentFps !== undefined) {
     const max = stats.sentFpsMax ?? stats.sentFps;
     const range = max > stats.sentFps ? `${stats.sentFps}–${max}` : `${max}`;
-    parts.push(`зрителям ${range} к/с`);
+    parts.push(tr('зрителям {range} к/с', { range }));
   }
   if (stats?.lossPct !== null && stats?.lossPct !== undefined && stats.lossPct >= 0.5) {
-    parts.push(`потери ${stats.lossPct.toFixed(stats.lossPct < 10 ? 1 : 0)}%`);
+    parts.push(tr('потери {percent}%', { percent: stats.lossPct.toFixed(stats.lossPct < 10 ? 1 : 0) }));
   }
   if (stats?.bitrateKbps) {
     parts.push(
       stats.bitrateKbps >= 1000
-        ? `${(stats.bitrateKbps / 1000).toFixed(1)} Мбит/с`
-        : `${stats.bitrateKbps} кбит/с`
+        ? tr('{mbps} Мбит/с', { mbps: (stats.bitrateKbps / 1000).toFixed(1) })
+        : tr('{bitrateKbps} кбит/с', { bitrateKbps: stats.bitrateKbps })
     );
   }
   return parts.join(' · ');

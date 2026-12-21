@@ -1,3 +1,4 @@
+import { localeTag, tr } from './i18n';
 // gif: animated avatars are a deliberate SS_ERA feature (the server
 // accepts GIF prefixes too); it stays a raster <img> source like the rest.
 const AVATAR_PATTERN = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
@@ -54,7 +55,7 @@ export function safeSticker(value: unknown): SafeSticker | null {
   if (!image) return null;
   const name =
     typeof v.name === 'string' ? v.name.trim().slice(0, 48) : '';
-  return { id: v.id, name: name || 'Стикер', image };
+  return { id: v.id, name: name || tr('Стикер'), image };
 }
 
 const PRIVATE_V4: Array<(a: number, b: number) => boolean> = [
@@ -131,7 +132,7 @@ export function countryDisplayName(code: string): string {
   const normalized = normalizeCountryCode(code);
   if (!normalized) return '';
   try {
-    return new Intl.DisplayNames(['ru'], { type: 'region' }).of(normalized) ?? normalized;
+    return new Intl.DisplayNames([localeTag()], { type: 'region' }).of(normalized) ?? normalized;
   } catch {
     return normalized;
   }

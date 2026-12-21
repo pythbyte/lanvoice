@@ -23,6 +23,7 @@
   import RoomMark from './RoomMark.svelte';
   import SlidingTabs from './SlidingTabs.svelte';
   import P2pDebug from './P2pDebug.svelte';
+  import { tr } from '../core/i18n';
 
   const modes = [
     { id: 'join', label: 'Войти' },
@@ -235,10 +236,10 @@
     if (codeBusy || busy || $settings.localNetworkOnly) return;
     codeBusy = true;
     codeError = '';
-    codeStatus = 'Подключаемся…';
+    codeStatus = $tr('Подключаемся…');
     try {
       await joinRoom(code, (s) => (codeStatus = s));
-      codeStatus = 'Входим в комнату…';
+      codeStatus = $tr('Входим в комнату…');
       await connectP2p($settings.name, password);
       codeStatus = '';
     } catch (e) {
@@ -258,7 +259,7 @@
       pendingInvite.set(null);
       if ($settings.localNetworkOnly) {
         switchMode('join');
-        codeError = LOCAL_ONLY_MESSAGE;
+        codeError = tr(LOCAL_ONLY_MESSAGE);
         return;
       }
       inviteCode = normalizeRoomCode(pending.code);
@@ -310,19 +311,18 @@
 <div class="screen">
   <div class="card panel">
     <div class="win-scroll stack">
-    <h1>{mode === 'join' ? 'Куда подключиться?' : 'Создать комнату'}</h1>
+    <h1>{mode === 'join' ? $tr('Куда подключиться?') : $tr('Создать комнату')}</h1>
 
     {#if inviteCode}
-      <div class="invite-confirm" role="alertdialog" aria-label="Приглашение в комнату" transition:slide={{ duration: ms(200), easing: cubicOut }}>
-        <span class="dim small-text">Вас приглашают в онлайн-комнату</span>
+      <div class="invite-confirm" role="alertdialog" aria-label={$tr('Приглашение в комнату')} transition:slide={{ duration: ms(200), easing: cubicOut }}>
+        <span class="dim small-text">{$tr('Вас приглашают в онлайн-комнату')}</span>
         <span class="invite-code">{inviteCode}</span>
         <span class="dim small-text">
-          После входа включится ваш микрофон, а участники увидят ваш IP-адрес. Заходите, только если
-          доверяете тому, кто прислал ссылку.
+          {$tr('После входа включится ваш микрофон, а участники увидят ваш IP-адрес. Заходите, только если доверяете тому, кто прислал ссылку.')}
         </span>
         <div class="invite-actions">
-          <button class="btn primary" disabled={codeBusy || busy} onclick={acceptInvite}>Войти</button>
-          <button class="btn" onclick={declineInvite}>Отмена</button>
+          <button class="btn primary" disabled={codeBusy || busy} onclick={acceptInvite}>{$tr('Войти')}</button>
+          <button class="btn" onclick={declineInvite}>{$tr('Отмена')}</button>
         </div>
       </div>
     {/if}
@@ -334,12 +334,12 @@
     {#if mode === 'join'}
       <label>
         <span class="entry-label dim">
-          {$settings.localNetworkOnly ? 'IP-адрес сервера' : 'Код комнаты, ссылка или IP-адрес'}
-          {#if targetAddr}<b>{roomCode ? 'P2P' : 'Адрес'}</b>{/if}
+          {$settings.localNetworkOnly ? $tr('IP-адрес сервера') : $tr('Код комнаты, ссылка или IP-адрес')}
+          {#if targetAddr}<b>{roomCode ? 'P2P' : $tr('Адрес')}</b>{/if}
         </span>
         <span class="destination">
           <input class="input" bind:value={addr} disabled={busy || codeBusy}
-            aria-label={$settings.localNetworkOnly ? 'IP-адрес сервера' : 'Код комнаты, ссылка или IP-адрес'}
+            aria-label={$settings.localNetworkOnly ? $tr('IP-адрес сервера') : $tr('Код комнаты, ссылка или IP-адрес')}
             autocomplete="off" spellcheck="false" oninput={clearPasswordPrompt}
             onkeydown={(e) => e.key === 'Enter' && !e.isComposing && go()} />
           {#if !addr}
@@ -356,18 +356,18 @@
       </label>
       {#if ambiguousHost}
         <button class="as-host" disabled={busy || codeBusy} onclick={() => choose(targetAddr + ':7777')}>
-          Это имя компьютера? Использовать адрес {targetAddr}:7777
+          {$tr('Это имя компьютера? Использовать адрес {targetAddr}:7777', { targetAddr })}
         </button>
       {/if}
       {#if roomCode && $settings.localNetworkOnly}
-        <div class="error small-text">{LOCAL_ONLY_MESSAGE}</div>
+        <div class="error small-text">{$tr(LOCAL_ONLY_MESSAGE)}</div>
       {:else if invalidCode}
-        <div class="error small-text">Проверьте ссылку. Код комнаты состоит из восьми букв и цифр.</div>
+        <div class="error small-text">{$tr('Проверьте ссылку. Код комнаты состоит из восьми букв и цифр.')}</div>
       {:else if roomCode}
-        <div class="dim small-text">При входе по коду участники увидят ваш IP-адрес.</div>
+        <div class="dim small-text">{$tr('При входе по коду участники увидят ваш IP-адрес.')}</div>
       {/if}
       <div class="section-head">
-        <span class="dim">{recent.length ? 'Недавние и доступные' : 'Доступные комнаты'}</span>
+        <span class="dim">{recent.length ? $tr('Недавние и доступные') : $tr('Доступные комнаты')}</span>
         <div class="head-actions">
           {#if showServerSearch}
             <input
@@ -377,15 +377,15 @@
               bind:value={serverQuery}
               tabindex={serverSearchOpen ? 0 : -1}
               aria-hidden={!serverSearchOpen}
-              placeholder="Поиск по имени сервера…"
+              placeholder={$tr('Поиск по имени сервера…')}
               autocomplete="off"
               spellcheck="false"
             />
             <button
               class="icon-btn small"
               class:active={serverSearchOpen}
-              title="Поиск по имени сервера"
-              aria-label="Поиск по имени сервера"
+              title={$tr('Поиск по имени сервера')}
+              aria-label={$tr('Поиск по имени сервера')}
               aria-expanded={serverSearchOpen}
               onclick={toggleServerSearch}
             >
@@ -395,7 +395,7 @@
           <button
             class="icon-btn small"
             class:spinning={scanning}
-            title="Повторить сканирование"
+            title={$tr('Повторить сканирование')}
             disabled={scanning || busy || codeBusy}
             onclick={() => void runScan()}
           >
@@ -405,7 +405,7 @@
       </div>
 
       {#if scanning && discovered.length === 0 && onlineRooms.length === 0}
-        <div class="dim small-text">Поиск серверов…</div>
+        <div class="dim small-text">{$tr('Поиск серверов…')}</div>
       {/if}
 
       {#if discovered.length > 0 || onlineRooms.length > 0 || recent.length > 0}
@@ -414,7 +414,7 @@
             <button class="server-row" class:selected={r.address === (roomCode || targetAddr)}
               disabled={busy || codeBusy} onclick={() => choose(r.address)}>
               <RoomMark icon={r.icon} hue={r.online ? 0 : -85} />
-              <span class="server-main"><b>{r.name}</b><span class="dim small-text">Недавно · {r.address}</span></span>
+              <span class="server-main"><b>{r.name}</b><span class="dim small-text">{$tr('Недавно · {address}', { address: r.address })}</span></span>
               {#if r.protected}<Icon name="lock" size={15} />{/if}
             </button>
           {/each}
@@ -429,14 +429,12 @@
               <RoomMark icon={server.room_icon} hue={-85} />
               <span class="server-main">
                 <b title={server.name || server.addr}>{server.name || server.addr}</b>
-                <span class="dim small-text">LAN · {server.addr} · {server.peers} участн.</span>
+                <span class="dim small-text">{$tr('LAN · {addr} · {peers} участн.', { addr: server.addr, peers: server.peers })}</span>
               </span>
               <span class="server-row-icons">
                 {#if typeof server.ping_ms === 'number'}<span
                     class="ping {pingClass(server.ping_ms)}"
-                    title="Пинг до хоста"><span class="dot"></span>{Math.round(
-                      server.ping_ms
-                    )} мс</span
+                    title={$tr('Пинг до хоста')}><span class="dot"></span>{$tr('{ms} мс', { ms: Math.round(server.ping_ms) })}</span
                   >{/if}
                 {#if server.password_protected}<Icon name="lock" size={15} />{/if}
               </span>
@@ -460,14 +458,12 @@
                 <span class="server-title">
                   <b title={room.name || room.code}>{room.name || room.code}</b>
                 </span>
-                <span class="dim small-text">P2P · {room.version ? `v${room.version}` : `${room.code}`} · {room.peers} участн.</span>
+                <span class="dim small-text">{$tr('P2P · {id} · {peers} участн.', { id: room.version ? `v${room.version}` : `${room.code}`, peers: room.peers })}</span>
               </span>
               <span class="server-row-icons">
                 {#if typeof onlinePings[room.code] === 'number'}<span
                     class="ping {pingClass(onlinePings[room.code])}"
-                    title="Пинг до хоста"><span class="dot"></span>{Math.round(
-                      onlinePings[room.code]
-                    )} мс</span
+                    title={$tr('Пинг до хоста')}><span class="dot"></span>{$tr('{ms} мс', { ms: Math.round(onlinePings[room.code]) })}</span
                   >{/if}
                 <Icon name="globe" size={15} />
                 {#if room.password_protected}<Icon name="lock" size={15} />{/if}
@@ -476,30 +472,30 @@
           {/each}
         </div>
         {#if serverQuery.trim() && filteredDiscovered.length + filteredOnlineRooms.length + filteredRecent.length === 0}
-          <div class="dim small-text">Ничего не найдено по запросу «{serverQuery.trim()}».</div>
+          <div class="dim small-text">{$tr('Ничего не найдено по запросу «{query}».', { query: serverQuery.trim() })}</div>
         {/if}
       {:else if scanDone}
-        <div class="empty dim">Комнат пока нет. Введите адрес, обновите список или создайте свою комнату.</div>
+        <div class="empty dim">{$tr('Комнат пока нет. Введите адрес, обновите список или создайте свою комнату.')}</div>
       {/if}
       {#if $debugKeyPresent && $settings.developerMode}
         <div>
-          <button class="btn small" onclick={() => (showDebug = true)}>Диагностика</button>
+          <button class="btn small" onclick={() => (showDebug = true)}>{$tr('Диагностика')}</button>
         </div>
       {/if}
     {:else}
       <RoomIconPicker icon={roomIcon} disabled={busy || codeBusy} onchange={(value) => { roomIcon = value; }} />
       <label>
-        <span class="dim">Название комнаты</span>
+        <span class="dim">{$tr('Название комнаты')}</span>
         <input
           class="input"
           bind:value={serverName}
           disabled={busy || codeBusy}
           maxlength="48"
-          placeholder="Например, «Игровая»"
+          placeholder={$tr('Например, «Игровая»')}
         />
       </label>
       <label>
-        <span class="dim">Порт</span>
+        <span class="dim">{$tr('Порт')}</span>
         <input class="input" type="number" disabled={busy || codeBusy} min="1" max="65535" bind:value={port} />
       </label>
     {/if}
@@ -512,15 +508,14 @@
     {#if codeError}
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{codeError}</div>
       <div class="dim small-text">
-        Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может
-        понадобиться TURN-сервер (Настройки → Сеть).
+        {$tr('Если соединение не устанавливается из мобильного интернета или из-за строгого NAT, может понадобиться TURN-сервер (Настройки → Сеть).')}
       </div>
     {/if}
 
     {#if showPasswordField}
       <label transition:slide={{ duration: ms(200), easing: cubicOut }}>
         <span class="dim"
-          >{mode === 'host' ? 'Пароль (необязательно)' : 'Пароль комнаты'}</span
+          >{mode === 'host' ? $tr('Пароль (необязательно)') : $tr('Пароль комнаты')}</span
         >
         <span class="pw-field">
           <input
@@ -528,15 +523,15 @@
             type={showPassword ? 'text' : 'password'}
             bind:this={pwInput}
             bind:value={password}
-            placeholder={passwordPrompt && !selectedProtected ? 'Сервер требует пароль' : undefined}
+            placeholder={passwordPrompt && !selectedProtected ? $tr('Сервер требует пароль') : undefined}
             disabled={busy || codeBusy}
             onkeydown={(e) => e.key === 'Enter' && go()}
           />
           <button
             type="button"
             class="pw-toggle"
-            title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
-            aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+            title={showPassword ? $tr('Скрыть пароль') : $tr('Показать пароль')}
+            aria-label={showPassword ? $tr('Скрыть пароль') : $tr('Показать пароль')}
             onclick={() => (showPassword = !showPassword)}
           >
             <Icon name={showPassword ? 'eye-off' : 'eye'} size={16} />
@@ -546,12 +541,12 @@
     {/if}
 
     {#if $session.error}
-      <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$session.error}</div>
+      <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$tr($session.error)}</div>
     {/if}
 
     <button class="btn primary submit" disabled={!canGo} onclick={go}>
       {#if busy || codeBusy}<span class="btn-spin" aria-hidden="true"></span>{/if}
-      <span>{busy || codeBusy ? 'Подключение…' : mode === 'host' ? 'Создать и войти' : selectedName ? `Войти · ${selectedName}` : 'Войти'}</span>
+      <span>{busy || codeBusy ? $tr('Подключение…') : mode === 'host' ? $tr('Создать и войти') : selectedName ? $tr('Войти · {selectedName}', { selectedName }) : $tr('Войти')}</span>
     </button>
     </div>
   </div>

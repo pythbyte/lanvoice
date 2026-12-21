@@ -5,6 +5,35 @@ use tauri::{
     AppHandle, Emitter, Manager,
 };
 
+/// Texts of the tray menu, tooltip and the "still running" notification.
+/// The frontend owns the UI language and pushes these with every tray state
+/// sync; until the first sync the Russian defaults are used.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayLabels {
+    pub show: String,
+    pub mic: String,
+    pub sound: String,
+    pub quit: String,
+    pub unread: String,
+    pub notice_title: String,
+    pub notice_body: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        Self {
+            show: "Открыть".into(),
+            mic: "Микрофон".into(),
+            sound: "Звук".into(),
+            quit: "Выход".into(),
+            unread: "LanVoice — непрочитанных: {n}".into(),
+            notice_title: "LanVoice в трее".into(),
+            notice_body: "Приложение продолжает работать в фоновом режиме".into(),
+        }
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -18,13 +47,21 @@ fn build_menu(
     muted: bool,
     deafened: bool,
     enabled: bool,
+    labels: &TrayLabels,
 ) -> tauri::Result<Menu<tauri::Wry>> {
-    let show = MenuItem::with_id(app, "show", "Открыть", true, None::<&str>)?;
-    let mute = CheckMenuItem::with_id(app, "toggle-mute", "Микрофон", enabled, muted, None::<&str>)?;
-    let deafen =
-        CheckMenuItem::with_id(app, "toggle-deafen", "Звук", enabled, deafened, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", &labels.show, true, None::<&str>)?;
+    let mute =
+        CheckMenuItem::with_id(app, "toggle-mute", &labels.mic, enabled, muted, None::<&str>)?;
+    let deafen = CheckMenuItem::with_id(
+        app,
+        "toggle-deafen",
+        &labels.sound,
+        enabled,
+        deafened,
+        None::<&str>,
+    )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", &labels.quit, true, None::<&str>)?;
     Menu::with_items(app, &[&show, &mute, &deafen, &sep, &quit])
 }
 
@@ -128,9 +165,9 @@ pub fn set_tray_icon_color(app: AppHandle, accent: String) -> Result<(), String>
     tray.set_icon(Some(icon)).map_err(|e| e.to_string())
 }
 
-fn tooltip(unread: u32) -> String {
+fn tooltip(unread: u32, labels: &TrayLabels) -> String {
     if unread > 0 {
-        format!("LanVoice — непрочитанных: {unread}")
+        labels.unread.replace("{n}", &unread.to_string())
     } else {
         "LanVoice".to_string()
     }
@@ -147,19 +184,23 @@ pub fn set_tray_state(
     deafened: bool,
     enabled: bool,
     unread: u32,
+    labels: TrayLabels,
 ) -> Result<(), String> {
+    if let Ok(mut stored) = app.state::<crate::state::AppState>().tray_labels.lock() {
+        *stored = Some(labels.clone());
+    }
     let Some(tray) = app.tray_by_id("main") else {
         return Ok(());
     };
-    let menu = build_menu(&app, muted, deafened, enabled).map_err(|e| e.to_string())?;
+    let menu = build_menu(&app, muted, deafened, enabled, &labels).map_err(|e| e.to_string())?;
     tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
-    tray.set_tooltip(Some(tooltip(unread)))
+    tray.set_tooltip(Some(tooltip(unread, &labels)))
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub fn init(app: &tauri::App) -> tauri::Result<()> {
-    let menu = build_menu(app.handle(), false, false, false)?;
+    let menu = build_menu(app.handle(), false, false, false, &TrayLabels::default())?;
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .tooltip("LanVoice")

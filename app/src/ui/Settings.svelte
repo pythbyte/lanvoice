@@ -24,6 +24,7 @@
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { LOCALES, tr, type Locale } from '../core/i18n';
 
   type Tab = 'profile' | 'audio' | 'keys' | 'look' | 'net';
 
@@ -61,10 +62,10 @@
   const canReconnect = $derived($session.status === 'online' && $session.addr !== 'p2p');
   const reconnectHint = $derived(
     $session.status === 'reconnecting'
-      ? 'Переподключение уже идёт — можно дождаться его или отключиться кнопкой в комнате.'
+      ? $tr('Переподключение уже идёт — можно дождаться его или отключиться кнопкой в комнате.')
       : $session.status === 'online'
-        ? 'В P2P-комнатах по коду переподключение недоступно: выйдите и зайдите заново.'
-        : 'Доступно, когда вы находитесь в комнате.'
+        ? $tr('В P2P-комнатах по коду переподключение недоступно: выйдите и зайдите заново.')
+        : $tr('Доступно, когда вы находитесь в комнате.')
   );
   let systemFonts = $state<string[]>([]);
   let fontsStatus = $state<'idle' | 'loading' | 'done' | 'error'>('idle');
@@ -151,7 +152,7 @@
     onkeydown={trapTab}
   >
     <div class="head">
-      <h2>{profileOnly ? 'Профиль' : 'Настройки'}</h2>
+      <h2>{profileOnly ? $tr('Профиль') : $tr('Настройки')}</h2>
       <DialogCloseButton onclick={onclose} />
     </div>
 
@@ -170,17 +171,17 @@
         </div>
 
         <label>
-          <span class="dim">Имя</span>
+          <span class="dim">{$tr('Имя')}</span>
           <input class="input" value={$settings.name} maxlength="32" onchange={(e) => updateSettings({ name: e.currentTarget.value })} />
         </label>
 
         <label>
-          <span class="dim">О себе</span>
-          <input class="input" value={$settings.about} maxlength="120" placeholder="Коротко о себе" onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
+          <span class="dim">{$tr('О себе')}</span>
+          <input class="input" value={$settings.about} maxlength="120" placeholder={$tr('Коротко о себе')} onchange={(e) => updateSettings({ about: e.currentTarget.value })} />
         </label>
 
         <label>
-          <span class="dim">Папка загрузок</span>
+          <span class="dim">{$tr('Папка загрузок')}</span>
           <span class="dl-row">
             <input
               class="input"
@@ -189,75 +190,61 @@
               placeholder="Downloads/LanVoice"
               title={$settings.downloadDir || defaultDir}
             />
-            <button class="btn small" onclick={() => void pickDownloadDir()}>Выбрать…</button>
+            <button class="btn small" onclick={() => void pickDownloadDir()}>{$tr('Выбрать…')}</button>
             {#if $settings.downloadDir}
               <button class="btn small" onclick={() => void updateSettings({ downloadDir: '' })}>
-                По умолчанию
+                {$tr('По умолчанию')}
               </button>
             {/if}
           </span>
         </label>
         <div class="dim small-text">
-          Сюда сохраняются входящие файлы. Если папка не выбрана, используется
-          встроенная папка Downloads/LanVoice. Изменение применяется к новым
-          загрузкам.
+          {$tr('Сюда сохраняются входящие файлы. Если папка не выбрана, используется встроенная папка Downloads/LanVoice. Изменение применяется к новым загрузкам.')}
         </div>
 
         {#if $debugKeyPresent}
           <label class="check">
             <input type="checkbox" checked={$settings.developerMode} onchange={(e) => { updateSettings({ developerMode: e.currentTarget.checked }); confirmReset = false; }} />
-            Режим разработчика
+            {$tr('Режим разработчика')}
           </label>
           <div class="dim small-text">
-            Показывает отладочные элементы: кнопки «Диагностика» на экране подключения
-            и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск
-            первичной настройки и полный сброс профиля). Работает только при наличии
-            файла debug.key рядом с exe приложения.
+            {$tr('Показывает отладочные элементы: кнопки «Диагностика» на экране подключения и в диалоге приглашения друга, а также блок «Отладка» ниже (запуск первичной настройки и полный сброс профиля). Работает только при наличии файла debug.key рядом с exe приложения.')}
           </div>
         {/if}
 
         {#if $debugKeyPresent && $settings.developerMode}
           <label class="check">
             <input type="checkbox" checked={$settings.experimentalFeatures} onchange={(e) => updateSettings({ experimentalFeatures: e.currentTarget.checked })} />
-            Экспериментальные функции
+            {$tr('Экспериментальные функции')}
           </label>
           <div class="dim small-text">
-            Включает недоработанные возможности: интеграцию YouTube-плеера
-            общей музыки канала (кнопка «Музыка» в панели управления и вкладка
-            «Музыка» в чате) и выбор системного шрифта интерфейса во вкладке
-            «Оформление». Пока флаг выключен, YouTube-интеграция скрыта и не
-            запускается: плеер не играет, а yt-dlp не загружается.
+            {$tr('Включает недоработанные возможности: интеграцию YouTube-плеера общей музыки канала (кнопка «Музыка» в панели управления и вкладка «Музыка» в чате) и выбор системного шрифта интерфейса во вкладке «Оформление». Пока флаг выключен, YouTube-интеграция скрыта и не запускается: плеер не играет, а yt-dlp не загружается.')}
           </div>
         {/if}
 
         {#if ondebugfirstrun && $debugKeyPresent && $settings.developerMode}
           <div class="box">
-            <b>Отладка</b>
+            <b>{$tr('Отладка')}</b>
             <div class="dim small-text">
-              Открыть мастер первичной настройки поверх текущего экрана, не сбрасывая
-              сохранённый флаг пройденного онбординга. Правки имени, аватара и устройств
-              применяются так же, как в обычном мастере.
+              {$tr('Открыть мастер первичной настройки поверх текущего экрана, не сбрасывая сохранённый флаг пройденного онбординга. Правки имени, аватара и устройств применяются так же, как в обычном мастере.')}
             </div>
             <div>
               <button class="btn small" onclick={ondebugfirstrun}>
-                Запустить первичную настройку
+                {$tr('Запустить первичную настройку')}
               </button>
             </div>
             <div class="dim small-text">
-              Полный сброс: сохранённые настройки (профиль, устройства, горячие
-              клавиши, TURN, тема) и локальная история чата будут забыты,
-              приложение перезапустится, и со следующего запуска снова пойдёт
-              мастер первичной настройки.
+              {$tr('Полный сброс: сохранённые настройки (профиль, устройства, горячие клавиши, TURN, тема) и локальная история чата будут забыты, приложение перезапустится, и со следующего запуска снова пойдёт мастер первичной настройки.')}
             </div>
             <div>
               <button
                 class="btn small"
                 onclick={() => (confirmReset ? resetAppToFirstRun() : (confirmReset = true))}
               >
-                {confirmReset ? 'Точно сбросить всё? Нажмите ещё раз' : 'Сбросить всё и перезапустить'}
+                {confirmReset ? $tr('Точно сбросить всё? Нажмите ещё раз') : $tr('Сбросить всё и перезапустить')}
               </button>
               {#if confirmReset}
-                <button class="btn small" onclick={() => (confirmReset = false)}>Отмена</button>
+                <button class="btn small" onclick={() => (confirmReset = false)}>{$tr('Отмена')}</button>
               {/if}
             </div>
           </div>
@@ -265,46 +252,46 @@
 
       {:else if tab === 'audio'}
         <label>
-          <span class="dim">Микрофон</span>
+          <span class="dim">{$tr('Микрофон')}</span>
           <select class="input" value={$settings.micId} onchange={(e) => updateSettings({ micId: e.currentTarget.value })}>
-            <option value="">По умолчанию</option>
+            <option value="">{$tr('По умолчанию')}</option>
             {#each $devices.mics as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
           </select>
         </label>
 
         <label>
-          <span class="dim">Вывод звука</span>
+          <span class="dim">{$tr('Вывод звука')}</span>
           <select class="input" value={$settings.speakerId} onchange={(e) => updateSettings({ speakerId: e.currentTarget.value })}>
-            <option value="">По умолчанию</option>
+            <option value="">{$tr('По умолчанию')}</option>
             {#each $devices.speakers as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
           </select>
         </label>
 
         <label>
-          <span class="dim">Камера</span>
+          <span class="dim">{$tr('Камера')}</span>
           <select class="input" value={$settings.cameraId} onchange={(e) => updateSettings({ cameraId: e.currentTarget.value })}>
-            <option value="">По умолчанию</option>
+            <option value="">{$tr('По умолчанию')}</option>
             {#each $devices.cameras as d (d.deviceId)}<option value={d.deviceId}>{d.label || d.deviceId}</option>{/each}
           </select>
         </label>
 
         <label>
-          <span class="dim">Режим микрофона</span>
+          <span class="dim">{$tr('Режим микрофона')}</span>
           <select class="input" value={$settings.micMode} onchange={(e) => updateSettings({ micMode: e.currentTarget.value as Settings['micMode'] })}>
-            <option value="voice">Активация по голосу</option>
+            <option value="voice">{$tr('Активация по голосу')}</option>
             <option value="ptt">Push-to-talk</option>
           </select>
         </label>
 
         <div class="box">
           <div class="row">
-            <b>Уровень микрофона</b>
+            <b>{$tr('Уровень микрофона')}</b>
             <span class="dim">
               {#if !$local.micAvailable}
-                микрофон недоступен
+                {$tr('микрофон недоступен')}
               {:else}
-                {$meter.db <= -99 ? '−∞' : Math.round($meter.db)} дБ ·
-                {$meter.open ? 'передаётся' : 'тишина'}
+                {$tr('{db} дБ ·', { db: $meter.db <= -99 ? '−∞' : Math.round($meter.db) })}
+                {$meter.open ? $tr('передаётся') : $tr('тишина')}
               {/if}
             </span>
           </div>
@@ -314,7 +301,7 @@
           </div>
 
           <label>
-            <span class="dim">Порог активации: {$settings.voiceThresholdDb} дБ</span>
+            <span class="dim">{$tr('Порог активации: {voiceThresholdDb} дБ', { voiceThresholdDb: $settings.voiceThresholdDb })}</span>
             <input
               type="range"
               min="-80"
@@ -325,7 +312,7 @@
             />
           </label>
           <label>
-            <span class="dim">Удержание после речи: {$settings.voiceHoldMs} мс</span>
+            <span class="dim">{$tr('Удержание после речи: {voiceHoldMs} мс', { voiceHoldMs: $settings.voiceHoldMs })}</span>
             <input
               type="range"
               min="0"
@@ -336,7 +323,7 @@
             />
           </label>
           <label>
-            <span class="dim">Усиление микрофона: {Math.round($settings.micGain * 100)}%</span>
+            <span class="dim">{$tr('Усиление микрофона: {percent}%', { percent: Math.round($settings.micGain * 100) })}</span>
             <input
               type="range"
               min="0"
@@ -347,48 +334,48 @@
             />
           </label>
           {#if $settings.micMode !== 'voice'}
-            <div class="dim small-text">Порог работает в режиме «Активация по голосу».</div>
+            <div class="dim small-text">{$tr('Порог работает в режиме «Активация по голосу».')}</div>
           {/if}
         </div>
 
         <div class="box">
           <div class="row">
-            <b>Проверка микрофона</b>
+            <b>{$tr('Проверка микрофона')}</b>
             <button class="btn small" class:primary={$monitor} disabled={!$local.micAvailable} onclick={() => setMonitor(!$monitor)}>
-              <Icon name="headphones" size={14} />{$monitor ? 'Остановить' : 'Послушать себя'}
+              <Icon name="headphones" size={14} />{$monitor ? $tr('Остановить') : $tr('Послушать себя')}
             </button>
           </div>
           <div class="dim small-text">
-            Вы слышите звук так, как его услышат другие, с учётом порога и усиления. Используйте наушники, иначе возможен фидбэк.
+            {$tr('Вы слышите звук так, как его услышат другие, с учётом порога и усиления. Используйте наушники, иначе возможен фидбэк.')}
           </div>
         </div>
 
         <label class="check">
           <input type="checkbox" checked={$settings.echoCancellation} onchange={(e) => updateSettings({ echoCancellation: e.currentTarget.checked })} />
-          Эхоподавление
-          <span class="for-speakers">Для колонок</span>
+          {$tr('Эхоподавление')}
+          <span class="for-speakers">{$tr('Для колонок')}</span>
         </label>
         <label class="check">
           <input type="checkbox" checked={$settings.noiseSuppression} onchange={(e) => updateSettings({ noiseSuppression: e.currentTarget.checked })} />
-          Шумоподавление
+          {$tr('Шумоподавление')}
         </label>
         <label class="check">
           <input type="checkbox" checked={$settings.autoGain} onchange={(e) => updateSettings({ autoGain: e.currentTarget.checked })} />
-          Автоусиление
+          {$tr('Автоусиление')}
         </label>
 
         <div class="sounds-row">
           <label
             class="check sounds-check"
-            title="Звуки событий (подключение, сообщения, трансляции, переключение каналов)"
+            title={$tr('Звуки событий (подключение, сообщения, трансляции, переключение каналов)')}
           >
             <input type="checkbox" checked={$settings.soundsEnabled} onchange={(e) => updateSettings({ soundsEnabled: e.currentTarget.checked })} />
-            <span>Звуки событий</span>
+            <span>{$tr('Звуки событий')}</span>
           </label>
           <input
             class="sounds-vol"
             type="range"
-            aria-label="Громкость звуков"
+            aria-label={$tr('Громкость звуков')}
             min="0"
             max="1"
             step="0.05"
@@ -400,7 +387,7 @@
             >{Math.round($settings.soundVolume * 100)}%</span
           >
           <button class="btn small" disabled={!$settings.soundsEnabled} onclick={() => playSound('message')}>
-            Проверить звук
+            {$tr('Проверить звук')}
           </button>
         </div>
       {:else if tab === 'keys'}
@@ -412,24 +399,18 @@
             checked={$settings.localNetworkOnly}
             onchange={(e) => updateSettings({ localNetworkOnly: e.currentTarget.checked })}
           />
-          Только локальная сеть
+          {$tr('Только локальная сеть')}
         </label>
         <div class="dim small-text">
-          Ничего не уходит за пределы вашей сети: без STUN-серверов Google, Tencent и Xiaomi, без
-          сервера сигналинга и без онлайн-комнат по коду. Работают комнаты в локальной сети и по
-          VPN. Применяется к новым соединениям.
+          {$tr('Ничего не уходит за пределы вашей сети: без STUN-серверов Google, Tencent и Xiaomi, без сервера сигналинга и без онлайн-комнат по коду. Работают комнаты в локальной сети и по VPN. Применяется к новым соединениям.')}
         </div>
         {#if !$settings.localNetworkOnly}
         <div class="dim small-text">
-          TURN-релей нужен для подключений вне локальной сети, где прямой путь
-          невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео
-          и P2P-сигналинг пойдут через релей, но останутся зашифрованы DTLS.
-          Если поля пустые, TURN не используется — только прямые соединения.
-          Свой сервер можно поднять на coturn, например:
-          <code>turn:ваш.сервер:3478</code>
+          {$tr('TURN-релей нужен для подключений вне локальной сети, где прямой путь невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео и P2P-сигналинг пойдут через релей, но останутся зашифрованы DTLS. Если поля пустые, TURN не используется — только прямые соединения. Свой сервер можно поднять на coturn, например:')}
+          <code>{$tr('turn:ваш.сервер:3478')}</code>
         </div>
         <label>
-          <span class="dim">URL TURN-сервера</span>
+          <span class="dim">{$tr('URL TURN-сервера')}</span>
           <input
             class="input"
             value={$settings.turnUrl}
@@ -438,21 +419,21 @@
           />
         </label>
         <label>
-          <span class="dim">Логин TURN</span>
+          <span class="dim">{$tr('Логин TURN')}</span>
           <input
             class="input"
             value={$settings.turnUsername}
-            placeholder="необязательно"
+            placeholder={$tr('необязательно')}
             onchange={(e) => updateSettings({ turnUsername: e.currentTarget.value })}
           />
         </label>
         <label>
-          <span class="dim">Пароль TURN</span>
+          <span class="dim">{$tr('Пароль TURN')}</span>
           <input
             class="input"
             type="password"
             value={$settings.turnPassword}
-            placeholder="необязательно"
+            placeholder={$tr('необязательно')}
             onchange={(e) => updateSettings({ turnPassword: e.currentTarget.value })}
           />
         </label>
@@ -464,7 +445,7 @@
             onclick={() => void forceReconnect()}
           >
             <Icon name="refresh" size={15} />
-            {$session.status === 'reconnecting' ? 'Переподключение…' : 'Переподключиться'}
+            {$session.status === 'reconnecting' ? $tr('Переподключение…') : $tr('Переподключиться')}
           </button>
           {#if !canReconnect}
             <div class="dim small-text" style="margin-top:6px">{reconnectHint}</div>
@@ -472,7 +453,17 @@
         </div>
       {:else}
         <label>
-          <span class="dim">Масштаб интерфейса: {Math.round($settings.uiScale * 100)}%</span>
+          <span class="dim">{$tr('Язык интерфейса')}</span>
+          <select
+            class="input"
+            value={$settings.language}
+            onchange={(e) => updateSettings({ language: e.currentTarget.value as Locale })}
+          >
+            {#each LOCALES as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+          </select>
+        </label>
+        <label>
+          <span class="dim">{$tr('Масштаб интерфейса: {percent}%', { percent: Math.round($settings.uiScale * 100) })}</span>
           <input
             type="range"
             min="75"
@@ -483,38 +474,36 @@
           />
         </label>
         <div class="box">
-          <b>Оверлей участников</b>
+          <b>{$tr('Оверлей участников')}</b>
           <div class="dim small-text">
-            Небольшое окно с аватарками и статусами участников текущего канала
-            поверх игр и приложений.
+            {$tr('Небольшое окно с аватарками и статусами участников текущего канала поверх игр и приложений.')}
           </div>
           <label>
-            <span class="dim">Позиция</span>
+            <span class="dim">{$tr('Позиция')}</span>
             <select class="input" value={$settings.overlayPosition} onchange={(e) => updateSettings({ overlayPosition: e.currentTarget.value as Settings['overlayPosition'] })}>
-              <option value="top-left">Сверху слева</option>
-              <option value="top-right">Сверху справа</option>
-              <option value="bottom-left">Снизу слева</option>
-              <option value="bottom-right">Снизу справа</option>
+              <option value="top-left">{$tr('Сверху слева')}</option>
+              <option value="top-right">{$tr('Сверху справа')}</option>
+              <option value="bottom-left">{$tr('Снизу слева')}</option>
+              <option value="bottom-right">{$tr('Снизу справа')}</option>
             </select>
           </label>
           <label class="check">
             <input type="checkbox" checked={$settings.overlayAlwaysVisible} onchange={(e) => updateSettings({ overlayAlwaysVisible: e.currentTarget.checked })} />
-            Отображать всегда
+            {$tr('Отображать всегда')}
           </label>
           {#if $debugKeyPresent && $settings.developerMode}
             <label class="check">
               <input type="checkbox" checked={$settings.overlayClickThrough} onchange={(e) => updateSettings({ overlayClickThrough: e.currentTarget.checked })} />
-              Пропускать клики мыши (click-through)
+              {$tr('Пропускать клики мыши (click-through)')}
             </label>
             <div class="dim small-text">
-              Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей
-              можно перетаскивать за верхнюю полоску.
+              {$tr('Включено: мышь проходит сквозь оверлей в игру. Выключено: оверлей можно перетаскивать за верхнюю полоску.')}
             </div>
           {/if}
           <label>
             <!-- Stored as opacity (0.4..1); the slider speaks transparency
                  (0..60%), so right = more transparent, as labeled. -->
-            <span class="dim">Прозрачность фона: {Math.round((1 - $settings.overlayOpacity) * 100)}%</span>
+            <span class="dim">{$tr('Прозрачность фона: {percent}%', { percent: Math.round((1 - $settings.overlayOpacity) * 100) })}</span>
             <input
               type="range"
               min="0"
@@ -529,31 +518,29 @@
         {#if experimentalOn}
           <div class="box">
             <label>
-              <span class="dim">Шрифт интерфейса</span>
+              <span class="dim">{$tr('Шрифт интерфейса')}</span>
               <select
                 class="input"
                 value={$settings.uiFont}
                 disabled={fontsStatus === 'loading' || fontsStatus === 'error'}
                 onchange={(e) => updateSettings({ uiFont: e.currentTarget.value })}
               >
-                <option value="">По умолчанию</option>
+                <option value="">{$tr('По умолчанию')}</option>
                 {#each systemFonts as f (f)}
                   <option value={f} style:font-family={`"${f}", sans-serif`}>{f}</option>
                 {/each}
                 {#if $settings.uiFont && !systemFonts.includes($settings.uiFont)}
-                  <option value={$settings.uiFont}>{$settings.uiFont} (не найден в системе)</option>
+                  <option value={$settings.uiFont}>{$tr('{uiFont} (не найден в системе)', { uiFont: $settings.uiFont })}</option>
                 {/if}
               </select>
             </label>
             <div class="dim small-text">
               {#if fontsStatus === 'loading'}
-                Загружаем шрифты Windows…
+                {$tr('Загружаем шрифты Windows…')}
               {:else if fontsStatus === 'error'}
-                Не удалось получить список шрифтов Windows.
+                {$tr('Не удалось получить список шрифтов Windows.')}
               {:else}
-                Применяется ко всему интерфейсу сразу, включая оверлей. Шрифт из
-                списка может ломать вёрстку отдельных элементов — это
-                экспериментальная функция.
+                {$tr('Применяется ко всему интерфейсу сразу, включая оверлей. Шрифт из списка может ломать вёрстку отдельных элементов — это экспериментальная функция.')}
               {/if}
             </div>
           </div>

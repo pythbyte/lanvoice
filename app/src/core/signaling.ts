@@ -7,6 +7,7 @@ import { extractRoomCodeInput, normalizeCountryCode } from './safe';
 import { appUpdate, peers, session } from './state';
 import { safeRoomIcon } from './roomIcon';
 import { writable } from './store';
+import { tr } from './i18n';
 
 export interface HostGuest {
   peerId: string;
@@ -392,17 +393,17 @@ function newId(): string {
 function humanError(message: string | undefined): string {
   switch (message) {
     case 'room not found':
-      return 'Комната с таким кодом не найдена';
+      return tr('Комната с таким кодом не найдена');
     case 'room full':
-      return 'Комната заполнена';
+      return tr('Комната заполнена');
     case 'room closed':
-      return 'Хост закрыл комнату';
+      return tr('Хост закрыл комнату');
     case 'rate limited':
-      return 'Слишком много попыток, подождите минуту';
+      return tr('Слишком много попыток, подождите минуту');
     case 'server full':
-      return 'Сервер сигналинга переполнен';
+      return tr('Сервер сигналинга переполнен');
     default:
-      return message ? `Ошибка сигналинга: ${message}` : 'Ошибка сигналинга';
+      return message ? tr('Ошибка сигналинга: {message}', { message }) : tr('Ошибка сигналинга');
   }
 }
 
@@ -424,8 +425,8 @@ function hasTurnConfigured(): boolean {
  */
 function iceFailMessage(): string {
   return hasTurnConfigured()
-    ? 'Не удалось установить P2P-соединение (ICE)'
-    : 'Не удалось установить P2P-соединение (ICE): похоже, обе стороны за NAT/CGNAT и прямое соединение невозможно — укажите TURN-сервер в «Настройки → Сеть» на обеих машинах';
+    ? tr('Не удалось установить P2P-соединение (ICE)')
+    : tr('Не удалось установить P2P-соединение (ICE): похоже, обе стороны за NAT/CGNAT и прямое соединение невозможно — укажите TURN-сервер в «Настройки → Сеть» на обеих машинах');
 }
 
 function safeClose(target: { close(): void } | null | undefined): void {
@@ -461,7 +462,7 @@ function openSignal(
     try {
       ws = new WebSocket(url);
     } catch {
-      reject(new Error('Неверный адрес сервера сигналинга'));
+      reject(new Error(tr('Неверный адрес сервера сигналинга')));
       return;
     }
     dbg('signal', `connecting ${url}`);
@@ -469,7 +470,7 @@ function openSignal(
     const timer = window.setTimeout(() => {
       if (opened) return;
       safeClose(ws);
-      reject(new Error('Сервер сигналинга не отвечает'));
+      reject(new Error(tr('Сервер сигналинга не отвечает')));
     }, 10000);
     ws.onopen = () => {
       opened = true;
@@ -491,7 +492,7 @@ function openSignal(
     ws.onclose = () => {
       window.clearTimeout(timer);
       dbg('signal', 'socket closed');
-      if (!opened) reject(new Error('Не удалось подключиться к серверу сигналинга'));
+      if (!opened) reject(new Error(tr('Не удалось подключиться к серверу сигналинга')));
       onClose(ws);
     };
   });
@@ -767,7 +768,7 @@ function bridgeToLocalServer(p: HostPairing): void {
     }
   };
   ws.onerror = () => {
-    p.status = 'Ошибка соединения с локальным сервером комнаты';
+    p.status = tr('Ошибка соединения с локальным сервером комнаты');
     publishHost();
   };
   ws.onclose = () => {
@@ -791,8 +792,8 @@ async function hostAddGuest(peerId: string, probe = false): Promise<void> {
     ws: null,
     wsQueue: [],
     open: false,
-    label: probe ? 'Проверка пинга' : `Друг ${guestCounter}`,
-    status: 'Устанавливаем соединение…',
+    label: probe ? tr('Проверка пинга') : tr('Друг {guestCounter}', { guestCounter }),
+    status: tr('Устанавливаем соединение…'),
     probe,
     migrates: false,
     canHost: false
@@ -815,7 +816,7 @@ async function hostAddGuest(peerId: string, probe = false): Promise<void> {
       }
       closeHostPairing(peerId);
     } else if (pc.connectionState === 'connected' && !p.open) {
-      p.status = 'Соединено, открываем канал…';
+      p.status = tr('Соединено, открываем канал…');
       publishHost();
     }
   };
@@ -831,7 +832,7 @@ async function hostAddGuest(peerId: string, probe = false): Promise<void> {
       // for); never bridge it to the room server or list it.
       return;
     }
-    p.status = 'Подключён';
+    p.status = tr('Подключён');
     publishHost();
     bridgeToLocalServer(p);
   };
@@ -862,7 +863,7 @@ async function onHostMessage(m: SignalMsg): Promise<void> {
     case 'hosted': {
       const code = m.room ?? '';
       const cur = hostInvite.get();
-      if (cur) hostInvite.set({ ...cur, code, status: 'Код действует, пока открыта эта комната' });
+      if (cur) hostInvite.set({ ...cur, code, status: tr('Код действует, пока открыта эта комната') });
       planSuccession();
       dbg('host', `room registered ${code}`);
       hostWait?.resolve(code);
@@ -912,12 +913,12 @@ function onHostSocketClosed(ws: WebSocket): void {
   cancelSuccession();
   hostSock = null;
   if (hostWait) {
-    hostWait.reject(new Error('Соединение с сервером сигналинга потеряно'));
+    hostWait.reject(new Error(tr('Соединение с сервером сигналинга потеряно')));
     hostWait = null;
   }
   const cur = hostInvite.get();
   if (cur) {
-    hostInvite.set({ ...cur, code: null, status: 'Соединение с сервером сигналинга потеряно — создайте код заново' });
+    hostInvite.set({ ...cur, code: null, status: tr('Соединение с сервером сигналинга потеряно — создайте код заново') });
   }
 }
 
@@ -925,7 +926,7 @@ export async function startHosting(
   localWsUrl: string,
   meta: HostPublicMeta = {}
 ): Promise<string> {
-  if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
+  if (settings.get().localNetworkOnly) throw new Error(tr(LOCAL_ONLY_MESSAGE));
   const existing = hostInvite.get();
   if (hostSock && existing?.code) {
     hostLocalUrl = localWsUrl;
@@ -939,7 +940,7 @@ export async function startHosting(
   lastReportedPeers = roomPeerCount();
   hostInvite.set({
     code: null,
-    status: 'Подключаемся к серверу сигналинга…',
+    status: tr('Подключаемся к серверу сигналинга…'),
     guests: [],
     public: meta.public ?? false
   });
@@ -964,7 +965,7 @@ export async function startHosting(
     return await new Promise<string>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         hostWait = null;
-        reject(new Error('Сервер сигналинга не ответил'));
+        reject(new Error(tr('Сервер сигналинга не ответил')));
       }, 10000);
       hostWait = {
         resolve: (code) => {
@@ -1012,7 +1013,7 @@ export function closeInvite(): void {
   hostSock = null;
   lastReportedPeers = -1;
   if (hostWait) {
-    hostWait.reject(new Error('Отменено'));
+    hostWait.reject(new Error(tr('Отменено')));
     hostWait = null;
   }
   if (ws) {
@@ -1115,13 +1116,13 @@ async function openStandby(): Promise<string> {
       onHostSocketClosed(closed);
     } else if (standby === state) {
       standby = null;
-      reject(new Error('Соединение с сервером сигналинга потеряно'));
+      reject(new Error(tr('Соединение с сервером сигналинга потеряно')));
       void sendControl(guestDc, { t: 'unprepared' });
     }
   });
   if (standby !== state) {
     safeClose(ws);
-    throw new Error('Отменено');
+    throw new Error(tr('Отменено'));
   }
   state.ws = ws;
   sendSignal(ws, {
@@ -1131,7 +1132,7 @@ async function openStandby(): Promise<string> {
     peers: 1,
     client_version: appVersion || undefined
   });
-  const timer = window.setTimeout(() => reject(new Error('Сервер сигналинга не ответил')), 10000);
+  const timer = window.setTimeout(() => reject(new Error(tr('Сервер сигналинга не ответил'))), 10000);
   try {
     return await hosted;
   } finally {
@@ -1158,7 +1159,7 @@ export async function promoteStandby(
   lastReportedPeers = roomPeerCount();
   hostInvite.set({
     code: s.code,
-    status: 'Роль хоста передана вам — у комнаты новый код',
+    status: tr('Роль хоста передана вам — у комнаты новый код'),
     guests: [],
     public: meta.public
   });
@@ -1263,9 +1264,9 @@ function closeGuest(): void {
 }
 
 export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void): Promise<void> {
-  if (settings.get().localNetworkOnly) throw new Error(LOCAL_ONLY_MESSAGE);
+  if (settings.get().localNetworkOnly) throw new Error(tr(LOCAL_ONLY_MESSAGE));
   const code = normalizeRoomCode(codeRaw);
-  if (!code) throw new Error('Код должен состоять из 8 символов, например K7QX-9M2P');
+  if (!code) throw new Error(tr('Код должен состоять из 8 символов, например K7QX-9M2P'));
   abortJoin?.();
   closeGuest();
   guestRoomCode = code;
@@ -1289,7 +1290,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     closeGuest();
     rejectOpen(new Error(msg));
   };
-  const abort = () => fail('Отменено');
+  const abort = () => fail(tr('Отменено'));
   abortJoin = abort;
   const send = (c: RTCIceCandidateInit) => {
     sendSignal(guestSock, { type: 'candidate', to: hostId, data: c });
@@ -1315,7 +1316,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
         settled = true;
         window.clearTimeout(timer);
         dbg('guest', 'datachannel OPEN');
-        onStatus?.('Соединение установлено');
+        onStatus?.(tr('Соединение установлено'));
         resolveOpen();
         window.setTimeout(() => {
           if (pc !== guestPc || dc !== guestDc) return;
@@ -1326,7 +1327,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       };
       dc.onclose = () => {
         dbg('guest', 'datachannel closed');
-        fail('P2P-канал закрыт');
+        fail(tr('P2P-канал закрыт'));
       };
     };
     let lostTimer = 0;
@@ -1343,7 +1344,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
         return;
       }
       if (pc.connectionState === 'failed') fail(iceFailMessage());
-      else if (pc.connectionState === 'connected' && !settled) onStatus?.('Открываем канал…');
+      else if (pc.connectionState === 'connected' && !settled) onStatus?.(tr('Открываем канал…'));
     };
     pc.oniceconnectionstatechange = () => {
       dbg('guest', `iceConnectionState=${pc.iceConnectionState}`);
@@ -1357,7 +1358,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     if (pc !== guestPc || settled) return;
     if (local) sendSignal(guestSock, { type: 'answer', to: hostId, data: local.toJSON() });
     releaseLocal(l, send);
-    onStatus?.('Устанавливаем прямое соединение…');
+    onStatus?.(tr('Устанавливаем прямое соединение…'));
   };
 
   const handler = serial(async (m) => {
@@ -1366,7 +1367,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
       case 'joined':
         hostId = m.peers?.[0] ?? '';
         dbg('guest', `joined room ${code}, host=${hostId}`);
-        onStatus?.('Ждём ответа хоста…');
+        onStatus?.(tr('Ждём ответа хоста…'));
         break;
       case 'offer':
         if (m.from && m.data) {
@@ -1378,7 +1379,7 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
         if (link && m.data) await remoteCandidate(link, m.data as RTCIceCandidateInit);
         break;
       case 'peer_left':
-        fail('Хост отключился');
+        fail(tr('Хост отключился'));
         break;
       case 'update_available':
         noteUpdateAvailable(m);
@@ -1389,19 +1390,19 @@ export async function joinRoom(codeRaw: string, onStatus?: (s: string) => void):
     }
   });
 
-  onStatus?.('Подключаемся к серверу…');
+  onStatus?.(tr('Подключаемся к серверу…'));
   const ws = await openSignal(handler, (closed) => {
     if (guestSock === closed) {
       guestSock = null;
-      fail('Соединение с сервером сигналинга потеряно');
+      fail(tr('Соединение с сервером сигналинга потеряно'));
     }
   });
   if (settled || abortJoin !== abort) {
     safeClose(ws);
-    throw new Error('Отменено');
+    throw new Error(tr('Отменено'));
   }
   guestSock = ws;
-  timer = window.setTimeout(() => fail('Время ожидания соединения истекло'), 30000);
+  timer = window.setTimeout(() => fail(tr('Время ожидания соединения истекло')), 30000);
   sendSignal(ws, { type: 'join', room: code, peer_id: myId, client_version: appVersion || undefined });
   await opened;
 }

@@ -2,6 +2,7 @@
   import { safeStickerImage } from '../core/safe';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let { image, name }: { image: string; name: string } = $props();
 
@@ -28,7 +29,7 @@
 {:else}
   <span class="sticker-broken">
     <Icon name="sticker" size={18} />
-    <span>{name || 'Стикер'}</span>
+    <span>{name || $tr('Стикер')}</span>
   </span>
 {/if}
 
@@ -39,7 +40,7 @@
     aria-modal="true"
     aria-label={name}
     tabindex="-1"
-    title="Закрыть"
+    title={$tr('Закрыть')}
     onclick={() => (open = false)}
     onkeydown={(e) => { if (e.key === 'Escape') open = false; }}
   >

@@ -10,6 +10,7 @@
   import { settings } from '../core/settings';
   import { musicError, musicListening, musicPlayerDiag, musicState, session } from '../core/state';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   let query = $state('');
   let results = $state<YtVideo[]>([]);
@@ -35,17 +36,17 @@
   function playerLabel(code: number | null | undefined): string {
     switch (code) {
       case 1:
-        return 'играет';
+        return $tr('играет');
       case 2:
-        return 'пауза';
+        return $tr('пауза');
       case 3:
-        return 'буферизация';
+        return $tr('буферизация');
       case 5:
-        return 'готов (cued)';
+        return $tr('готов (cued)');
       case 0:
-        return 'конец';
+        return $tr('конец');
       case -1:
-        return 'не начат';
+        return $tr('не начат');
       default:
         return '—';
     }
@@ -94,27 +95,26 @@
 
 <div class="mu">
   <div class="mu-experimental" role="note">
-    <span class="mu-exp-badge">Экспериментально</span>
+    <span class="mu-exp-badge">{$tr('Экспериментально')}</span>
     <span>
-      Эта функция находится в разработке и может работать некорректно: поиск, синхронизация между
-      слушателями и воспроизведение могут давать сбои.
+      {$tr('Эта функция находится в разработке и может работать некорректно: поиск, синхронизация между слушателями и воспроизведение могут давать сбои.')}
     </span>
   </div>
   <div class="mu-search">
     <input
       class="input"
       type="text"
-      placeholder="Поиск или ссылка на YouTube…"
+      placeholder={$tr('Поиск или ссылка на YouTube…')}
       bind:value={query}
       disabled={busy}
       onkeydown={(e) => e.key === 'Enter' && void submitSearch()}
     />
     <button class="btn small" disabled={busy || !query.trim()} onclick={() => void submitSearch()}>
-      {busy ? '…' : 'Найти'}
+      {busy ? '…' : $tr('Найти')}
     </button>
   </div>
   <div class="dim small-text">
-    Ссылку можно просто вставить сюда и нажать Enter — видео добавится в очередь.
+    {$tr('Ссылку можно просто вставить сюда и нажать Enter — видео добавится в очередь.')}
   </div>
 
   {#if error}
@@ -130,8 +130,8 @@
       <div class="mu-now-main">
         <div class="mu-title" title={current.title}>{current.title}</div>
         <div class="dim small-text">
-          Заказал: {current.requested_by_name || '—'}
-          {#if paused}· пауза{/if}
+          {$tr('Заказал: {name}', { name: current.requested_by_name || '—' })}
+          {#if paused}{$tr('· пауза')}{/if}
         </div>
         <div class="mu-controls">
           <button
@@ -139,25 +139,25 @@
             onclick={() => setMusicListening(!$musicListening)}
           >
             <Icon name={$musicListening ? 'pause' : 'play'} size={14} />
-            {$musicListening ? 'Не слушать' : 'Слушать'}
+            {$musicListening ? $tr('Не слушать') : $tr('Слушать')}
           </button>
           {#if isAdmin && playing}
-            <button class="icon-btn" title="Пауза" onclick={() => musicControl('pause')}>
+            <button class="icon-btn" title={$tr('Пауза')} onclick={() => musicControl('pause')}>
               <Icon name="pause" size={16} />
             </button>
           {/if}
           {#if isAdmin && paused}
-            <button class="icon-btn" title="Продолжить" onclick={() => musicControl('resume')}>
+            <button class="icon-btn" title={$tr('Продолжить')} onclick={() => musicControl('resume')}>
               <Icon name="play" size={16} />
             </button>
           {/if}
           {#if canSkipCurrent()}
-            <button class="icon-btn" title="Пропустить трек" onclick={() => musicControl('skip')}>
+            <button class="icon-btn" title={$tr('Пропустить трек')} onclick={() => musicControl('skip')}>
               <Icon name="next" size={16} />
             </button>
           {/if}
           {#if isAdmin}
-            <button class="icon-btn danger" title="Остановить и очистить очередь" onclick={() => musicControl('stop')}>
+            <button class="icon-btn danger" title={$tr('Остановить и очистить очередь')} onclick={() => musicControl('stop')}>
               <Icon name="square" size={15} />
             </button>
           {/if}
@@ -176,18 +176,18 @@
         </label>
         <div class="dim small-text mu-diag">
           {#if !$musicListening}
-            Плеер выключен — нажмите «Слушать», чтобы включить звук.
+            {$tr('Плеер выключен — нажмите «Слушать», чтобы включить звук.')}
           {:else if $musicPlayerDiag?.api === 'ошибка загрузки'}
-            Не удалось загрузить YouTube API — проверьте интернет.
+            {$tr('Не удалось загрузить YouTube API — проверьте интернет.')}
           {:else if !$musicPlayerDiag?.ready}
-            Плеер: загрузка…
+            {$tr('Плеер: загрузка…')}
           {:else}
-            Плеер: {playerLabel(playerState)}
-            {#if $musicPlayerDiag.volume !== null}· громкость {$musicPlayerDiag.volume}{/if}
-            {#if $musicPlayerDiag.muted}· звук выключен плеером{/if}
-            {#if $musicPlayerDiag.error !== null}· ошибка {$musicPlayerDiag.error}{/if}
+            {$tr('Плеер: {state}', { state: playerLabel(playerState) })}
+            {#if $musicPlayerDiag.volume !== null}{$tr('· громкость {volume}', { volume: $musicPlayerDiag.volume })}{/if}
+            {#if $musicPlayerDiag.muted}{$tr('· звук выключен плеером')}{/if}
+            {#if $musicPlayerDiag.error !== null}{$tr('· ошибка {error}', { error: $musicPlayerDiag.error })}{/if}
             {#if playerBlocked}
-              <br />Похоже, автозапуск со звуком заблокирован: кликните в любом месте окна приложения.
+              <br />{$tr('Похоже, автозапуск со звуком заблокирован: кликните в любом месте окна приложения.')}
             {/if}
           {/if}
         </div>
@@ -195,25 +195,25 @@
     </div>
   {:else}
     <div class="mu-empty dim">
-      Ничего не играет. Добавьте видео поиском или ссылкой — оно начнётся сразу.
+      {$tr('Ничего не играет. Добавьте видео поиском или ссылкой — оно начнётся сразу.')}
     </div>
     <div class="mu-listen-row">
-      <span class="dim small-text">Слушаю музыку</span>
+      <span class="dim small-text">{$tr('Слушаю музыку')}</span>
       <button
         class="btn small"
         class:primary={!$musicListening}
         onclick={() => setMusicListening(!$musicListening)}
       >
-        {$musicListening ? 'Выключить' : 'Включить'}
+        {$musicListening ? $tr('Выключить') : $tr('Включить')}
       </button>
     </div>
   {/if}
 
   {#if queue.length > 0}
     <div class="mu-queue-head">
-      <span class="mu-section">Далее в очереди</span>
+      <span class="mu-section">{$tr('Далее в очереди')}</span>
       {#if isAdmin}
-        <button class="btn small" onclick={() => musicControl('clear')}>Очистить</button>
+        <button class="btn small" onclick={() => musicControl('clear')}>{$tr('Очистить')}</button>
       {/if}
     </div>
     <div class="mu-list">
@@ -229,7 +229,7 @@
           {#if isAdmin || isAuthor(item)}
             <button
               class="icon-btn"
-              title="Убрать из очереди"
+              title={$tr('Убрать из очереди')}
               onclick={() => musicControl('remove', item.id)}
             >
               <Icon name="close" size={15} />
@@ -241,10 +241,10 @@
   {/if}
 
   {#if results.length > 0}
-    <div class="mu-section">Результаты поиска</div>
+    <div class="mu-section">{$tr('Результаты поиска')}</div>
     <div class="mu-list">
       {#each results as v (v.video_id)}
-        <button class="mu-result" title="Добавить в очередь" onclick={() => addVideo(v)}>
+        <button class="mu-result" title={$tr('Добавить в очередь')} onclick={() => addVideo(v)}>
           <img class="mu-item-thumb" src={v.thumbnail} alt="" />
           <span class="mu-item-main">
             <span class="mu-item-title">{v.title}</span>
@@ -260,7 +260,7 @@
 
   {#if current}
     <div class="dim small-text mu-note">
-      Музыка играет синхронно у каждого слушателя — кнопка «Слушать» включает звук у вас.
+      {$tr('Музыка играет синхронно у каждого слушателя — кнопка «Слушать» включает звук у вас.')}
     </div>
   {/if}
 </div>

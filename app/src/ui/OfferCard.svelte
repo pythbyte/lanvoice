@@ -2,6 +2,7 @@
   import { watchOffer, type StreamOffer } from '../core/stage';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   /**
    * Card for a broadcast nobody here is watching yet. The sender streams
@@ -24,8 +25,8 @@
 
   const sublabel = $derived(
     offer.kind === 'screen'
-      ? `показывает экран${offer.preset ? ` · ${offer.preset}` : ''}`
-      : 'включил камеру'
+      ? $tr('показывает экран') + (offer.preset ? ` · ${offer.preset}` : '')
+      : $tr('включил камеру')
   );
 
   // Graduated compression of the centered fill card by its *actual*
@@ -60,7 +61,7 @@
       <span class="sub">{sublabel}</span>
     </div>
     <button class="btn small primary watch" onclick={() => watchOffer(offer)}>
-      <Icon name="eye" size={14} />Смотреть
+      <Icon name="eye" size={14} />{$tr('Смотреть')}
     </button>
   </div>
 {:else}
@@ -74,15 +75,15 @@
   >
     <div class="top">
       <Avatar name={offer.name} src={offer.avatar} size={44} />
-      <div class="kind-badge" title={offer.kind === 'screen' ? 'Демонстрация экрана' : 'Веб-камера'}>
+      <div class="kind-badge" title={offer.kind === 'screen' ? $tr('Демонстрация экрана') : $tr('Веб-камера')}>
         <Icon name={offer.kind === 'screen' ? 'monitor' : 'camera'} size={18} />
       </div>
     </div>
     <div class="name" title={offer.label}>{offer.label}</div>
     <div class="sub">{sublabel}</div>
-    <div class="hint">Поток начнётся после нажатия «Смотреть»</div>
+    <div class="hint">{$tr('Поток начнётся после нажатия «Смотреть»')}</div>
     <button class="btn primary watch" onclick={() => watchOffer(offer)}>
-      <Icon name="eye" size={15} />Смотреть
+      <Icon name="eye" size={15} />{$tr('Смотреть')}
     </button>
   </div>
 {/if}

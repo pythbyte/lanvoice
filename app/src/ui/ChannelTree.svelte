@@ -6,6 +6,7 @@
   import Icon from './Icon.svelte';
   import RoomIconPicker from './RoomIconPicker.svelte';
   import RoomMark from './RoomMark.svelte';
+  import { tr } from '../core/i18n';
 
   let { dmUnread, channelUnread, onchats, onselect }: {
     dmUnread: Record<string, number>;
@@ -103,33 +104,33 @@
       {/if}
       {#if serverBlockValue}
         <button class="address" class:prominent={!showServerName} onclick={() => copyValue(serverBlockValue)}
-          title={serverBlockIsCode ? 'Скопировать код приглашения' : 'Скопировать адрес'}>
-          <span>{copied ? 'Скопировано' : serverBlockValue}</span>
+          title={serverBlockIsCode ? $tr('Скопировать код приглашения') : $tr('Скопировать адрес')}>
+          <span>{copied ? $tr('Скопировано') : serverBlockValue}</span>
           <Icon name={copied ? 'check' : 'copy'} size={showServerName ? 13 : 16} />
         </button>
       {:else}
-        <small>Локальная комната</small>
+        <small>{$tr('Локальная комната')}</small>
       {/if}
     </div>
   </div>
   <div class="heading">
-    Голосовые каналы
-    <button class="mini" title="Создать канал" onclick={() => { confirmId = null; creating = !creating; }}>
+    {$tr('Голосовые каналы')}
+    <button class="mini" title={$tr('Создать канал')} onclick={() => { confirmId = null; creating = !creating; }}>
       <Icon name="plus" size={17} />
     </button>
   </div>
   {#if creating}
     <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
-      <input class="input" placeholder="Название канала" bind:this={createInput} bind:value={newName}
+      <input class="input" placeholder={$tr('Название канала')} bind:this={createInput} bind:value={newName}
         maxlength="32" onkeydown={(e) => { if (e.key === 'Escape') creating = false; }} />
-      <button class="mini" disabled={!newName.trim()} title="Создать"><Icon name="check" /></button>
-      <button class="mini" type="button" title="Отмена" onclick={() => (creating = false)}><Icon name="close" size={15} /></button>
+      <button class="mini" disabled={!newName.trim()} title={$tr('Создать')}><Icon name="check" /></button>
+      <button class="mini" type="button" title={$tr('Отмена')} onclick={() => (creating = false)}><Icon name="close" size={15} /></button>
     </form>
   {:else if confirmChannel}
     <div class="confirm">
-      <div>Удалить «{confirmChannel.name}»? Участники перейдут в «Лобби».</div>
-      <button class="btn small" onclick={() => remove(confirmChannel.id)}>Удалить</button>
-      <button class="btn small" onclick={() => (confirmId = null)}>Отмена</button>
+      <div>{$tr('Удалить «{name}»? Участники перейдут в «Лобби».', { name: $tr(confirmChannel.name) })}</div>
+      <button class="btn small" onclick={() => remove(confirmChannel.id)}>{$tr('Удалить')}</button>
+      <button class="btn small" onclick={() => (confirmId = null)}>{$tr('Отмена')}</button>
     </div>
   {/if}
   <div class="list">
@@ -137,14 +138,14 @@
       {@const current = ch.id === $session.channel}
       {@const members = online.filter((p) => p.channel === ch.id)}
       <div class="row" class:current>
-        <button class="channel" aria-current={current} title={ch.name} onclick={() => selectChannel(ch.id)}>
+        <button class="channel" aria-current={current} title={$tr(ch.name)} onclick={() => selectChannel(ch.id)}>
           <Icon name="hash" size={18} />
-          <span>{ch.name}</span>
+          <span>{$tr(ch.name)}</span>
           {#if channelUnread[ch.id]}<b>{channelUnread[ch.id]}</b>{/if}
           <small><Icon name="users" size={13} />{members.length + Number(current)}</small>
         </button>
         {#if canDelete(ch.id, ch.owner)}
-          <button class="mini" title="Удалить канал" onclick={() => { creating = false; confirmId = ch.id; }}>
+          <button class="mini" title={$tr('Удалить канал')} onclick={() => { creating = false; confirmId = ch.id; }}>
             <Icon name="trash" size={14} />
           </button>
         {/if}
@@ -156,15 +157,15 @@
             {@const pending = p.link !== 'connected'}
             {@const count = dmUnread[p.clientId || 'id:' + p.id]}
             <button class="person" class:selected={$chatView === 'dm' && $dmTarget === p.id}
-              title={`Личное сообщение · ${p.name}${p.about ? ' · ' + p.about : ''}`}
+              title={p.about ? $tr('Личное сообщение · {name} · {about}', { name: p.name, about: p.about }) : $tr('Личное сообщение · {name}', { name: p.name })}
               onclick={() => { openDmWith(p.id); onselect(); }}
               oncontextmenu={(e) => { e.preventDefault(); menu.set({ id: p.id, x: e.clientX, y: e.clientY }); }}>
               <Avatar name={p.name} src={p.avatar} size={34} speaking={p.speaking} />
               <div class="info">
-                <div class="name"><span>{p.name}</span>{#if p.admin}<em>Хост</em>{/if}</div>
+                <div class="name"><span>{p.name}</span>{#if p.admin}<em>{$tr('Хост')}</em>{/if}</div>
                 <small>
                   <i class={pending ? '' : pingClass(ping)}></i>
-                  {pending ? 'Подключение…' : ping === null ? 'В сети' : Math.round(ping) + ' мс'}
+                  {pending ? $tr('Подключение…') : ping === null ? $tr('В сети') : $tr('{ms} мс', { ms: Math.round(ping) })}
                   {#if p.about}<span> · {p.about}</span>{/if}
                 </small>
               </div>
@@ -173,17 +174,17 @@
               {#if p.state.camera}<Icon name="camera" size={15} />{/if}
               {#if p.localMuted}<Icon name="volume-off" size={15} />{/if}
               {#if p.state.deafened}<Icon name="headphones-off" size={15} />
-              {:else if p.serverMuted || p.state.muted}<span class:forced={p.serverMuted} title={p.serverMuted ? 'Микрофон отключён администратором' : 'Микрофон отключён'}><Icon name="mic-off" size={15} /></span>
-              {:else if p.speaking}<div class="voice" title="Говорит"><i></i><i></i><i></i></div>{/if}
+              {:else if p.serverMuted || p.state.muted}<span class:forced={p.serverMuted} title={p.serverMuted ? $tr('Микрофон отключён администратором') : $tr('Микрофон отключён')}><Icon name="mic-off" size={15} /></span>
+              {:else if p.speaking}<div class="voice" title={$tr('Говорит')}><i></i><i></i><i></i></div>{/if}
             </button>
           {:else}
-            <p>Вы пока одни в канале</p>
+            <p>{$tr('Вы пока одни в канале')}</p>
           {/each}
         </div>
       {/if}
     {/each}
   </div>
-  <button class="chats" onclick={onchats}><Icon name="message" size={18}/>Переписки{#if unread}<b>{unread}</b>{/if}</button>
+  <button class="chats" onclick={onchats}><Icon name="message" size={18}/>{$tr('Переписки')}{#if unread}<b>{unread}</b>{/if}</button>
 </div>
 
 <style>

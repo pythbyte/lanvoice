@@ -4,6 +4,7 @@
   import ThemePicker from './ThemePicker.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
   import { sheetOut } from './motion';
+  import { tr } from '../core/i18n';
 
   // One-time, non-blocking appearance sheet shown after the first
   // successful join (Act 3 of onboarding). Picking a theme applies it
@@ -16,18 +17,17 @@
 <div class="sheet panel" out:sheetOut|global={{ duration: 220 }}>
   <div class="win-scroll stack">
   <div class="head">
-    <b>Выберите оформление</b>
+    <b>{$tr('Выберите оформление')}</b>
     <DialogCloseButton onclick={dismiss} />
   </div>
   <p class="dim small-text">
-    Тема и масштаб применяются сразу — комната позади листа уже перекрашивается.
-    Настроить позже можно в шестерёнке → «Оформление».
+    {$tr('Тема и масштаб применяются сразу — комната позади листа уже перекрашивается. Настроить позже можно в шестерёнке → «Оформление».')}
   </p>
 
   <ThemePicker selected={$settings.theme} onselect={(theme) => updateSettings({ theme })} />
 
   <label class="scale-row">
-    <span class="dim">Масштаб интерфейса: {Math.round($settings.uiScale * 100)}%</span>
+    <span class="dim">{$tr('Масштаб интерфейса: {percent}%', { percent: Math.round($settings.uiScale * 100) })}</span>
     <input
       class="scale-range"
       type="range"
@@ -40,8 +40,8 @@
   </label>
 
   <div class="actions">
-    <button class="btn primary" onclick={dismiss}>Готово</button>
-    <button class="btn" onclick={dismiss}>Позже</button>
+    <button class="btn primary" onclick={dismiss}>{$tr('Готово')}</button>
+    <button class="btn" onclick={dismiss}>{$tr('Позже')}</button>
   </div>
   </div>
 </div>

@@ -2,6 +2,7 @@
   import { fly } from 'svelte/transition';
   import { cubicIn, cubicOut } from 'svelte/easing';
   import { defaultRoomIcon, defaultRoomIconIndex, defaultRoomIcons, thumbnail } from '../core/roomIcon';
+  import { tr } from '../core/i18n';
   import RoomMark from './RoomMark.svelte';
   import { ms } from './motion';
 
@@ -52,7 +53,7 @@
     }
     const data = defaultRoomIcon(position - 1);
     if (!data) {
-      error = 'Не удалось создать цветную иконку.';
+      error = tr('Не удалось создать цветную иконку.');
       return;
     }
     draft = data;
@@ -86,16 +87,16 @@
   }
 </script>
 
-<button type="button" class="edit" class:compact {disabled} title="Изменить иконку комнаты" onclick={open}>
+<button type="button" class="edit" class:compact {disabled} title={$tr('Изменить иконку комнаты')} onclick={open}>
   <span class="mark-wrap">
     <RoomMark {icon} />
   </span>
-  {#if !compact}<span class="edit-label">{icon ? 'Изменить иконку' : 'Добавить иконку'}</span>{/if}
+  {#if !compact}<span class="edit-label">{icon ? $tr('Изменить иконку') : $tr('Добавить иконку')}</span>{/if}
 </button>
 
-<dialog bind:this={dialog} aria-label="Иконка комнаты" oncancel={(e) => { if (busy) e.preventDefault(); }}>
+<dialog bind:this={dialog} aria-label={$tr('Иконка комнаты')} oncancel={(e) => { if (busy) e.preventDefault(); }}>
   <div class="win-scroll">
-  <h2>Иконка комнаты</h2>
+  <h2>{$tr('Иконка комнаты')}</h2>
   {#if isCustom}
     <div
       class="preview"
@@ -105,27 +106,27 @@
       <RoomMark icon={draft} />
     </div>
   {/if}
-  <div class="showcase" role="radiogroup" aria-label="Цвет иконки комнаты">
+  <div class="showcase" role="radiogroup" aria-label={$tr('Цвет иконки комнаты')}>
     {#each showcase as item, i (item.name)}
       <button
         type="button" class="thumb" class:active={i === activeVariant} disabled={busy}
         role="radio" aria-checked={i === activeVariant}
-        aria-label={item.title} title={item.title}
+        aria-label={$tr(item.title)} title={$tr(item.title)}
         onclick={() => selectShowcase(i)}
       >
         {#if item.icon}<img src={item.icon} alt="" />{:else}<RoomMark icon="" />{/if}
       </button>
     {/each}
   </div>
-  <p>Стандартная иконка приложения берёт цвета текущей темы. Своей картинкой — PNG, JPEG или WebP до 8 МБ.</p>
+  <p>{$tr('Стандартная иконка приложения берёт цвета текущей темы. Своей картинкой — PNG, JPEG или WebP до 8 МБ.')}</p>
   <input hidden type="file" accept="image/webp,image/png,image/jpeg" bind:this={file} onchange={choose} />
   <div class="row">
-    <button class="btn small" disabled={busy} onclick={() => file.click()}>Выбрать файл</button>
+    <button class="btn small" disabled={busy} onclick={() => file.click()}>{$tr('Выбрать файл')}</button>
   </div>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error}<p class="error" role="alert">{$tr(error)}</p>{/if}
   <div class="row actions">
-    <button class="btn" disabled={busy} onclick={() => dialog.close()}>Отмена</button>
-    <button class="btn primary" disabled={busy || draft === icon} onclick={apply}>Сохранить</button>
+    <button class="btn" disabled={busy} onclick={() => dialog.close()}>{$tr('Отмена')}</button>
+    <button class="btn primary" disabled={busy || draft === icon} onclick={apply}>{$tr('Сохранить')}</button>
   </div>
   </div>
 </dialog>

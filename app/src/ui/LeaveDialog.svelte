@@ -6,6 +6,7 @@
   import { session, LONG_SERVER_NAME_CHARS } from '../core/state';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let {
     onclose,
@@ -19,12 +20,12 @@
   // be trimmed by Svelte at the block boundaries.
   const heading = $derived.by(() => {
     const name = $session.serverName;
-    if (!name) return 'Покинуть сервер?';
+    if (!name) return $tr('Покинуть сервер?');
     // Long names are ellipsized (like everywhere else) so the heading
     // stays on one line inside the modal instead of stretching it.
     const shown =
       name.length > LONG_SERVER_NAME_CHARS ? `${name.slice(0, LONG_SERVER_NAME_CHARS)}…` : name;
-    return `Покинуть сервер «${shown}» ?`;
+    return $tr('Покинуть сервер «{shown}» ?', { shown });
   });
 
   onMount(() => disconnectBtn?.focus());
@@ -41,34 +42,33 @@
     out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     role="dialog"
     aria-modal="true"
-    aria-label="Выход"
+    aria-label={$tr('Выход')}
     tabindex="-1"
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.key === 'Escape' && onclose()}
   >
     <div class="head">
       <h2>{heading}</h2>
-      <DialogCloseButton onclick={onclose} label="Остаться" />
+      <DialogCloseButton onclick={onclose} label={$tr('Остаться')} />
     </div>
 
     <p class="dim small-text">
-      Отключиться — вернуться на экран подключения. Выйти из приложения —
-      полностью закрыть LanVoice, в том числе из трея.
+      {$tr('Отключиться — вернуться на экран подключения. Выйти из приложения — полностью закрыть LanVoice, в том числе из трея.')}
     </p>
 
     <div class="options">
       <button class="option" bind:this={disconnectBtn} onclick={ondisconnect}>
         <Icon name="leave" size={20} />
         <span class="option-text">
-          <b>Отключиться</b>
-          <span class="dim small-text">Остаться в приложении</span>
+          <b>{$tr('Отключиться')}</b>
+          <span class="dim small-text">{$tr('Остаться в приложении')}</span>
         </span>
       </button>
       <button class="option danger" onclick={onquit}>
         <Icon name="close" size={20} />
         <span class="option-text">
-          <b>Выйти из приложения</b>
-          <span class="dim small-text">Закрыть LanVoice полностью</span>
+          <b>{$tr('Выйти из приложения')}</b>
+          <span class="dim small-text">{$tr('Закрыть LanVoice полностью')}</span>
         </span>
       </button>
     </div>

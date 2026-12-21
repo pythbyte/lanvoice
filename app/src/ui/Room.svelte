@@ -12,6 +12,7 @@
   import Stage from './Stage.svelte';
   import ThemeWelcome from './ThemeWelcome.svelte';
   import { ms } from './motion';
+  import { tr } from '../core/i18n';
 
   let { onsettings }: { onsettings: (profileOnly?: boolean) => void } = $props();
 
@@ -120,9 +121,9 @@
   {#if $session.status === 'reconnecting'}
     <div class="reconnect" role="status" transition:slide={{ duration: ms(240), easing: cubicOut }}>
       <span class="rc-text">
-        <i class="rc-dot" aria-hidden="true"></i>Соединение потеряно — переподключение, попытка {$session.reconnectAttempt}{#if delaySec > 0}, повтор через {delaySec} с{:else}…{/if}
+        <i class="rc-dot" aria-hidden="true"></i>{$tr('Соединение потеряно — переподключение, попытка {reconnectAttempt}', { reconnectAttempt: $session.reconnectAttempt })}{#if delaySec > 0}{$tr(', повтор через {delaySec} с', { delaySec })}{:else}…{/if}
       </span>
-      <button class="btn small" onclick={leave}>Отключиться</button>
+      <button class="btn small" onclick={leave}>{$tr('Отключиться')}</button>
     </div>
   {/if}
 
@@ -136,7 +137,7 @@
     style:--chat-w={visibleW + 'px'}
   >
     {#if drawer && compact && !cinema}
-      <button class="shade" aria-label="Скрыть каналы" onclick={() => (drawer = false)}></button>
+      <button class="shade" aria-label={$tr('Скрыть каналы')} onclick={() => (drawer = false)}></button>
     {/if}
     <aside class="side" class:drawer>
       <ChannelTree {dmUnread} {channelUnread} onselect={() => { drawer = false; showChats = false; }}
@@ -155,8 +156,8 @@
             type="button"
             class="chat-resize"
             class:dragging={dragChat}
-            aria-label="Ширина панели чата"
-            title="Тяните, чтобы изменить ширину чата; двойной клик — сбросить"
+            aria-label={$tr('Ширина панели чата')}
+            title={$tr('Тяните, чтобы изменить ширину чата; двойной клик — сбросить')}
             onpointerdown={onChatResizeDown}
             onpointermove={onChatResizeMove}
             onpointerup={onChatResizeUp}

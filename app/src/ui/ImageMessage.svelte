@@ -2,6 +2,7 @@
   import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let { path, name }: { path: string; name: string } = $props();
 
@@ -48,13 +49,13 @@
 <svelte:document onfullscreenchange={onFullscreenChange} />
 
 {#if src && !broken}
-  <button class="preview-btn" title="На весь экран" onclick={() => (open = true)}>
+  <button class="preview-btn" title={$tr('На весь экран')} onclick={() => (open = true)}>
     <img class="preview" {src} alt={name} loading="lazy" onerror={() => (broken = true)} />
   </button>
 {:else}
   <div class="image-broken">
     <Icon name="image" size={22} />
-    <span>{name} · Изображение недоступно</span>
+    <span>{$tr('{name} · Изображение недоступно', { name })}</span>
   </div>
 {/if}
 
@@ -66,7 +67,7 @@
     aria-modal="true"
     aria-label={name}
     tabindex="-1"
-    title="Закрыть"
+    title={$tr('Закрыть')}
     onclick={() => (open = false)}
     onkeydown={(e) => {
       if (e.key === 'Escape') open = false;

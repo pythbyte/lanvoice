@@ -5,6 +5,7 @@
   import type { OverlayParticipant, OverlaySnapshot } from '../core/overlay';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import { setLocale, tr } from '../core/i18n';
 
   // Rendered in the separate always-on-top `overlay` window (see
   // core/overlay.ts for the sync protocol and src-tauri/src/overlay.rs for
@@ -51,6 +52,7 @@
     const unlisten = listen<OverlaySnapshot>('overlay-state', (e) => {
       const s = e.payload;
       document.documentElement.dataset.theme = s.theme;
+      setLocale(s.language);
       // Experimental custom UI font, resolved on the main-window side
       // (see OverlaySnapshot.font); null = theme default.
       if (s.font) {
@@ -98,7 +100,7 @@
   {#if !clickThrough}
     <div
       class="handle"
-      title="Перетащить оверлей"
+      title={$tr('Перетащить оверлей')}
       role="presentation"
       onmousedown={onDragHandle}
     >
@@ -112,16 +114,16 @@
         <Avatar name={p.name} src={p.avatar ?? null} size={20} speaking={p.speaking} />
         <span class="name">{p.name}</span>
         <span class="badges">
-          {#if p.screen}<span title="Трансляция экрана"><Icon name="monitor" size={13} /></span>{/if}
-          {#if p.camera}<span title="Камера"><Icon name="camera" size={13} /></span>{/if}
+          {#if p.screen}<span title={$tr('Трансляция экрана')}><Icon name="monitor" size={13} /></span>{/if}
+          {#if p.camera}<span title={$tr('Камера')}><Icon name="camera" size={13} /></span>{/if}
           {#if p.localMuted}
-            <span class="bad" title="Заглушён вами"><Icon name="volume-off" size={13} /></span>
+            <span class="bad" title={$tr('Заглушён вами')}><Icon name="volume-off" size={13} /></span>
           {:else if p.deafened}
-            <span class="bad" title="Без звука"><Icon name="headphones-off" size={13} /></span>
+            <span class="bad" title={$tr('Без звука')}><Icon name="headphones-off" size={13} /></span>
           {:else if p.serverMuted}
-            <span class="bad" title="Замучен администратором"><Icon name="mic-off" size={13} /></span>
+            <span class="bad" title={$tr('Замучен администратором')}><Icon name="mic-off" size={13} /></span>
           {:else if p.muted}
-            <span class="bad" title="Микрофон выключен"><Icon name="mic-off" size={13} /></span>
+            <span class="bad" title={$tr('Микрофон выключен')}><Icon name="mic-off" size={13} /></span>
           {/if}
         </span>
         <!-- For remote peers the ping column is always rendered (empty
@@ -139,10 +141,10 @@
             class:ok={p.pingMs !== null && p.pingMs <= 80}
             class:warn={p.pingMs !== null && p.pingMs > 80 && p.pingMs <= 150}
             class:bad={p.pingMs !== null && p.pingMs > 150}
-            title={p.pingMs !== null ? 'Пинг' : undefined}
+            title={p.pingMs !== null ? $tr('Пинг') : undefined}
           >
             {#if p.pingMs !== null}
-              {p.pingMs}<small>мс</small>
+              {p.pingMs}<small>{$tr('мс')}</small>
             {/if}
           </span>
         {/if}

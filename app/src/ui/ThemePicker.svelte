@@ -1,5 +1,6 @@
 <script lang="ts">
   import { themePairs, type ThemeId } from '../theme/themes';
+  import { tr } from '../core/i18n';
 
   let { selected, onselect }: {
     selected: ThemeId;
@@ -9,14 +10,14 @@
 
 <div class="themes">
   {#each themePairs as pair (pair[0].id)}
-    <div class="pair" role="group" aria-label={pair.map((theme) => theme.label).join(" / ")}>
+    <div class="pair" role="group" aria-label={pair.map((theme) => $tr(theme.label)).join(" / ")}>
       {#each pair as theme (theme.id)}
         <button
           type="button"
           class="theme"
-          title={theme.label}
+          title={$tr(theme.label)}
           aria-pressed={selected === theme.id}
-          aria-label={theme.label + (theme.scheme === "dark" ? " — тёмная тема" : " — светлая тема")}
+          aria-label={theme.scheme === "dark" ? $tr('{theme} — тёмная тема', { theme: $tr(theme.label) }) : $tr('{theme} — светлая тема', { theme: $tr(theme.label) })}
           onclick={() => onselect(theme.id)}
         >
           <span class="preview" aria-hidden="true">
@@ -24,7 +25,7 @@
               <span style:background={color}></span>
             {/each}
           </span>
-          <span class="label">{theme.label}</span>
+          <span class="label">{$tr(theme.label)}</span>
         </button>
       {/each}
     </div>

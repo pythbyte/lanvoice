@@ -113,6 +113,7 @@ import {
   type PeerView,
   type Transfer
 } from './state';
+import { locale, tr } from './i18n';
 
 type Payload<T extends Message['type']> = Extract<Message, { type: T }>['payload'];
 
@@ -294,10 +295,19 @@ function syncTrayState(): void {
   // The mic check mirrors the ControlBar mic button: effectively off when
   // locally muted, deafened, or muted by an admin.
   const micOff = l.muted || l.deafened || s.serverMuted;
-  const key = `${micOff}|${l.deafened}|${enabled}|${count}`;
+  const key = `${micOff}|${l.deafened}|${enabled}|${count}|${locale.get()}`;
   if (key === lastTraySyncKey) return;
   lastTraySyncKey = key;
-  void ipc.setTrayState(micOff, l.deafened, enabled, count).catch(() => undefined);
+  const labels = {
+    show: tr('Открыть'),
+    mic: tr('Микрофон'),
+    sound: tr('Звук'),
+    quit: tr('Выход'),
+    unread: tr('LanVoice — непрочитанных: {count}', { count: '{n}' }),
+    noticeTitle: tr('LanVoice в трее'),
+    noticeBody: tr('Приложение продолжает работать в фоновом режиме')
+  };
+  void ipc.setTrayState(micOff, l.deafened, enabled, count, labels).catch(() => undefined);
 }
 
 function notice(text: string): void {
@@ -445,7 +455,7 @@ function onMusicEnded(itemId: string): void {
 
 function onMusicPlayerError(message: string): void {
   if (!musicState.get()?.current) return;
-  musicError.set(`${message} Пропустить трек могут его автор или администратор.`);
+  musicError.set(tr('{message} Пропустить трек могут его автор или администратор.', { message }));
 }
 
 export function enqueueMusic(video: {
@@ -598,7 +608,7 @@ async function registerBindings(): Promise<void> {
     });
   }
   const failed = await applyBindings(list);
-  failed.forEach((combo) => notice(`Не удалось назначить клавишу ${formatCombo(combo)}`));
+  failed.forEach((combo) => notice(tr('Не удалось назначить клавишу {combo}', { combo: formatCombo(combo) })));
   if (s.micMode !== 'ptt') setPtt(false);
 }
 
@@ -620,13 +630,13 @@ function sync(): void {
 function notifyStreamStarted(name: string): void {
   playSound('streamStart');
   if (windowIsActive()) return;
-  void showDesktopNotification(`${name} показывает экран`, 'Началась трансляция экрана');
+  void showDesktopNotification(tr('{name} показывает экран', { name }), tr('Началась трансляция экрана'));
 }
 
 function notifyCameraStarted(name: string): void {
   playSound('cameraStart');
   if (windowIsActive()) return;
-  void showDesktopNotification(`${name} включил камеру`, 'Веб-камера включена');
+  void showDesktopNotification(tr('{name} включил камеру', { name }), tr('Веб-камера включена'));
 }
 
 /** Track one of our viewers (incoming `watch` for our own broadcast) so the
@@ -824,11 +834,11 @@ function evaluatePeerAdaptation(stats: Record<string, PeerStats>): void {
     st.badStreak = 0;
     st.goodStreak = 0;
     rtc.setPeerAdaptLevel(id, st.level);
-    const name = peers.get()[id]?.name ?? 'Участник';
+    const name = peers.get()[id]?.name ?? tr('Участник');
     if (st.level > prevLevel) {
-      notice(`Сеть у участника «${name}» ухудшилась — качество для него снижено`);
+      notice(tr('Сеть у участника «{name}» ухудшилась — качество для него снижено', { name }));
     } else if (st.level === 0) {
-      notice(`Качество трансляции для участника «${name}» восстановлено`);
+      notice(tr('Качество трансляции для участника «{name}» восстановлено', { name }));
     }
   }
 }
@@ -895,14 +905,14 @@ async function startMic(): Promise<void> {
   try {
     await eng.initMic();
   } catch (e) {
-    notice(`Обработка микрофона недоступна: ${errorText(e)}`);
+    notice(tr('Обработка микрофона недоступна: {error}', { error: errorText(e) }));
   }
   stopStream(micStream);
   try {
     micStream = await acquireMic(settings.get());
   } catch (e) {
     micStream = null;
-    notice(`Микрофон недоступен: ${errorText(e)}`);
+    notice(tr('Микрофон недоступен: {error}', { error: errorText(e) }));
   }
   eng.setMic(micStream);
   local.update((l) => ({ ...l, micAvailable: micStream !== null }));
@@ -1013,7 +1023,7 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   }
   const sinkOk = await engine?.setSink(settings.get().speakerId);
   if (sinkOk === false && settings.get().speakerId) {
-    notice('Не удалось переключить устройство вывода звука');
+    notice(tr('Не удалось переключить устройство вывода звука'));
   }
 
   rtc = new RtcManager(p.id, {
@@ -1051,8 +1061,8 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
   if (session.get().addr === 'p2p') announceGuestReady();
   notice(
     returning
-      ? 'Соединение восстановлено'
-      : `Вы подключены как ${session.get().meName}`
+      ? tr('Соединение восстановлено')
+      : tr('Вы подключены как {name}', { name: session.get().meName })
   );
 }
 
@@ -1064,7 +1074,7 @@ function onPeerJoined(info: PeerInfo): void {
   peers.update((all) => ({ ...all, [info.id]: toView(info, all[info.id]) }));
   rememberAuthor(info.client_id, info.name, info.avatar);
   if (info.channel === session.get().channel) {
-    notice(`${info.name} подключился`);
+    notice(tr('{name} подключился', { name: info.name }));
     if (info.state.screen) notifyStreamStarted(info.name);
     else if (info.state.camera) notifyCameraStarted(info.name);
     else playSound('join');
@@ -1121,18 +1131,18 @@ function onPeerUpdated(info: PeerInfo): void {
     }));
     if (moved) {
       const name = channels.get().find((c) => c.id === info.channel)?.name ?? info.channel;
-      notice(`Вы перешли в канал «${name}»`);
+      notice(tr('Вы перешли в канал «{name}»', { name }));
       playSound('channelSwitch');
     }
     if (info.server_muted !== ses.serverMuted) {
       notice(
         info.server_muted
-          ? 'Администратор отключил вам микрофон'
-          : 'Администратор вернул вам микрофон'
+          ? tr('Администратор отключил вам микрофон')
+          : tr('Администратор вернул вам микрофон')
       );
       applyGate();
     }
-    if (info.admin && !ses.admin) notice('Вы стали администратором');
+    if (info.admin && !ses.admin) notice(tr('Вы стали администратором'));
     sync();
     return;
   }
@@ -1190,7 +1200,7 @@ function onPeerLeft(id: string): void {
     return rest;
   });
   if (prev && prev.channel === session.get().channel) {
-    notice(`${prev.name} отключился`);
+    notice(tr('{name} отключился', { name: prev.name }));
     playSound('leave');
   }
 }
@@ -1307,11 +1317,11 @@ function onChat(p: Payload<'chat'>): void {
     playSound('direct');
     const channelId = peers.get()[p.from]?.channel ?? session.get().channel;
     const channelName = channels.get().find((c) => c.id === channelId)?.name;
-    const where = channelName ? `канал «${channelName}»` : 'сообщение в канале';
+    const where = channelName ? tr('канал «{channelName}»', { channelName }) : tr('сообщение в канале');
     const body =
       p.text ||
-      (p.sticker ? `Стикер${p.sticker.name ? ` «${p.sticker.name}»` : ''}` : '');
-    activityAlert(`${p.name || 'Сообщение'} · ${where}`, body);
+      (p.sticker ? (p.sticker.name ? tr('Стикер «{name}»', { name: p.sticker.name }) : tr('Стикер')) : '');
+    activityAlert(`${p.name || tr('Сообщение')} · ${where}`, body);
   }
   chat.update((items) => [
     ...items,
@@ -1348,8 +1358,8 @@ function onDirect(p: Payload<'direct'>): void {
     playSound('direct');
     const body =
       p.text ||
-      (p.sticker ? `Стикер${p.sticker.name ? ` «${p.sticker.name}»` : ''}` : '');
-    activityAlert(`${p.name} · личное сообщение`, body);
+      (p.sticker ? (p.sticker.name ? tr('Стикер «{name}»', { name: p.sticker.name }) : tr('Стикер')) : '');
+    activityAlert(tr('{name} · личное сообщение', { name: p.name }), body);
   }
   const other = peers.get()[mine ? p.to : p.from];
   const authorClientId = resolveClientId(p.from, p.name);
@@ -1391,7 +1401,7 @@ function onStickerPackUpdated(p: Payload<'sticker_pack_updated'>): void {
         ? { ...packs[idx], stickers: [...packs[idx].stickers] }
         : {
             id: p.pack_id,
-            name: p.pack_name?.slice(0, 48) || 'Стикерпак',
+            name: p.pack_name?.slice(0, 48) || tr('Стикерпак'),
             owner_client_id: p.owner_client_id ?? '',
             owner_name: p.owner_name ?? '',
             stickers: [] as StickerInfo[]
@@ -1446,7 +1456,7 @@ function onFileOffer(p: Payload<'file_offer'>): void {
     (!httpsOffered && !p2pOffered) ||
     (hash !== '' && !/^[0-9a-f]{64}$/.test(hash))
   ) {
-    notice(`Некорректное предложение файла от ${fromName}`);
+    notice(tr('Некорректное предложение файла от {fromName}', { fromName }));
     return;
   }
   const transfer: Transfer = {
@@ -1482,16 +1492,16 @@ function onFileOffer(p: Payload<'file_offer'>): void {
   if (offer.from !== session.get().meId) {
     playSound('file');
     activityAlert(
-      'Новый файл',
+      tr('Новый файл'),
       p.to
-        ? `${transfer.fromName} отправляет вам «${offer.name}»`
-        : `${transfer.fromName} предлагает файл «${offer.name}»`
+        ? tr('{fromName} отправляет вам «{name}»', { fromName: transfer.fromName, name: offer.name })
+        : tr('{fromName} предлагает файл «{name}»', { fromName: transfer.fromName, name: offer.name })
     );
   }
   notice(
     p.to
-      ? `${transfer.fromName} отправляет вам файл «${offer.name}»`
-      : `${transfer.fromName} предлагает файл «${offer.name}»`
+      ? tr('{fromName} отправляет вам файл «{name}»', { fromName: transfer.fromName, name: offer.name })
+      : tr('{fromName} предлагает файл «{name}»', { fromName: transfer.fromName, name: offer.name })
   );
 }
 
@@ -1502,7 +1512,7 @@ function onFileOfferDeclined(p: Payload<'file_offer_declined'>): void {
     all.map((x) => (x.id === p.id ? { ...x, status: 'declined' as const } : x))
   );
   const name = peers.get()[p.from]?.name ?? '?';
-  notice(`${name} отклонил файл «${t.name}»`);
+  notice(tr('{name} отклонил файл «{name2}»', { name, name2: t.name }));
 }
 
 async function handle(env: Envelope): Promise<void> {
@@ -1735,7 +1745,7 @@ async function reconnectLoop(token: number): Promise<void> {
     const attempt = failures + 1;
     session.update((s) =>
       s.status === 'reconnecting'
-        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: delay, error: 'Соединение потеряно' }
+        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: delay, error: tr('Соединение потеряно') }
         : s
     );
     await sleepCountdown(delay, token);
@@ -1744,7 +1754,7 @@ async function reconnectLoop(token: number): Promise<void> {
     activeGeneration = generation;
     session.update((s) =>
       s.status === 'reconnecting'
-        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: 0, error: `Попытка подключения ${attempt}…` }
+        ? { ...s, reconnectAttempt: attempt, reconnectDelayMs: 0, error: tr('Попытка подключения {attempt}…', { attempt }) }
         : s
     );
     let outcome: 'welcome' | 'failed' | 'aborted';
@@ -1771,27 +1781,27 @@ async function beginReconnect(generation: number): Promise<void> {
   if (before.status === 'online' && before.addr === 'p2p') {
     const plan = takeSuccession();
     if (!plan || !lastConnectParams) {
-      await teardown('Соединение с хостом закрыто', generation);
+      await teardown(tr('Соединение с хостом закрыто'), generation);
       return;
     }
     const token = ++reconnectToken;
     void migrateHost(plan, token).catch((e) => {
       if (token !== reconnectToken) return;
       console.error('host migration failed', e);
-      void teardown('Не удалось передать роль хоста', activeGeneration);
+      void teardown(tr('Не удалось передать роль хоста'), activeGeneration);
     });
     return;
   }
   if (before.status !== 'online' || !lastConnectParams) {
-    await teardown('Соединение закрыто', generation);
+    await teardown(tr('Соединение закрыто'), generation);
     return;
   }
-  if (!(await suspendSession('Соединение потеряно'))) return;
+  if (!(await suspendSession(tr('Соединение потеряно')))) return;
   const token = ++reconnectToken;
   void reconnectLoop(token).catch((e) => {
     console.error('reconnect loop failed', e);
     if (token === reconnectToken && session.get().status === 'reconnecting') {
-      void teardown('Не удалось восстановить соединение', activeGeneration);
+      void teardown(tr('Не удалось восстановить соединение'), activeGeneration);
     }
   });
 }
@@ -1863,14 +1873,14 @@ async function migrateHost(plan: Succession, token: number): Promise<void> {
   releaseGuestLink();
   const suspended = await suspendSession(
     plan.me
-      ? 'Хост вышел — роль хоста переходит к вам…'
-      : 'Хост вышел — переходим к новому хосту…'
+      ? tr('Хост вышел — роль хоста переходит к вам…')
+      : tr('Хост вышел — переходим к новому хосту…')
   );
   if (!suspended || token !== reconnectToken) return;
 
   if (plan.me) {
     if (settings.get().localNetworkOnly) {
-      await teardown('Передача роли хоста отменена', activeGeneration);
+      await teardown(tr('Передача роли хоста отменена'), activeGeneration);
       return;
     }
     const hostParams: ConnectParams = {
@@ -1905,13 +1915,13 @@ async function migrateHost(plan: Succession, token: number): Promise<void> {
       if (token !== reconnectToken) return;
       notice(
         promoted
-          ? 'Теперь вы хост комнаты'
-          : 'Вы хост комнаты, но запасной код потерян — создайте новое приглашение'
+          ? tr('Теперь вы хост комнаты')
+          : tr('Вы хост комнаты, но запасной код потерян — создайте новое приглашение')
       );
       await republishPacks(ownPacks, token);
       return;
     }
-    await teardown('Не удалось запустить комнату на этом компьютере', activeGeneration);
+    await teardown(tr('Не удалось запустить комнату на этом компьютере'), activeGeneration);
     return;
   }
 
@@ -1959,7 +1969,7 @@ async function migrateHost(plan: Succession, token: number): Promise<void> {
     if (token !== reconnectToken) return;
     releaseGuestLink();
   }
-  await teardown('Не удалось перейти к новому хосту', activeGeneration);
+  await teardown(tr('Не удалось перейти к новому хосту'), activeGeneration);
 }
 
 /** Manual reconnect (Settings → «Сеть»): drop the current socket and run
@@ -1988,7 +1998,7 @@ function routeInviteCode(raw: string): void {
   if (!code) return;
   if (session.get().status !== 'idle') {
     notice(
-      'Вы уже подключаетесь или находитесь в комнате — выйдите из неё, чтобы зайти по ссылке-приглашению'
+      tr('Вы уже подключаетесь или находитесь в комнате — выйдите из неё, чтобы зайти по ссылке-приглашению')
     );
     return;
   }
@@ -2052,7 +2062,7 @@ export async function init(): Promise<void> {
           await beginReconnect(generation);
           return;
         }
-        await teardown('Соединение закрыто', generation);
+        await teardown(tr('Соединение закрыто'), generation);
       })
       .catch((e) => console.error(e));
   });
@@ -2083,6 +2093,7 @@ export async function init(): Promise<void> {
   // and its clicks come back here as toggles of the same local state.
   local.subscribe(syncTrayState);
   session.subscribe(syncTrayState);
+  locale.subscribe(syncTrayState);
   unread.subscribe((n) => {
     syncTrayState();
     document.title = n > 0 ? `(${n > 99 ? '99+' : n}) LanVoice` : 'LanVoice';
@@ -2298,10 +2309,10 @@ export function joinChannel(id: string): void {
 export async function changeRoomIcon(icon: string): Promise<void> {
   const s = session.get();
   if (!s.hosting || !s.admin || s.status !== 'online' || safeRoomIcon(icon) !== icon) {
-    throw new Error('Иконку может изменить только подключённый хост.');
+    throw new Error(tr('Иконку может изменить только подключённый хост.'));
   }
   if (!(await post({ type: 'room_icon', payload: { icon } }))) {
-    throw new Error('Иконка не отправлена. Проверьте подключение.');
+    throw new Error(tr('Иконка не отправлена. Проверьте подключение.'));
   }
 }
 
@@ -2316,7 +2327,7 @@ export function deleteChannel(id: string): void {
 
 export function toggleMute(): void {
   if (session.get().serverMuted) {
-    notice('Администратор отключил вам микрофон');
+    notice(tr('Администратор отключил вам микрофон'));
     return;
   }
   local.update((l) => ({ ...l, muted: !l.muted }));
@@ -2358,7 +2369,7 @@ async function toggleCameraLocked(): Promise<void> {
     try {
       camStream = await acquireCamera(settings.get());
     } catch (e) {
-      notice(`Камера недоступна: ${errorText(e)}`);
+      notice(tr('Камера недоступна: {error}', { error: errorText(e) }));
       return;
     }
     const track = camStream.getVideoTracks()[0];
@@ -2450,10 +2461,10 @@ async function toggleScreenLocked(): Promise<void> {
         () => undefined
       );
       notice(
-        'Окно выбора экрана не ответило. Если оно где-то открыто — закройте его (Alt+Tab) и попробуйте ещё раз.'
+        tr('Окно выбора экрана не ответило. Если оно где-то открыто — закройте его (Alt+Tab) и попробуйте ещё раз.')
       );
     } else if (!(e instanceof DOMException && e.name === 'NotAllowedError')) {
-      notice(`Не удалось начать демонстрацию экрана: ${errorText(e)}`);
+      notice(tr('Не удалось начать демонстрацию экрана: {error}', { error: errorText(e) }));
     }
     // The native picker can leave the renderer with a stuck mouse button
     // (the pointerup of the launching click happened while the picker was
@@ -2470,7 +2481,7 @@ async function toggleScreenLocked(): Promise<void> {
   const video = screenStream.getVideoTracks()[0];
   const audio = screenStream.getAudioTracks()[0] ?? null;
   if (wantAudio && !audio) {
-    notice('Системный звук недоступен для этого источника — трансляция без звука');
+    notice(tr('Системный звук недоступен для этого источника — трансляция без звука'));
   }
   // Strip this app's own playback (remote voices, mic monitor) out of the
   // captured system audio: viewers otherwise hear themselves echoed back
@@ -2610,7 +2621,7 @@ export async function sendChat(text: string, reply?: ReplyInfo | null): Promise<
     type: 'send_chat',
     payload: { text: clean, sticker: null, reply: reply ?? null }
   });
-  if (!ok) notice('Сообщение не отправлено: нет соединения');
+  if (!ok) notice(tr('Сообщение не отправлено: нет соединения'));
   return ok;
 }
 
@@ -2625,7 +2636,7 @@ export async function sendDirect(
     type: 'send_direct',
     payload: { to, text: clean, sticker: null, reply: reply ?? null }
   });
-  if (!ok) notice('Сообщение не отправлено: нет соединения');
+  if (!ok) notice(tr('Сообщение не отправлено: нет соединения'));
   return ok;
 }
 
@@ -2639,7 +2650,7 @@ export async function sendStickerMessage(
 ): Promise<boolean> {
   const cleanSticker = safeSticker(sticker);
   if (!cleanSticker) {
-    notice('Этот стикер не помещается в одно сообщение и не может быть отправлен');
+    notice(tr('Этот стикер не помещается в одно сообщение и не может быть отправлен'));
     return false;
   }
   const ok = to
@@ -2651,7 +2662,7 @@ export async function sendStickerMessage(
         type: 'send_chat',
         payload: { text: '', sticker: cleanSticker, reply: reply ?? null }
       });
-  if (!ok) notice('Стикер не отправлен: нет соединения');
+  if (!ok) notice(tr('Стикер не отправлен: нет соединения'));
   return ok;
 }
 
@@ -2683,7 +2694,7 @@ function waitForPublishedStickers(packId: string, ids: string[], timeoutMs: numb
  * pack in their picker and receives every sent sticker inline. */
 export async function publishStickerPack(pack: LocalStickerPack): Promise<boolean> {
   if (session.get().status !== 'online') {
-    notice('Публикация стикеров доступна после подключения к комнате');
+    notice(tr('Публикация стикеров доступна после подключения к комнате'));
     return false;
   }
   const stickers = pack.stickers
@@ -2701,7 +2712,7 @@ export async function publishStickerPack(pack: LocalStickerPack): Promise<boolea
     }
   });
   if (!first) {
-    notice('Стикерпак не опубликован: нет соединения');
+    notice(tr('Стикерпак не опубликован: нет соединения'));
     return false;
   }
   for (const sticker of stickers.slice(1)) {
@@ -2710,7 +2721,7 @@ export async function publishStickerPack(pack: LocalStickerPack): Promise<boolea
       payload: { ...base, sticker, remove_sticker_id: '', replace: false, deleted: false }
     });
     if (!ok) {
-      notice('Публикация стикерпака оборвалась — попробуйте ещё раз');
+      notice(tr('Публикация стикерпака оборвалась — попробуйте ещё раз'));
       return false;
     }
   }
@@ -2722,8 +2733,7 @@ export async function publishStickerPack(pack: LocalStickerPack): Promise<boolea
   );
   if (lost.length > 0) {
     notice(
-      `Сервер принял не все стикеры (${stickers.length - lost.length} из ${stickers.length}). ` +
-        'Возможно, в комнате исчерпан лимит объёма стикеров — уберите самые тяжёлые гифки и повторите'
+      tr('Сервер принял не все стикеры ({accepted} из {total}). Возможно, в комнате исчерпан лимит объёма стикеров — уберите самые тяжёлые гифки и повторите', { accepted: stickers.length - lost.length, total: stickers.length })
     );
     return false;
   }
@@ -2733,7 +2743,7 @@ export async function publishStickerPack(pack: LocalStickerPack): Promise<boolea
 /** Remove a published pack from the room (server only accepts the owner). */
 export async function unpublishStickerPack(packId: string): Promise<boolean> {
   if (session.get().status !== 'online') {
-    notice('Снятие публикации доступно после подключения к комнате');
+    notice(tr('Снятие публикации доступно после подключения к комнате'));
     return false;
   }
   const ok = await post({
@@ -2747,7 +2757,7 @@ export async function unpublishStickerPack(packId: string): Promise<boolean> {
       deleted: true
     }
   });
-  if (!ok) notice('Не удалось снять публикацию: нет соединения');
+  if (!ok) notice(tr('Не удалось снять публикацию: нет соединения'));
   return ok;
 }
 
@@ -2760,7 +2770,7 @@ export async function sendPastedImage(blob: Blob, to: string | null): Promise<vo
     const path = await ipc.savePastedImage(data, ext === 'jpeg' ? 'jpg' : ext);
     await sendFiles([path], to);
   } catch (e) {
-    notice(`Не удалось отправить снимок экрана: ${errorText(e)}`);
+    notice(tr('Не удалось отправить снимок экрана: {error}', { error: errorText(e) }));
   }
 }
 
@@ -3051,7 +3061,7 @@ export async function openExternalLink(url: string): Promise<void> {
     await openUrl(url);
   } catch (e) {
     console.error('openUrl failed', e);
-    notice(`Не удалось открыть ссылку: ${errorText(e)}`);
+    notice(tr('Не удалось открыть ссылку: {error}', { error: errorText(e) }));
   }
 }
 
@@ -3068,7 +3078,7 @@ export async function revokeShare(id: string): Promise<void> {
   try {
     await ipc.revokeFile(id);
   } catch (e) {
-    notice(`Не удалось закрыть доступ к файлу: ${errorText(e)}`);
+    notice(tr('Не удалось закрыть доступ к файлу: {error}', { error: errorText(e) }));
     return;
   }
   transfers.update((all) =>
@@ -3123,7 +3133,7 @@ async function restartMicLocked(): Promise<void> {
 async function onDevicesChanged(): Promise<void> {
   await refreshDevices();
   if (session.get().status !== 'online') return;
-  notice('Изменился список устройств ввода/вывода');
+  notice(tr('Изменился список устройств ввода/вывода'));
   const micTrack = micStream?.getAudioTracks()[0];
   if (micTrack && micTrack.readyState === 'ended') {
     micStream = null;
@@ -3222,7 +3232,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     const sinkOk = await engine?.setSink(next.speakerId);
     if (sinkOk === false) {
       settings.set({ ...settings.get(), speakerId: prev.speakerId });
-      notice('Не удалось переключить устройство вывода звука');
+      notice(tr('Не удалось переключить устройство вывода звука'));
     }
   }
   if (
@@ -3260,7 +3270,7 @@ export async function updateSettings(patch: Partial<Settings>): Promise<void> {
     syncOwnSoundSuppression();
     if (next.screenAudio && local.get().screen && !audioTrack) {
       notice(
-        'Системный звук недоступен для текущего источника — перезапустите трансляцию'
+        tr('Системный звук недоступен для текущего источника — перезапустите трансляцию')
       );
     }
   }

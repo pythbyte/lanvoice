@@ -9,6 +9,7 @@
   import { chatView, dmTarget, menu, peers, session } from '../core/state';
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   let el = $state<HTMLDivElement>();
   let left = $state(0);
@@ -96,37 +97,37 @@
       <div class="who">
         <div class="name">
           {peer.name}
-          {#if peer.admin}<span class="host-badge" title="Администратор">ХОСТ</span>{/if}
+          {#if peer.admin}<span class="host-badge" title={$tr('Администратор')}>{$tr('ХОСТ')}</span>{/if}
         </div>
         {#if peer.about}<div class="about dim">{peer.about}</div>{/if}
       </div>
     </div>
 
     <button class="item" role="menuitem" onclick={message}>
-      <Icon name="message" size={15} />Отправить личное сообщение
+      <Icon name="message" size={15} />{$tr('Отправить личное сообщение')}
     </button>
     <button class="item" role="menuitem" onclick={file}>
-      <Icon name="clip" size={15} />Отправить файл
+      <Icon name="clip" size={15} />{$tr('Отправить файл')}
     </button>
     {#if peer.state.screen && peer.channel === $session.channel}
       <button class="item" role="menuitem" onclick={toggleWatch}>
         <Icon name="eye" size={15} />{peer.watching
-          ? 'Прекратить смотреть экран'
-          : 'Смотреть экран'}
+          ? $tr('Прекратить смотреть экран')
+          : $tr('Смотреть экран')}
       </button>
     {/if}
     {#if peer.state.camera && peer.channel === $session.channel}
       <button class="item" role="menuitem" onclick={toggleCamWatch}>
         <Icon name="camera" size={15} />{peer.camWatching
-          ? 'Прекратить смотреть камеру'
-          : 'Смотреть камеру'}
+          ? $tr('Прекратить смотреть камеру')
+          : $tr('Смотреть камеру')}
       </button>
     {/if}
 
     <div class="volume">
       <div class="vrow">
         <Icon name="volume" size={15} />
-        <span>Громкость</span>
+        <span>{$tr('Громкость')}</span>
         <span class="dim pct">{Math.round(peer.volume * 100)}%</span>
       </div>
       <input
@@ -142,14 +143,14 @@
 
     <button class="item" role="menuitem" onclick={localMute}>
       <Icon name={peer.localMuted ? 'volume' : 'volume-off'} size={15} />
-      {peer.localMuted ? 'Размутить у себя' : 'Замутить у себя'}
+      {peer.localMuted ? $tr('Размутить у себя') : $tr('Замутить у себя')}
     </button>
 
     {#if $session.admin}
       <div class="sep"></div>
       <button class="item danger" role="menuitem" onclick={globalMute}>
         <Icon name={peer.serverMuted ? 'mic' : 'mic-off'} size={15} />
-        {peer.serverMuted ? 'Размутить у всех' : 'Замутить у всех'}
+        {peer.serverMuted ? $tr('Размутить у всех') : $tr('Замутить у всех')}
       </button>
     {/if}
   </div>

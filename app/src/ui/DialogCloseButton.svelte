@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   let { onclick, label = 'Закрыть', lightbox = false }: {
     onclick: () => void;
@@ -8,7 +9,7 @@
   } = $props();
 </script>
 
-<button type="button" class:lightbox {onclick} title={label} aria-label={label}>
+<button type="button" class:lightbox {onclick} title={$tr(label)} aria-label={$tr(label)}>
   <Icon name="close" size={17} />
 </button>
 

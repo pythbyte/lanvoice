@@ -13,9 +13,10 @@
   import { quitApp, updateSettings } from '../core/controller';
 
   import { oppositeTheme, themes, themeScheme } from '../theme/themes';
+  import { tr } from '../core/i18n';
 
   const nextTheme = $derived(oppositeTheme($settings.theme));
-  const nextLabel = $derived('Включить ' + themes.find((t) => t.id === nextTheme)?.label);
+  const nextLabel = $derived($tr('Включить {theme}', { theme: $tr(themes.find((t) => t.id === nextTheme)?.label ?? '') }));
 
   const appWindow = isTauri() ? getCurrentWindow() : null;
   // A server name longer than the sidebar can hold moves up here, after
@@ -85,18 +86,18 @@
     <button title={nextLabel} aria-label={nextLabel} onclick={() => updateSettings({ theme: nextTheme })}>
       <Icon name={themeScheme(nextTheme) === 'dark' ? 'moon' : 'sun'} size={17} />
     </button>
-    <button type="button" title="Свернуть" aria-label="Свернуть" onclick={minimize}>
+    <button type="button" title={$tr('Свернуть')} aria-label={$tr('Свернуть')} onclick={minimize}>
       <Icon name="minimize" size={12} />
     </button>
     <button
       type="button"
-      title={maximized ? 'Восстановить' : 'Развернуть'}
-      aria-label={maximized ? 'Восстановить' : 'Развернуть'}
+      title={maximized ? $tr('Восстановить') : $tr('Развернуть')}
+      aria-label={maximized ? $tr('Восстановить') : $tr('Развернуть')}
       onclick={toggleMaximize}
     >
       <Icon name={maximized ? 'restore' : 'maximize'} size={12} />
     </button>
-    <button type="button" class="close" title="Закрыть" aria-label="Закрыть" onclick={() => (showCloseDialog = true)}>
+    <button type="button" class="close" title={$tr('Закрыть')} aria-label={$tr('Закрыть')} onclick={() => (showCloseDialog = true)}>
       <Icon name="close" size={12} />
     </button>
   </div>

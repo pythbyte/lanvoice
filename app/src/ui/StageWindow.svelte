@@ -13,6 +13,7 @@
   import { peers } from '../core/state';
   import Icon from './Icon.svelte';
   import TileContextMenu from './TileContextMenu.svelte';
+  import { tr } from '../core/i18n';
 
   /**
    * Free-layout window shell: header (drag handle + actions), body snippet
@@ -555,7 +556,7 @@
       {#if streamKind !== 'cam'}
         <label
           class="vol"
-          title={isScreenVol ? 'Громкость звука демонстрации' : 'Громкость'}
+          title={isScreenVol ? $tr('Громкость звука демонстрации') : $tr('Громкость')}
           onpointerdown={(e) => e.stopPropagation()}
         >
           <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={14} />
@@ -569,7 +570,7 @@
           />
         </label>
       {/if}
-      <button class="win-btn btn-pip" title="Картинка в картинке" onclick={onPip}>
+      <button class="win-btn btn-pip" title={$tr('Картинка в картинке')} onclick={onPip}>
         <Icon name="pip" size={14} />
       </button>
     {/if}
@@ -578,8 +579,8 @@
       class="win-btn btn-aspect"
       class:active={win.aspectLocked}
       title={win.aspectLocked
-        ? 'Пропорции 16:9 зафиксированы — нажмите, чтобы снять'
-        : 'Зафиксировать пропорции 16:9'}
+        ? $tr('Пропорции 16:9 зафиксированы — нажмите, чтобы снять')
+        : $tr('Зафиксировать пропорции 16:9')}
       onclick={() => updateWindow(stableKey, { aspectLocked: !win.aspectLocked })}
     >
       <Icon name={win.aspectLocked ? 'link' : 'unlock'} size={14} />
@@ -587,7 +588,7 @@
     <button
       class="win-btn btn-pin"
       class:active={win.pinned}
-      title={win.pinned ? 'Снять закрепление поверх остальных' : 'Закрепить поверх остальных окон'}
+      title={win.pinned ? $tr('Снять закрепление поверх остальных') : $tr('Закрепить поверх остальных окон')}
       onclick={() => updateWindow(stableKey, { pinned: !win.pinned })}
     >
       <Icon name="pin" size={14} />
@@ -596,14 +597,14 @@
     {#if onMinimize}
       <button
         class="win-btn"
-        title={win.minimized ? 'Развернуть' : 'Свернуть'}
+        title={win.minimized ? $tr('Развернуть') : $tr('Свернуть')}
         onclick={() => onMinimize()}
       >
         <Icon name="minimize" size={14} />
       </button>
     {/if}
     {#if onClose}
-      <button class="win-btn danger" title={closeTitle} onclick={() => onClose()}>
+      <button class="win-btn danger" title={$tr(closeTitle)} onclick={() => onClose()}>
         <Icon name="close" size={14} />
       </button>
     {/if}

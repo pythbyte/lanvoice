@@ -6,6 +6,7 @@
   import { appUpdate } from '../core/state';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   // Server fallback when it sends no explicit download_url.
   const FALLBACK_DOWNLOAD_URL = 'https://github.com/pythbyte/lanvoice/releases/latest';
@@ -22,7 +23,7 @@
       await openUrl(url);
       dismiss();
     } catch {
-      error = 'Не удалось открыть браузер — скачайте обновление вручную на GitHub.';
+      error = $tr('Не удалось открыть браузер — скачайте обновление вручную на GitHub.');
     }
   }
 </script>
@@ -39,27 +40,25 @@
       out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
       role="dialog"
       aria-modal="true"
-      aria-label="Обновление LanVoice"
+      aria-label={$tr('Обновление LanVoice')}
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.key === 'Escape' && dismiss()}
       tabindex="-1"
     >
       <div class="win-scroll stack">
       <div class="head">
-        <h2>{$appUpdate.force ? 'Требуется обновление' : 'Доступно обновление'}</h2>
+        <h2>{$appUpdate.force ? $tr('Требуется обновление') : $tr('Доступно обновление')}</h2>
         <DialogCloseButton onclick={dismiss} />
       </div>
 
       {#if $appUpdate.force}
         <p class="small-text">
-          Ваша версия LanVoice ниже минимальной поддерживаемой{#if $appUpdate.minVersion}
-            ({$appUpdate.minVersion}){/if}. Последняя версия — {$appUpdate.latestVersion}:
-          без обновления часть функций и онлайн-комнат может не работать.
+          {$tr('Ваша версия LanVoice ниже минимальной поддерживаемой')}{#if $appUpdate.minVersion}
+            ({$appUpdate.minVersion}){/if}{$tr('. Последняя версия — {latestVersion}: без обновления часть функций и онлайн-комнат может не работать.', { latestVersion: $appUpdate.latestVersion })}
         </p>
       {:else}
         <p class="small-text">
-          Последняя версия LanVoice — {$appUpdate.latestVersion}. Рекомендуем обновиться: в ней
-          новые возможности и исправления.
+          {$tr('Последняя версия LanVoice — {latestVersion}. Рекомендуем обновиться: в ней новые возможности и исправления.', { latestVersion: $appUpdate.latestVersion })}
         </p>
       {/if}
 
@@ -70,10 +69,10 @@
       <div class="btn-row">
         <button class="btn small primary" onclick={() => void download()}>
           <Icon name="download" size={15} />
-          Скачать обновление
+          {$tr('Скачать обновление')}
         </button>
         <button class="btn small" onclick={dismiss}>
-          {$appUpdate.force ? 'Продолжить без обновления' : 'Позже'}
+          {$appUpdate.force ? $tr('Продолжить без обновления') : $tr('Позже')}
         </button>
       </div>
       </div>

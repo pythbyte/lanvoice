@@ -22,7 +22,7 @@ const BLOB_INDEX_ID = 'sticker-index';
 const IMAGE_INDEX_ID = 'history-images-v1';
 type ImageIndex = Record<string, string[]>;
 const REF_PREFIX = 'ref:';
-const MISSING_STICKER_TEXT = '[стикер не сохранён в истории]';
+export const MISSING_STICKER_TEXT = '[стикер не сохранён в истории]';
 export const MAX_STICKER_STORE_CHARS = 64 * 1024 * 1024;
 
 export type BlobIndex = Record<string, { size: number; uses: Record<string, number> }>;

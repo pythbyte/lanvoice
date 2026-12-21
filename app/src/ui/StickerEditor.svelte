@@ -25,6 +25,7 @@
   } from '../core/stickers';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let { onClose }: { onClose: () => void } = $props();
 
@@ -67,7 +68,7 @@
     selectedId = pack.id;
     confirmDelete = false;
     captionFor = null;
-    note = 'Пак создан. Добавляйте картинки — они сожмутся до размера стикера автоматически.';
+    note = $tr('Пак создан. Добавляйте картинки — они сожмутся до размера стикера автоматически.');
   }
 
   async function removePack(): Promise<void> {
@@ -83,7 +84,7 @@
     selectedId = null;
     confirmDelete = false;
     captionFor = null;
-    note = 'Пак удалён.';
+    note = $tr('Пак удалён.');
     busy = false;
   }
 
@@ -94,7 +95,7 @@
     if (!images.length) return;
     const room = MAX_LOCAL_STICKERS - pack.stickers.length;
     if (room <= 0) {
-      note = `В паке уже максимум ${MAX_LOCAL_STICKERS} стикеров.`;
+      note = $tr('В паке уже максимум {MAX_LOCAL_STICKERS} стикеров.', { MAX_LOCAL_STICKERS });
       return;
     }
     busy = true;
@@ -110,13 +111,13 @@
       } else skipped += 1;
     }
     if (stickers.length) addStickersToPack(pack.id, stickers);
-    const flatNote = flattened > 0 ? ` Гифок сохранено без анимации (слишком тяжёлые, лимит около 4,5 МБ): ${flattened}.` : '';
+    const flatNote = flattened > 0 ? $tr(' Гифок сохранено без анимации (слишком тяжёлые, лимит около 4,5 МБ): {flattened}.', { flattened }) : '';
     note =
       stickers.length === 0
-        ? 'Не удалось добавить ни одной картинки: слишком большие или неподдерживаемый формат.'
+        ? $tr('Не удалось добавить ни одной картинки: слишком большие или неподдерживаемый формат.')
         : skipped > 0
-          ? `Добавлено стикеров: ${stickers.length}. Пропущено (не влезли в размер): ${skipped}.${flatNote}`
-          : `Добавлено стикеров: ${stickers.length}.${flatNote}`;
+          ? $tr('Добавлено стикеров: {stickersCount}. Пропущено (не влезли в размер): {skipped}.{flatNote}', { stickersCount: stickers.length, skipped, flatNote })
+          : $tr('Добавлено стикеров: {stickersCount}.{flatNote}', { stickersCount: stickers.length, flatNote });
     busy = false;
   }
 
@@ -135,9 +136,9 @@
       replaceStickerInPack(pack.id, out);
       captionFor = null;
       captionText = '';
-      note = 'Подпись добавлена.';
+      note = $tr('Подпись добавлена.');
     } else {
-      note = 'Подпись не помещается в размер стикера.';
+      note = $tr('Подпись не помещается в размер стикера.');
     }
   }
 
@@ -145,11 +146,11 @@
     const pack = selectedPack;
     if (!pack || busy) return;
     if (!pack.stickers.length) {
-      note = 'Нельзя опубликовать пустой пак — добавьте хотя бы один стикер.';
+      note = $tr('Нельзя опубликовать пустой пак — добавьте хотя бы один стикер.');
       return;
     }
     if (!online) {
-      note = 'Публикация доступна, когда вы подключены к комнате.';
+      note = $tr('Публикация доступна, когда вы подключены к комнате.');
       return;
     }
     busy = true;
@@ -158,9 +159,9 @@
     busy = false;
     if (ok) {
       markPackPublished(pack.id, packSignature(pack));
-      note = 'Пак опубликован — теперь каждый участник комнаты видит его в своём пикере.';
+      note = $tr('Пак опубликован — теперь каждый участник комнаты видит его в своём пикере.');
     } else {
-      note = 'Не удалось опубликовать пак. Проверьте соединение и попробуйте ещё раз.';
+      note = $tr('Не удалось опубликовать пак. Проверьте соединение и попробуйте ещё раз.');
     }
   }
 
@@ -168,7 +169,7 @@
     const pack = selectedPack;
     if (!pack || busy) return;
     if (!online) {
-      note = 'Снятие публикации доступно, когда вы подключены к комнате.';
+      note = $tr('Снятие публикации доступно, когда вы подключены к комнате.');
       return;
     }
     busy = true;
@@ -176,7 +177,7 @@
     busy = false;
     if (ok) {
       markPackUnpublished(pack.id);
-      note = 'Публикация снята: пак больше не виден другим участникам.';
+      note = $tr('Публикация снята: пак больше не виден другим участникам.');
     }
   }
 
@@ -200,10 +201,10 @@
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} />
 
 <div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-  <div class="editor panel" role="dialog" aria-modal="true" aria-label="Редактор стикеров"
+  <div class="editor panel" role="dialog" aria-modal="true" aria-label={$tr('Редактор стикеров')}
     onpaste={onPaste}>
     <div class="editor-head">
-      <span class="editor-title">Стикерпаки</span>
+      <span class="editor-title">{$tr('Стикерпаки')}</span>
       <DialogCloseButton onclick={onClose} />
     </div>
 
@@ -219,23 +220,23 @@
               <span class="pack-item-name">{pack.name}</span>
               <span class="dim pack-item-count">{pack.stickers.length}</span>
               {#if isPackPublished(pack)}
-                <span class="pub-dot" title="Опубликован"></span>
+                <span class="pub-dot" title={$tr('Опубликован')}></span>
               {/if}
             </button>
           {:else}
-            <div class="dim small-text">Паков пока нет</div>
+            <div class="dim small-text">{$tr('Паков пока нет')}</div>
           {/each}
         </div>
         <div class="new-pack">
           <input
             class="input"
-            placeholder="Название пака"
+            placeholder={$tr('Название пака')}
             maxlength="48"
             bind:value={newPackName}
             onkeydown={(e) => { if (e.key === 'Enter') createPack(); }}
           />
           <button class="btn small primary" onclick={createPack}>
-            <Icon name="plus" size={13} />Создать
+            <Icon name="plus" size={13} />{$tr('Создать')}
           </button>
         </div>
       </aside>
@@ -248,43 +249,43 @@
               class="input pack-name-input"
               value={pack.name}
               maxlength="48"
-              aria-label="Название пака"
+              aria-label={$tr('Название пака')}
               oninput={(e) => renameLocalPack(pack.id, e.currentTarget.value)}
-              onblur={(e) => renameLocalPack(pack.id, e.currentTarget.value.trim() || 'Пак')}
+              onblur={(e) => renameLocalPack(pack.id, e.currentTarget.value.trim() || $tr('Пак'))}
             />
             {#if !confirmDelete}
-              <button class="icon-btn small danger" title="Удалить пак" onclick={() => (confirmDelete = true)}>
+              <button class="icon-btn small danger" title={$tr('Удалить пак')} onclick={() => (confirmDelete = true)}>
                 <Icon name="trash" size={15} />
               </button>
             {:else}
               <span class="confirm-del">
-                Удалить пак?
-                <button class="btn small danger-btn" disabled={busy} onclick={() => void removePack()}>Да</button>
-                <button class="btn small" onclick={() => (confirmDelete = false)}>Нет</button>
+                {$tr('Удалить пак?')}
+                <button class="btn small danger-btn" disabled={busy} onclick={() => void removePack()}>{$tr('Да')}</button>
+                <button class="btn small" onclick={() => (confirmDelete = false)}>{$tr('Нет')}</button>
               </span>
             {/if}
           </div>
 
           <div class="publish-row">
             {#if published}
-              <span class="badge ok">Опубликован</span>
+              <span class="badge ok">{$tr('Опубликован')}</span>
             {:else if everPublished}
-              <span class="badge warn">Изменён — нужна перепубликация</span>
+              <span class="badge warn">{$tr('Изменён — нужна перепубликация')}</span>
             {:else}
-              <span class="badge">Не опубликован</span>
+              <span class="badge">{$tr('Не опубликован')}</span>
             {/if}
             <span class="dim small-text">
               {online
-                ? 'После публикации пак виден всем участникам комнаты в пикере стикеров.'
-                : 'Вы не подключены к комнате — публикация недоступна.'}
+                ? $tr('После публикации пак виден всем участникам комнаты в пикере стикеров.')
+                : $tr('Вы не подключены к комнате — публикация недоступна.')}
             </span>
             <span class="publish-actions">
               <button class="btn small primary" disabled={busy || !online} onclick={() => void publish()}>
-                {everPublished ? 'Опубликовать заново' : 'Опубликовать'}
+                {everPublished ? $tr('Опубликовать заново') : $tr('Опубликовать')}
               </button>
               {#if everPublished}
                 <button class="btn small" disabled={busy || !online} onclick={() => void unpublish()}>
-                  Снять публикацию
+                  {$tr('Снять публикацию')}
                 </button>
               {/if}
             </span>
@@ -295,7 +296,7 @@
             class:over={dragOver}
             role="button"
             tabindex="0"
-            title="Добавить стикеры"
+            title={$tr('Добавить стикеры')}
             onclick={() => fileInput?.click()}
             onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput?.click(); } }}
             ondragover={(e) => { e.preventDefault(); dragOver = true; }}
@@ -304,11 +305,11 @@
           >
             <Icon name="image" size={20} />
             <span>
-              Перетащите картинки сюда, вставьте из буфера обмена или нажмите, чтобы выбрать файлы
+              {$tr('Перетащите картинки сюда, вставьте из буфера обмена или нажмите, чтобы выбрать файлы')}
             </span>
           </div>
           <label class="square-toggle">
-            <input type="checkbox" bind:checked={square} /> Квадратная обрезка
+            <input type="checkbox" bind:checked={square} /> {$tr('Квадратная обрезка')}
           </label>
           <input
             bind:this={fileInput}
@@ -333,33 +334,33 @@
                     class="input sticker-name"
                     value={st.name}
                     maxlength="48"
-                    aria-label="Название стикера"
+                    aria-label={$tr('Название стикера')}
                     oninput={(e) => renameStickerInPack(pack.id, st.id, e.currentTarget.value)}
-                    onblur={(e) => renameStickerInPack(pack.id, st.id, e.currentTarget.value.trim() || 'Стикер')}
+                    onblur={(e) => renameStickerInPack(pack.id, st.id, e.currentTarget.value.trim() || $tr('Стикер'))}
                   />
                   <div class="sticker-actions">
                     <button
                       class="icon-btn small"
-                      title="Подпись на стикер"
+                      title={$tr('Подпись на стикер')}
                       onclick={() => { captionFor = captionFor === st.id ? null : st.id; captionText = ''; }}
                     >
                       <Icon name="pencil" size={12} />
                     </button>
                     <button
                       class="icon-btn small"
-                      title="Раньше"
+                      title={$tr('Раньше')}
                       disabled={i === 0}
                       onclick={() => moveStickerInPack(pack.id, st.id, -1)}
                     >‹</button>
                     <button
                       class="icon-btn small"
-                      title="Позже"
+                      title={$tr('Позже')}
                       disabled={i === pack.stickers.length - 1}
                       onclick={() => moveStickerInPack(pack.id, st.id, 1)}
                     >›</button>
                     <button
                       class="icon-btn small danger"
-                      title="Удалить стикер"
+                      title={$tr('Удалить стикер')}
                       onclick={() => removeStickerFromPack(pack.id, st.id)}
                     >
                       <Icon name="trash" size={12} />
@@ -369,40 +370,40 @@
               {/each}
             </div>
           {:else}
-            <div class="dim small-text">В этом паке пока нет стикеров.</div>
+            <div class="dim small-text">{$tr('В этом паке пока нет стикеров.')}</div>
           {/if}
 
           {#if captionFor}
             <div class="caption-row">
               <input
                 class="input caption-text"
-                placeholder="Текст подписи"
+                placeholder={$tr('Текст подписи')}
                 maxlength="120"
                 bind:value={captionText}
                 onkeydown={(e) => { if (e.key === 'Enter') void applyCaption(); }}
               />
-              <select class="input caption-pos" bind:value={captionPos} aria-label="Позиция подписи">
-                <option value="bottom">Внизу</option>
-                <option value="top">Вверху</option>
+              <select class="input caption-pos" bind:value={captionPos} aria-label={$tr('Позиция подписи')}>
+                <option value="bottom">{$tr('Внизу')}</option>
+                <option value="top">{$tr('Вверху')}</option>
               </select>
-              <input type="color" class="caption-color" bind:value={captionColor} title="Цвет текста" />
+              <input type="color" class="caption-color" bind:value={captionColor} title={$tr('Цвет текста')} />
               <button class="btn small primary" disabled={busy || !captionText.trim()} onclick={() => void applyCaption()}>
-                Добавить
+                {$tr('Добавить')}
               </button>
-              <button class="btn small" onclick={() => (captionFor = null)}>Отмена</button>
+              <button class="btn small" onclick={() => (captionFor = null)}>{$tr('Отмена')}</button>
             </div>
-            <div class="dim small-text">Анимированные GIF после добавления подписи станут статичными.</div>
+            <div class="dim small-text">{$tr('Анимированные GIF после добавления подписи станут статичными.')}</div>
           {/if}
         {:else}
           <div class="dim empty-pack">
-            Создайте первый стикерпак слева, добавьте в него картинки — и опубликуйте его, чтобы он появился у всех участников комнаты.
+            {$tr('Создайте первый стикерпак слева, добавьте в него картинки — и опубликуйте его, чтобы он появился у всех участников комнаты.')}
           </div>
         {/if}
       </main>
     </div>
 
     {#if busy}
-      <div class="dim small-text editor-foot">Обработка…</div>
+      <div class="dim small-text editor-foot">{$tr('Обработка…')}</div>
     {:else if note}
       <div class="small-text editor-foot" role="status">{note}</div>
     {/if}

@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 const PREFIX = '~c|';
 const CHUNK_CHARS = 60_000;
 const DIRECT_LIMIT = 60_000;
@@ -11,16 +12,16 @@ const chains = new WeakMap<RTCDataChannel, Promise<void>>();
 let frameSeq = 0;
 
 function ensureOpen(dc: RTCDataChannel): void {
-  if (dc.readyState !== 'open') throw new Error('P2P-канал закрыт');
+  if (dc.readyState !== 'open') throw new Error(tr('P2P-канал закрыт'));
 }
 
 function drain(dc: RTCDataChannel): Promise<void> {
   if (dc.bufferedAmount <= HIGH_WATER) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     dc.bufferedAmountLowThreshold = LOW_WATER;
-    const timer = setTimeout(() => finish(new Error('P2P-канал не успевает отправлять данные')), DRAIN_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(new Error(tr('P2P-канал не успевает отправлять данные'))), DRAIN_TIMEOUT_MS);
     const onLow = () => finish();
-    const onClose = () => finish(new Error('P2P-канал закрыт'));
+    const onClose = () => finish(new Error(tr('P2P-канал закрыт')));
     const finish = (err?: Error) => {
       clearTimeout(timer);
       dc.removeEventListener('bufferedamountlow', onLow);

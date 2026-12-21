@@ -1,21 +1,22 @@
 <script lang="ts">
   import { streamOffers, watchOffer } from '../core/stage';
   import Icon from './Icon.svelte';
+  import { tr } from '../core/i18n';
 
   const offers = $derived([...$streamOffers].sort((a, b) => a.since - b.since));
 </script>
 
 {#if offers.length}
-  <section aria-label="В эфире">
+  <section aria-label={$tr('В эфире')}>
     {#each offers as o (o.key)}
       <div class="stream">
         <div class="symbol"><Icon name={o.kind === 'cam' ? 'camera' : 'monitor'} size={20}/></div>
         <div class="info">
-          <strong title={o.label}>{o.kind === 'cam' ? 'Камера · ' + o.name : o.name + ' показывает экран'}</strong>
-          <small><i></i>В эфире{o.preset ? ' · ' + o.preset : ''}</small>
+          <strong title={o.label}>{o.kind === 'cam' ? $tr('Камера · {name}', { name: o.name }) : $tr('{name} показывает экран', { name: o.name })}</strong>
+          <small><i></i>{$tr('В эфире') + (o.preset ? ' · ' + o.preset : '')}</small>
         </div>
         <button onclick={() => watchOffer(o)} title={o.chatLabel}>
-          <Icon name="play" size={14} />Смотреть
+          <Icon name="play" size={14} />{$tr('Смотреть')}
         </button>
       </div>
     {/each}

@@ -4,10 +4,11 @@
   import { ms } from './motion';
   import { clearP2pDebugLog, getP2pDebugSnapshot } from '../core/signaling';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { tr } from '../core/i18n';
 
   let { onclose }: { onclose: () => void } = $props();
 
-  let text = $state('Собираем диагностику…');
+  let text = $state($tr('Собираем диагностику…'));
   let busy = $state(false);
   let copied = $state('');
 
@@ -16,7 +17,7 @@
     try {
       text = await getP2pDebugSnapshot();
     } catch (e) {
-      text = `Ошибка сбора диагностики: ${String(e)}`;
+      text = $tr('Ошибка сбора диагностики: {error}', { error: String(e) });
     }
     busy = false;
   }
@@ -28,9 +29,9 @@
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
-      copied = 'Скопировано — вставьте этот текст в сообщение';
+      copied = $tr('Скопировано — вставьте этот текст в сообщение');
     } catch {
-      copied = 'Не удалось скопировать — выделите текст и скопируйте вручную';
+      copied = $tr('Не удалось скопировать — выделите текст и скопируйте вручную');
     }
   }
 
@@ -52,36 +53,30 @@
     out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     role="dialog"
     aria-modal="true"
-    aria-label="Диагностика P2P"
+    aria-label={$tr('Диагностика P2P')}
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.key === 'Escape' && onclose()}
     tabindex="-1"
   >
     <div class="win-scroll stack">
     <div class="head">
-      <h2>Диагностика P2P</h2>
+      <h2>{$tr('Диагностика P2P')}</h2>
       <DialogCloseButton onclick={onclose} />
     </div>
 
     <p class="dim small-text">
-      Журнал событий ICE/DTLS этой стороны и живой снимок getStats() по соединениям.
-      После неудачной попытки нажмите «Обновить», затем «Копировать» и пришлите текст
-      разработчику. Снимок нужен с обеих машин (хоста и гостя). Во время checking
-      журнал сам дописывает статистику пар кандидатов каждые 4 секунды; вручную
-      снимок полезно делать прямо во время попытки (пока идёт checking, примерно
-      через 5–10 секунд после вставки кода), а не после ошибки: после failed
-      Chromium может уже не отдавать пары.
+      {$tr('Журнал событий ICE/DTLS этой стороны и живой снимок getStats() по соединениям. После неудачной попытки нажмите «Обновить», затем «Копировать» и пришлите текст разработчику. Снимок нужен с обеих машин (хоста и гостя). Во время checking журнал сам дописывает статистику пар кандидатов каждые 4 секунды; вручную снимок полезно делать прямо во время попытки (пока идёт checking, примерно через 5–10 секунд после вставки кода), а не после ошибки: после failed Chromium может уже не отдавать пары.')}
     </p>
 
     <textarea class="input code-box" readonly rows="18" value={text}></textarea>
 
     <div class="btn-row">
       <button class="btn small primary" disabled={busy} onclick={() => void refresh()}>
-        {busy ? 'Собираем…' : 'Обновить'}
+        {busy ? $tr('Собираем…') : $tr('Обновить')}
       </button>
-      <button class="btn small" onclick={() => void copy()}>Копировать</button>
-      <button class="btn small" onclick={clearLog}>Очистить журнал</button>
-      <button class="btn small" onclick={onclose}>Закрыть</button>
+      <button class="btn small" onclick={() => void copy()}>{$tr('Копировать')}</button>
+      <button class="btn small" onclick={clearLog}>{$tr('Очистить журнал')}</button>
+      <button class="btn small" onclick={onclose}>{$tr('Закрыть')}</button>
       {#if copied}
         <span class="dim small-text">{copied}</span>
       {/if}

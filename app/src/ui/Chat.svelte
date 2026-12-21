@@ -22,7 +22,7 @@
   import { experimentalFeaturesEnabled, settings } from '../core/settings';
   import { debugKeyPresent } from '../core/debug';
   import { inviteLink } from '../core/signaling';
-  import { historyKeyFor } from '../core/history';
+  import { historyKeyFor, MISSING_STICKER_TEXT } from '../core/history';
   import { draftKey, messageLength, MESSAGE_LIMIT } from '../core/roomUi';
   import LiveOffers from './LiveOffers.svelte';
   import {
@@ -51,6 +51,7 @@
   import StickerMessage from './StickerMessage.svelte';
   import StickerPicker from './StickerPicker.svelte';
   import { formatDay, formatTime } from './format';
+  import { localeTag, tr } from '../core/i18n';
 
   type FeedEntry =
     | { kind: 'chat'; key: string; ts: number; item: ChatItem }
@@ -100,7 +101,7 @@
   // do not exist in the UI at all.
   const musicEnabled = $derived($debugKeyPresent && experimentalFeaturesEnabled($settings));
   const currentChannelName = $derived(
-    $channels.find((c) => c.id === $session.channel)?.name ?? 'Канал'
+    $tr($channels.find((c) => c.id === $session.channel)?.name ?? 'Канал')
   );
   const composerTarget = $derived(view === 'dm' ? target?.id ?? null : null);
   const onlinePeers = $derived.by(() =>
@@ -109,12 +110,12 @@
       .sort(
         (a, b) =>
           Number(a.channel !== $session.channel) - Number(b.channel !== $session.channel) ||
-          a.name.localeCompare(b.name, 'ru')
+          a.name.localeCompare(b.name, localeTag())
       )
   );
 
   function channelNameOf(id: string): string {
-    return $channels.find((c) => c.id === id)?.name ?? id;
+    return $tr($channels.find((c) => c.id === id)?.name ?? id);
   }
 
   function closeSearch() {
@@ -156,20 +157,20 @@
         : ''
   );
   const inviteCopiedText = $derived(
-    $session.inviteCode ? 'Ссылка на вход скопирована' : 'Адрес входа скопирован'
+    $session.inviteCode ? $tr('Ссылка на вход скопирована') : $tr('Адрес входа скопирован')
   );
   const inviteTileTitle = $derived(
     $session.hosting
-      ? 'Пригласить друга'
+      ? $tr('Пригласить друга')
       : inviteCopied
         ? inviteCopiedText
         : $session.inviteCode
-          ? 'Скопировать ссылку на вход'
-          : 'Скопировать адрес входа'
+          ? $tr('Скопировать ссылку на вход')
+          : $tr('Скопировать адрес входа')
   );
   const inviteSolo = $derived(onlinePeers.length === 0);
   const inviteLabel = $derived(
-    !$session.hosting && inviteCopied ? 'Скопировано' : 'Пригласить друга'
+    !$session.hosting && inviteCopied ? $tr('Скопировано') : $tr('Пригласить друга')
   );
   async function onInviteTile(): Promise<void> {
     if ($session.hosting) {
@@ -253,9 +254,9 @@
       }
     }
     if (names.length === 0) return '';
-    if (names.length === 1) return `${names[0]} печатает…`;
-    if (names.length === 2) return `${names[0]} и ${names[1]} печатают…`;
-    return `${names[0]} и ещё ${names.length - 1} печатают…`;
+    if (names.length === 1) return $tr('{name} печатает…', { name: names[0] });
+    if (names.length === 2) return $tr('{name} и {name2} печатают…', { name: names[0], name2: names[1] });
+    return $tr('{name} и ещё {count} печатают…', { name: names[0], count: names.length - 1 });
   });
 
   function isTypingPeer(p: { id: string; channel: string }): boolean {
@@ -453,9 +454,9 @@
   const emptyText = $derived.by(() => {
     if (view === 'dm')
       return target
-        ? 'Личных сообщений с этим человеком пока нет.'
-        : 'Собеседник не в сети. Откройте «Переписки», чтобы выбрать другого.';
-    return 'В этом канале пока нет сообщений.';
+        ? $tr('Личных сообщений с этим человеком пока нет.')
+        : $tr('Собеседник не в сети. Откройте «Переписки», чтобы выбрать другого.');
+    return $tr('В этом канале пока нет сообщений.');
   });
 
   // --- Unread badges per conversation -----------------------------------
@@ -657,8 +658,8 @@
    * messages carry no text of their own, so their label stands in. */
   function itemText(item: ChatItem): string {
     if (item.text) return item.text;
-    if (item.sticker) return `Стикер «${item.sticker.name}»`;
-    if (item.image) return 'Изображение';
+    if (item.sticker) return $tr('Стикер «{name}»', { name: item.sticker.name });
+    if (item.image) return $tr('Изображение');
     return '';
   }
 
@@ -884,10 +885,10 @@
 <div class="chat" bind:this={root}>
   <div class="room-header" bind:this={stripEl}>
     {#if compact}
-      <button class="action" title="Каналы и участники" onclick={onmenu}><Icon name="users" size={18} /></button>
+      <button class="action" title={$tr('Каналы и участники')} onclick={onmenu}><Icon name="users" size={18} /></button>
     {/if}
     {#if view !== 'channel'}
-      <button class="action" title={'Вернуться в #' + currentChannelName} onclick={backToChannel}>
+      <button class="action" title={$tr('Вернуться в #{currentChannelName}', { currentChannelName })} onclick={backToChannel}>
         <Icon name="back" size={18} />
         {#if channelUnreadCurrent}<b class="scope-badge">{badgeText(channelUnreadCurrent)}</b>{/if}
       </button>
@@ -895,15 +896,15 @@
       <span class="hash"><Icon name="hash" size={22}/></span>
     {/if}
     <div class="heading">
-      <strong>{view === 'dm' ? target?.name || 'Переписка' : view === 'music' ? 'Музыка' : currentChannelName}</strong>
-      <small>{view === 'dm' ? 'Личная переписка' : 'В канале · ' + participantCount}</small>
+      <strong>{view === 'dm' ? target?.name || $tr('Переписка') : view === 'music' ? $tr('Музыка') : currentChannelName}</strong>
+      <small>{view === 'dm' ? $tr('Личная переписка') : $tr('В канале · {participantCount}', { participantCount })}</small>
     </div>
-    <button class="action" class:chosen={showSearch} title="Поиск" aria-label="Поиск"
+    <button class="action" class:chosen={showSearch} title={$tr('Поиск')} aria-label={$tr('Поиск')}
       aria-expanded={showSearch} onclick={() => showSearch ? closeSearch() : (showSearch = true)}>
       <Icon name="search" size={17} />
     </button>
     {#if compact}
-      <button class="action" title="Переписки" onclick={() => (showChats = true)}>
+      <button class="action" title={$tr('Переписки')} onclick={() => (showChats = true)}>
         <Icon name="message" size={17}/>
         {#if unreadDMs}<b class="scope-badge">{badgeText(unreadDMs)}</b>{/if}
       </button>
@@ -933,13 +934,13 @@
         class="input"
         bind:this={searchInput}
         bind:value={query}
-        placeholder="Поиск во всех переписках"
+        placeholder={$tr('Поиск во всех переписках')}
         onkeydown={(e) => {
           if (e.key === 'Escape') closeSearch();
           else if (e.key === 'Enter' && userResults.length === 1) pickUser(userResults[0].id);
         }}
       />
-      <button class="action" title="Закрыть поиск" onclick={closeSearch}><Icon name="close" size={14} /></button>
+      <button class="action" title={$tr('Закрыть поиск')} onclick={closeSearch}><Icon name="close" size={14} /></button>
     </div>
     {#if userResults.length > 0}
       <div class="search-users" in:slide={{ duration: ms(170), easing: cubicOut }}>
@@ -947,17 +948,17 @@
           <button class="user-hit" onclick={() => pickUser(u.id)}>
             <Avatar name={u.name} src={u.avatar} size={27} />
             <span class="user-name">{u.name}</span>
-            <span class="dim small-text">личное сообщение</span>
+            <span class="dim small-text">{$tr('личное сообщение')}</span>
           </button>
         {/each}
       </div>
     {/if}
   {/if}
 
-  <dialog class="conversations" bind:this={conversations} aria-label="Переписки" onclose={() => (showChats = false)}>
+  <dialog class="conversations" bind:this={conversations} aria-label={$tr('Переписки')} onclose={() => (showChats = false)}>
     <div class="win-scroll">
     <header>
-      <strong>Переписки</strong>
+      <strong>{$tr('Переписки')}</strong>
       <DialogCloseButton onclick={() => conversations.close()} />
     </header>
     <button class="user-hit" onclick={() => { showChats = false; backToChannel(); }}>
@@ -969,11 +970,11 @@
       <button class="user-hit" onclick={() => pickUser(p.id)}>
         <Avatar name={p.name} src={p.avatar} size={32} speaking={p.speaking} />
         <span class="user-name">{p.name}</span>
-        <small class="dim">{isTypingPeer(p) ? 'печатает…' : drafts[draftKey(room, '', peerKey(p))] ? 'Черновик' : '#' + channelNameOf(p.channel)}</small>
+        <small class="dim">{isTypingPeer(p) ? $tr('печатает…') : drafts[draftKey(room, '', peerKey(p))] ? $tr('Черновик') : '#' + channelNameOf(p.channel)}</small>
         {#if count}<b class="scope-badge">{badgeText(count)}</b>{/if}
       </button>
     {:else}
-      <p class="dim">Пока в комнате только вы.</p>
+      <p class="dim">{$tr('Пока в комнате только вы.')}</p>
     {/each}
     </div>
   </dialog>
@@ -983,7 +984,7 @@
   {/if}
 
   {#snippet richText(value: string)}
-    {#each textParts(value) as part, i (i)}
+    {#each textParts(value === MISSING_STICKER_TEXT ? $tr(value) : value) as part, i (i)}
       {#if part.href}
         <a
           href={part.href}
@@ -1011,7 +1012,7 @@
         <div class="day-sep"><span>{entry.dayLabel}</span></div>
       {/if}
       {#if entry.key === newFromKey && !queryLower}
-        <div class="new-sep"><span>Новые сообщения</span></div>
+        <div class="new-sep"><span>{$tr('Новые сообщения')}</span></div>
       {/if}
       {#if entry.kind === 'chat'}
         {#if entry.item.system}
@@ -1035,7 +1036,7 @@
             <span
               class="avatar-hit"
               role="presentation"
-              title={dmId ? 'Личное сообщение' : ''}
+              title={dmId ? $tr('Личное сообщение') : ''}
               onclick={() => dmId && pickUser(dmId)}
               oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}
             >
@@ -1047,28 +1048,28 @@
                 <b
                   class="author"
                   role="presentation"
-                  title={dmId ? 'Личное сообщение' : ''}
+                  title={dmId ? $tr('Личное сообщение') : ''}
                   onclick={() => dmId && pickUser(dmId)}
-                  oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(isMine(entry.item) ? 'Вы' : entry.item.name)}</b
+                  oncontextmenu={(e) => openMenu(e, entry.item.from, entry.item.clientId)}>{@render richText(isMine(entry.item) ? $tr('Вы') : entry.item.name)}</b
                 >
                 {#if entry.item.direct}
                   <span class="tag">
                     {isMine(entry.item)
-                      ? `ЛС → ${entry.item.toName}`
-                      : 'ЛС → вам'}
+                      ? $tr('ЛС → {toName}', { toName: entry.item.toName })
+                      : $tr('ЛС → вам')}
                   </span>
                 {:else if queryLower}
                   <span class="tag">#{channelNameOf(itemChannelOf(entry.item.channel))}</span>
                 {/if}
                 {#if queryLower && destination(entry.item)}
-                  <button class="open-hit" onclick={() => void openMessage(entry.item)}>К сообщению</button>
+                  <button class="open-hit" onclick={() => void openMessage(entry.item)}>{$tr('К сообщению')}</button>
                 {/if}
                 <span class="dim" title={formatDay(entry.item.ts)}>{formatTime(entry.item.ts)}</span>
               </div>
               {#if entry.item.reply}
                 <button
                   class="quote"
-                  title="Перейти к цитируемому сообщению"
+                  title={$tr('Перейти к цитируемому сообщению')}
                   onclick={() => jumpToMessage(entry.item.reply!.id)}
                 >
                   <b>{entry.item.reply.name}</b>
@@ -1091,7 +1092,7 @@
                     <button
                       class="react-chip"
                       class:on={r.by.includes($settings.clientId)}
-                      title={r.by.includes($settings.clientId) ? 'Убрать мою реакцию' : 'Добавить реакцию'}
+                      title={r.by.includes($settings.clientId) ? $tr('Убрать мою реакцию') : $tr('Добавить реакцию')}
                       onclick={() => sendReaction(entry.item.id, r.emoji)}
                       ><span class="react-emoji">{r.emoji}</span><span class="react-count"
                         >{r.by.length}</span
@@ -1105,28 +1106,28 @@
               <button
                 class="msg-act"
                 data-react-toggle
-                title="Реакция"
+                title={$tr('Реакция')}
                 onclick={() => (reactFor = reactFor === entry.item.id ? null : entry.item.id)}
               >
                 <Icon name="sticker" size={14} />
               </button>
-              <button class="msg-act" disabled={!destination(entry.item)} title={destination(entry.item) ? 'Ответить' : 'Откройте канал или дождитесь собеседника'} onclick={() => startReply(entry.item)}>
+              <button class="msg-act" disabled={!destination(entry.item)} title={destination(entry.item) ? $tr('Ответить') : $tr('Откройте канал или дождитесь собеседника')} onclick={() => startReply(entry.item)}>
                 <Icon name="reply" size={14} />
               </button>
               <button
                 class="msg-act"
                 class:copied={copiedId === entry.item.id}
-                title={copiedId === entry.item.id ? 'Скопировано' : 'Копировать текст'}
+                title={copiedId === entry.item.id ? $tr('Скопировано') : $tr('Копировать текст')}
                 onclick={() => void copyMessage(entry.item)}
               >
                 <Icon name={copiedId === entry.item.id ? 'check' : 'copy'} size={14} />
               </button>
             </div>
             {#if reactFor === entry.item.id}
-              <div class="react-picker" role="menu" aria-label="Реакции">
+              <div class="react-picker" role="menu" aria-label={$tr('Реакции')}>
                 {#each REACTIONS as emoji (emoji)}
                   <button
-                    title="Реакция"
+                    title={$tr('Реакция')}
                     onclick={(e) => {
                       e.stopPropagation();
                       sendReaction(entry.item.id, emoji);
@@ -1143,7 +1144,7 @@
       {/if}
     {/each}
     {#if queryLower && visibleFeed.length === 0}
-      <div class="dim system">{userResults.length ? 'Нет совпадений в сообщениях' : 'Ничего не найдено'}</div>
+      <div class="dim system">{userResults.length ? $tr('Нет совпадений в сообщениях') : $tr('Ничего не найдено')}</div>
     {:else if visibleFeed.length === 0}
       <div class="dim system">{emptyText}</div>
     {/if}
@@ -1153,11 +1154,11 @@
     <button
       class="jump"
       class:has-unread={belowUnread > 0}
-      title="Перейти к последним сообщениям"
+      title={$tr('Перейти к последним сообщениям')}
       out:fade={{ duration: ms(140) }}
       onclick={jumpToBottom}
     >
-      <span>{belowUnread > 0 ? 'Новые сообщения' : 'К последним'}</span>
+      <span>{belowUnread > 0 ? $tr('Новые сообщения') : $tr('К последним')}</span>
       {#if belowUnread > 0}
         {#key belowUnread}<span class="jump-count">{belowUnread}</span>{/key}
       {/if}
@@ -1170,7 +1171,7 @@
     <div class="reply-chip" in:slide={{ duration: ms(170), easing: cubicOut }}>
       <Icon name="reply" size={14} />
       <span class="reply-chip-text"><b>{replyTo.name}:</b> {itemText(replyTo)}</span>
-      <button class="x" title="Отменить ответ" onclick={() => { if (scopeKey) delete replies[scopeKey]; }}>
+      <button class="x" title={$tr('Отменить ответ')} onclick={() => { if (scopeKey) delete replies[scopeKey]; }}>
         <Icon name="close" size={13} />
       </button>
     </div>
@@ -1185,7 +1186,7 @@
 
   <div class="recipient" class:personal={view === 'dm'}>
     <Icon name={view === 'dm' ? 'lock' : 'hash'} size={13} />
-    <span>{view === 'dm' ? target ? 'Лично · ' + target.name : 'Собеседник не в сети' : 'Всем в #' + currentChannelName}</span>
+    <span>{view === 'dm' ? target ? $tr('Лично · {name}', { name: target.name }) : $tr('Собеседник не в сети') : $tr('Всем в #{currentChannelName}', { currentChannelName })}</span>
     {#if length >= 1600}
       <b class:excess={length > MESSAGE_LIMIT}>{length} / {MESSAGE_LIMIT}</b>
     {/if}
@@ -1193,7 +1194,7 @@
   <div class="composer">
     <button
       class="icon-btn attach"
-      title={view === 'dm' ? 'Отправить файлы личным сообщением' : 'Отправить файлы в канал'}
+      title={view === 'dm' ? $tr('Отправить файлы личным сообщением') : $tr('Отправить файлы в канал')}
       disabled={view === 'dm' && !target}
       onclick={() => pickFilesFor(composerTarget)}
     >
@@ -1203,7 +1204,7 @@
       bind:this={stickerToggleEl}
       class="icon-btn sticker-toggle"
       class:active={pickerOpen}
-      title="Стикеры"
+      title={$tr('Стикеры')}
       disabled={view === 'dm' && !target}
       onclick={() => (pickerOpen = !pickerOpen)}
     >
@@ -1212,7 +1213,7 @@
     <textarea
       class="input"
       rows="1"
-      placeholder="Написать сообщение…"
+      placeholder={$tr('Написать сообщение…')}
       disabled={view === 'dm' && !target}
       bind:this={input}
       value={text}
@@ -1228,7 +1229,7 @@
     <button
       class="icon-btn"
       class:send-ready={ready}
-      title={length > MESSAGE_LIMIT ? 'Сократите сообщение' : 'Отправить'}
+      title={length > MESSAGE_LIMIT ? $tr('Сократите сообщение') : $tr('Отправить')}
       disabled={!ready}
       onclick={() => void submit()}><Icon name="send" /></button
     >
@@ -1253,7 +1254,7 @@
   {#if dragging}
     <div class="dropzone" transition:fade={{ duration: ms(160) }}>
       <Icon name="clip" size={30} />
-      <div>Отпустите, чтобы отправить файлы</div>
+      <div>{$tr('Отпустите, чтобы отправить файлы')}</div>
     </div>
   {/if}
 </div>

@@ -55,12 +55,20 @@ fn main() {
                 let _ = window.hide();
                 // Closing the window only hides it to the tray; tell the
                 // user the app keeps running in the background.
+                let labels = window
+                    .app_handle()
+                    .state::<state::AppState>()
+                    .tray_labels
+                    .lock()
+                    .ok()
+                    .and_then(|stored| stored.clone())
+                    .unwrap_or_default();
                 let _ = window
                     .app_handle()
                     .notification()
                     .builder()
-                    .title("LanVoice в трее")
-                    .body("Приложение продолжает работать в фоновом режиме")
+                    .title(labels.notice_title)
+                    .body(labels.notice_body)
                     .show();
             }
         })
