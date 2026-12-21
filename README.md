@@ -5,61 +5,66 @@
 <h1 align="center">LanVoice</h1>
 
 <p align="center">
-  Голосовой и видеочат для Windows 10 и 11.<br>
-  Общайтесь, показывайте экран и передавайте файлы по локальной сети или через интернет.
+  <strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="README.zh.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="app/assets/button-download.png" width="225" alt="Скачать LanVoice для Windows"></a>
+  Voice and video chat for Windows 10 and 11.<br>
+  Talk, share your screen, and send files over a local network or the internet.
 </p>
 
-## Как начать разговор
+<p align="center">
+  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><strong>Download LanVoice for Windows</strong></a>
+</p>
 
-Откройте вкладку **Создать**, укажите название комнаты и при желании задайте пароль. Нажмите **Создать и войти**. LanVoice запустит сервер комнаты на вашем компьютере (хосте).
+## Start a conversation
 
-| Подключение | Создатель комнаты | Гость |
+Open the **Create** tab, name your room, and set an optional password. Click **Create and join**. LanVoice starts the room server on your computer, which acts as the host.
+
+| Connection | Host | Guest |
 | --- | --- | --- |
-| По локальной сети | Если гость не видит комнату, отправьте ему адрес из окна **Пригласить друга**. | На вкладке **Войти** выберите комнату с пометкой **LAN** или введите адрес, например `192.168.1.10:7777`. |
-| Через интернет | Нажмите **Пригласить друга → Создать код** и отправьте гостю код или ссылку. | Вставьте код или ссылку в поле на вкладке **Войти** и подтвердите вход. |
+| Local network | If the guest cannot see the room, send them the address from **Invite a friend**. | In the **Join** tab, select a room marked **LAN** or enter an address such as `192.168.1.10:7777`. |
+| Internet | Select **Invite a friend → Create a code**, then send the guest the code or link. | Paste the code or link into the **Join** tab and confirm. |
 
-Для разговора выберите один и тот же канал. Нажмите **Смотреть** над чатом, чтобы подключиться к трансляции экрана или камеры.
+Join the same channel to talk. Click **Watch** above the chat to watch a screen share or camera stream.
 
-Интерфейс доступен на русском, английском и китайском языках. Язык выбирается на первом экране приветствия и позже меняется в **Настройки → Оформление**.
+The app is available in English, Russian, and Simplified Chinese. Pick a language on the welcome screen or change it later in **Settings → Appearance**.
 
-## Как устроено соединение
+## How connections work
 
-![Два гостя подключены к серверу комнаты для чата. Голос и видео идут между гостями по WebRTC.](app/assets/connections.svg)
+![Two guests connect to the room server for chat. Voice and video travel between guests over WebRTC.](app/assets/connections.en.svg)
 
-**Сервер комнаты** управляет каналами и доставляет сообщения чата. В локальной сети гости подключаются к нему по WebSocket. При входе по коду сервер сигналинга помогает гостю найти хост и открыть с ним канал данных WebRTC (DataChannel).
+The **room server** manages channels and delivers chat messages. On a local network, guests connect to it over WebSocket. When a guest joins with a code, the signaling server helps them find the host and open a WebRTC DataChannel.
 
-**Голос и видео** передаются по WebRTC напрямую между участниками одного канала. Если сеть блокирует такое соединение, в разделе **Настройки → Сеть** можно указать свой TURN-сервер.
+**Voice and video** travel directly between participants in the same channel over WebRTC. If the network blocks the direct connection, configure your own TURN server in **Settings → Network**.
 
 > [!NOTE]
-> При входе по адресу чат передаётся без шифрования (`ws://`). Используйте доверенную сеть или VPN. При входе по коду другие участники могут увидеть ваш IP-адрес.
+> When you join by address, chat traffic is unencrypted (`ws://`). Use a trusted network or a VPN. When you join with a code, other participants may see your IP address.
 
-В разделе **Настройки → Сеть** можно включить режим **Только локальная сеть**. Он отключает STUN, TURN и вход по коду для новых соединений.
+Enable **Local network only** in **Settings → Network** to disable STUN, TURN, and code-based access for new connections.
 
-## Сборка из исходников
+## Build from source
 
-Для Windows понадобятся Node.js 20, Rust stable, Visual Studio Build Tools с компонентами C++ и WebView2 Runtime.
+On Windows, you need Node.js 20, stable Rust, Visual Studio Build Tools with the C++ components, and the WebView2 Runtime.
 
 ```powershell
+cd app
 npm ci
-npm run tauri dev      # запустить приложение в режиме разработки
-npm run tauri build    # собрать установщик
+npm run tauri dev      # Run the app in development mode
+npm run tauri build    # Build the installer
 ```
 
 <details>
-<summary>Сервер без интерфейса и сетевые службы</summary>
+<summary>Headless server and network services</summary>
 
-Для постоянной комнаты в локальной сети запустите [сервер без интерфейса](crates/server) на компьютере, который всегда включён.
+For a permanent LAN room, run the [headless server](app/crates/server) on a computer that stays on. Run this command from the `app` directory.
 
 ```powershell
 npm run server
 ```
 
-По умолчанию сервер принимает подключения на порту `7777/TCP` и отвечает на запросы автопоиска на порту `7778/UDP`. Для запуска с паролем используйте `npm run server -- --password "ваш-пароль"`.
+The server listens on `7777/TCP` and answers discovery requests on `7778/UDP` by default. To set a password, use `npm run server -- --password "your-password"`.
 
-Для самостоятельного размещения [сервера сигналинга](crates/signaling) и TURN-сервера coturn см. [docker-compose.yml](docker-compose.yml) и [.env.example](.env.example).
+To self-host the [signaling server](app/crates/signaling) and coturn, see [docker-compose.yml](app/docker-compose.yml) and [.env.example](app/.env.example).
 
 </details>

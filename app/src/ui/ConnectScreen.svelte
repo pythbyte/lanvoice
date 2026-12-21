@@ -309,7 +309,7 @@
 </script>
 
 <div class="screen">
-  <div class="card panel">
+  <div class="connect-card panel">
     <div class="win-scroll stack">
     <h1>{mode === 'join' ? $tr('Куда подключиться?') : $tr('Создать комнату')}</h1>
 
@@ -565,7 +565,7 @@
     background: radial-gradient(ellipse at 35% 0%, var(--soft), transparent 72%);
     overflow-y: auto;
   }
-  .card {
+  .connect-card {
     /* margin:auto centers when it fits and scrolls from the top (no
        clipped/overlapping content) when the window is too short. */
     margin: auto 0;
@@ -614,7 +614,7 @@
   .empty { font-size: 13px; line-height: 1.55; padding: 10px; }
   .submit { min-height: 42px; }
   .submit span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .card > * { flex-shrink: 0; }
+  .connect-card > * { flex-shrink: 0; }
   label {
     display: flex;
     flex-direction: column;
@@ -843,7 +843,7 @@
   .section-head > span { font-size: 12px; font-weight: 600; }
   .server-row:disabled { cursor: default; }
   @media (max-height: 560px) {
-    .card { padding: 15px; gap: 9px; }
+    .connect-card { padding: 15px; gap: 9px; }
     .pane { gap: 8px; }
     .server-list { max-height: 130px; }
     .server-row { padding: 6px 8px; }

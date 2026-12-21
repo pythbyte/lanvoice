@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420"
+     role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">How participants connect to a LanVoice room</title>
+  <desc id="desc">Guest A connects to the host over the local network through WebSocket.
+    The signaling server helps Guest B use a code to open a WebRTC DataChannel with the host.
+    The host handles chat and channels. Voice and video travel between participants in the same channel
+    over WebRTC, either directly or through a configured TURN server.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#182236"/>
+      <stop offset="1" stop-color="#0d1422"/>
+    </linearGradient>
+    <g id="laptop" fill="none" stroke="#eef4ff" stroke-width="2.6" stroke-linejoin="round">
+      <rect x="-18" y="-14" width="36" height="24" rx="3"/>
+      <path d="M-18 10l-5 6h46l-5-6"/>
+      <path d="M-7 -5v7m7-12V6m7-12v9" stroke="#86baff" stroke-linecap="round"/>
+    </g>
+    <g id="server" fill="none" stroke="#afd4ff" stroke-width="2.6" stroke-linecap="round">
+      <rect x="-20" y="-16" width="40" height="13" rx="3"/>
+      <rect x="-20" y="3" width="40" height="13" rx="3"/>
+      <path d="M-13 -9.5h1m-1 19h1M3 -9.5h10M3 9.5h10"/>
+    </g>
+    <path id="arrow" d="M-7 -6L0 0l-7 6" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+
+  <rect width="960" height="420" rx="22" fill="url(#bg)"/>
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#f4f8ff">
+    <!-- Legend -->
+    <g stroke-width="3" stroke-linecap="round">
+      <path d="M38 44h42" stroke="#c3a4ff" stroke-dasharray="6 6"/>
+      <path d="M38 78h42" stroke="#76b4ff"/>
+      <path d="M38 112h42" stroke="#55dfc2"/>
+    </g>
+    <text x="96" y="50">Join by code</text>
+    <text x="96" y="84">Chat and room controls</text>
+    <text x="96" y="118">Voice, camera, and screen</text>
+
+    <!-- Connection setup with the host when joining by code -->
+    <g fill="none" stroke="#c3a4ff">
+      <path d="M480 150V90q0-16 16-16h22m292 0h22q16 0 16 16v60"
+            stroke-width="2.5" stroke-dasharray="6 6" stroke-linecap="round"/>
+      <use href="#arrow" transform="translate(480 150) rotate(90)"/>
+      <use href="#arrow" transform="translate(518 74)"/>
+      <use href="#arrow" transform="translate(810 74) rotate(180)"/>
+      <use href="#arrow" transform="translate(848 150) rotate(90)"/>
+    </g>
+    <rect x="526" y="28" width="276" height="92" rx="16" fill="#2b2544" stroke="#8468be" stroke-width="1.5"/>
+    <g text-anchor="middle">
+      <text x="664" y="65" font-size="21" font-weight="bold" fill="#e0cfff">Signaling server</text>
+      <text x="664" y="94" font-size="17" fill="#d0bfef">WebRTC parameter exchange</text>
+
+      <!-- Connections to the room server -->
+      <rect x="26" y="158" width="172" height="144" rx="16" fill="#202e44" stroke="#50617e" stroke-width="1.5"/>
+      <rect x="380" y="158" width="200" height="144" rx="16" fill="#163560" stroke="#76b4ff" stroke-width="2"/>
+      <rect x="762" y="158" width="172" height="144" rx="16" fill="#202e44" stroke="#50617e" stroke-width="1.5"/>
+      <use href="#laptop" x="112" y="199"/>
+      <use href="#server" x="480" y="199"/>
+      <use href="#laptop" x="848" y="199"/>
+      <g font-size="22" font-weight="bold">
+        <text x="112" y="250">Guest A</text>
+        <text x="480" y="250">Host</text>
+        <text x="848" y="250">Guest B</text>
+      </g>
+      <g font-size="17" fill="#c6d4eb">
+        <text x="112" y="278">Local network</text>
+        <text x="480" y="278">Room server</text>
+        <text x="848" y="278">Internet</text>
+      </g>
+      <g stroke="#76b4ff">
+        <path d="M209 236h160m222 0h160" stroke-width="3"/>
+        <use href="#arrow" transform="translate(209 236) rotate(180)"/>
+        <use href="#arrow" transform="translate(369 236)"/>
+        <use href="#arrow" transform="translate(591 236) rotate(180)"/>
+        <use href="#arrow" transform="translate(751 236)"/>
+      </g>
+      <g fill="#9dcaff" font-weight="bold">
+        <text x="289" y="220">WebSocket</text>
+        <text x="671" y="220">DataChannel</text>
+      </g>
+
+      <!-- Example media connection between two participants -->
+      <g stroke="#55dfc2">
+        <path d="M112 313v34q0 16 16 16h205m294 0h205q16 0 16-16v-34" stroke-width="3" fill="none"/>
+        <use href="#arrow" transform="translate(112 313) rotate(-90)"/>
+        <use href="#arrow" transform="translate(848 313) rotate(-90)"/>
+      </g>
+      <text x="480" y="358" font-size="22" font-weight="bold" fill="#70efd4">WebRTC</text>
+      <text x="480" y="385" fill="#c4e8e4">Direct or via TURN</text>
+    </g>
+  </g>
+</svg>

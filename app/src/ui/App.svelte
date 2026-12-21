@@ -162,7 +162,7 @@
   <TitleBar />
   <div class="content">
     {#key screen}
-      <div class="screen-host" out:leaveScreen>
+      <div class="screen-host" class:connect-screen={screen === 'connect'} out:leaveScreen>
         {#if screen === 'room'}
           <Room onsettings={openSettings} />
         {:else if screen === 'setup'}
@@ -206,6 +206,8 @@
   }
   .screen-host {
     height: 100%;
+  }
+  .screen-host:not(.connect-screen) {
     animation: lv-screen-in 0.34s var(--ease-out) backwards;
   }
   .debug-first-run {

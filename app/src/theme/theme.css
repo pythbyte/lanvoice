@@ -737,12 +737,15 @@ body,
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
-.backdrop {
+.backdrop,
+dialog[open]::backdrop {
   animation: lv-fade-in 0.18s ease-out;
 }
 
-.backdrop > .modal {
-  animation: lv-pop-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+.backdrop > .modal,
+dialog[open],
+.connect-card {
+  animation: lv-pop-in 0.24s var(--ease-out);
 }
 
 .lightbox {
@@ -1131,7 +1134,8 @@ dialog:not([open]) {
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
+  *::after,
+  dialog::backdrop {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

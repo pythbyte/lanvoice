@@ -201,7 +201,7 @@
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} />
 
 <div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-  <div class="editor panel" role="dialog" aria-modal="true" aria-label={$tr('Редактор стикеров')}
+  <div class="editor modal panel" role="dialog" aria-modal="true" aria-label={$tr('Редактор стикеров')}
     onpaste={onPaste}>
     <div class="editor-head">
       <span class="editor-title">{$tr('Стикерпаки')}</span>
