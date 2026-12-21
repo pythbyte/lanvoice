@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="app/assets/button-download.png" width="225" alt="Скачать LanVoice для Windows"></a>
+  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><strong>Скачать LanVoice для Windows</strong></a>
 </p>
 
 ## Как начать разговор
