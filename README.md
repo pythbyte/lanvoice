@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/128x128.png" width="80" alt="">
+  <img src="app/assets/128x128.png" width="80" alt="">
 </p>
 
 <h1 align="center">LanVoice</h1>
@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="assets/button-download.png" width="225" alt="Скачать LanVoice для Windows"></a>
+  <a href="https://github.com/pythbyte/lanvoice/releases/latest"><img src="app/assets/button-download.png" width="225" alt="Скачать LanVoice для Windows"></a>
 </p>
 
 ## Как начать разговор
@@ -26,7 +26,7 @@
 
 ## Как устроено соединение
 
-![Два гостя подключены к серверу комнаты для чата. Голос и видео идут между гостями по WebRTC.](assets/connections.svg)
+![Два гостя подключены к серверу комнаты для чата. Голос и видео идут между гостями по WebRTC.](app/assets/connections.svg)
 
 **Сервер комнаты** управляет каналами и доставляет сообщения чата. В локальной сети гости подключаются к нему по WebSocket. При входе по коду сервер сигналинга помогает гостю найти хост и открыть с ним канал данных WebRTC (DataChannel).
 
