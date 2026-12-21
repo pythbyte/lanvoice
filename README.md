@@ -38,6 +38,8 @@ The **room server** manages channels and delivers chat messages. On a local netw
 
 **Voice and video** travel directly between participants in the same channel over WebRTC. If the network blocks the direct connection, configure your own TURN server in **Settings → Network**.
 
+WebRTC selects local UDP ports automatically by default. To limit the range, go to **Settings → Network → WebRTC UDP ports**, select **Set a custom range**, enter the first and last ports (1025–65535 inclusive), and click **Save**. Quit LanVoice from the system tray and start it again. To return to automatic selection, clear the checkbox, save, and restart. This setting leaves your router and firewall rules unchanged. If WebView2 does not support the restriction, LanVoice displays a warning and continues to select ports automatically.
+
 > [!NOTE]
 > When you join by address, chat traffic is unencrypted (`ws://`). Use a trusted network or a VPN. When you join with a code, other participants may see your IP address.
 

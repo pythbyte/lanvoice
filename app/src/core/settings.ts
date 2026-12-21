@@ -387,7 +387,7 @@ export function resetAppToFirstRun(): void {
   } catch {
     // Storage unavailable: nothing sensible to fall back to but reload.
   }
-  void Promise.allSettled([clearAllHistory(), ipc.clearImageCache()]).then(() =>
+  void Promise.allSettled([clearAllHistory(), ipc.clearImageCache(), ipc.setRtcPortRange(null)]).then(() =>
     window.location.reload()
   );
 }

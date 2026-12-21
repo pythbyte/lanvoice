@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "LanVoice",
         "width": 480,
         "height": 560,
@@ -23,6 +24,7 @@
       },
       {
         "label": "overlay",
+        "create": false,
         "title": "LanVoice — оверлей",
         "width": 200,
         "height": 120,

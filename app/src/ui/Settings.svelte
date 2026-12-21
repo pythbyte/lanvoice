@@ -19,6 +19,7 @@
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor, session } from '../core/state';
   import ThemePicker from './ThemePicker.svelte';
+  import RtcPorts from './RtcPorts.svelte';
   import SlidingTabs from './SlidingTabs.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
   import HotkeySettings from './HotkeySettings.svelte';
@@ -404,6 +405,7 @@
         <div class="dim small-text">
           {$tr('Ничего не уходит за пределы вашей сети: без STUN-серверов Google, Tencent и Xiaomi, без сервера сигналинга и без онлайн-комнат по коду. Работают комнаты в локальной сети и по VPN. Применяется к новым соединениям.')}
         </div>
+        <RtcPorts />
         {#if !$settings.localNetworkOnly}
         <div class="dim small-text">
           {$tr('TURN-релей нужен для подключений вне локальной сети, где прямой путь невозможен (CGNAT, мобильный хотспот, симметричный NAT): голос, видео и P2P-сигналинг пойдут через релей, но останутся зашифрованы DTLS. Если поля пустые, TURN не используется — только прямые соединения. Свой сервер можно поднять на coturn, например:')}

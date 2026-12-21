@@ -6,6 +6,7 @@
   import { connect, connectP2p, updateSettings } from '../core/controller';
   import { scanLan, type DiscoveredServer } from '../core/discovery';
   import { settings } from '../core/settings';
+  import { refreshRtcPorts, rtcPorts } from '../core/rtcPorts';
   import { debugKeyPresent } from '../core/debug';
   import {
     LOCAL_ONLY_MESSAGE,
@@ -202,6 +203,7 @@
   }
 
   onMount(() => {
+    void refreshRtcPorts();
     void runScan();
     return () => {
       scanToken++;
@@ -540,6 +542,11 @@
       </label>
     {/if}
 
+    {#if $rtcPorts?.unavailable && $rtcPorts.saved}
+      <div class="error small-text" role="alert">
+        {$tr('Не удалось применить диапазон WebRTC. Порты выбираются автоматически. Проверьте версию WebView2.')}
+      </div>
+    {/if}
     {#if $session.error}
       <div class="error" transition:slide={{ duration: ms(200), easing: cubicOut }}>{$tr($session.error)}</div>
     {/if}

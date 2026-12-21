@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { PortRange, RtcPortSettings } from './rtcPorts';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Envelope, FileOffer, Message } from './bindings';
 import { createFrameReader, sendOverChannel } from './dcframe';
@@ -160,6 +161,9 @@ export function clearP2pTransport(): void {
 const PROTOCOL_VERSION = 2;
 
 export const ipc = {
+  rtcPortSettings: () => invoke<RtcPortSettings>('rtc_port_settings'),
+  setRtcPortRange: (range: PortRange | null) =>
+    invoke<RtcPortSettings>('set_rtc_port_range', { range }),
   localIp: () => invoke<string>('local_ip'),
   /** All shareable local interface addresses (primary first, then
    * virtual/VPN/VLAN adapters); read fresh so adapters brought up after

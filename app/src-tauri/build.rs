@@ -1,5 +1,7 @@
 fn main() {
     let commands: &[&str] = &[
+        "rtc_port_settings",
+        "set_rtc_port_range",
         "local_ip",
         "local_ips",
         "scan_lan",

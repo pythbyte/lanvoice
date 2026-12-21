@@ -7,6 +7,7 @@ mod invite;
 mod mouse;
 mod overlay;
 mod net;
+mod rtc_ports;
 mod state;
 mod tls;
 mod tray;
@@ -35,6 +36,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .setup(|app| {
+            rtc_ports::create_windows(app)?;
             invite::register_scheme();
             tray::init(app)?;
             let handle = app.handle().clone();
@@ -73,6 +75,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            rtc_ports::rtc_port_settings,
+            rtc_ports::set_rtc_port_range,
             net::local_ip,
             net::local_ips,
             net::scan_lan,
