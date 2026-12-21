@@ -1,0 +1,76 @@
+<script lang="ts">
+  import { themePairs, type ThemeId } from '../theme/themes';
+
+  let { selected, onselect }: {
+    selected: ThemeId;
+    onselect: (theme: ThemeId) => void;
+  } = $props();
+</script>
+
+<div class="themes">
+  {#each themePairs as pair (pair[0].id)}
+    <div class="pair" role="group" aria-label={pair.map((theme) => theme.label).join(" / ")}>
+      {#each pair as theme (theme.id)}
+        <button
+          type="button"
+          class="theme"
+          aria-pressed={selected === theme.id}
+          aria-label={theme.label + (theme.scheme === "dark" ? " — тёмная тема" : " — светлая тема")}
+          onclick={() => onselect(theme.id)}
+        >
+          <span class="preview" aria-hidden="true">
+            {#each theme.preview as color}
+              <span style:background={color}></span>
+            {/each}
+          </span>
+          <span>{theme.label}</span>
+        </button>
+      {/each}
+    </div>
+  {/each}
+</div>
+
+<style>
+  .themes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(182px, 100%), 1fr));
+    gap: 8px;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-input);
+  }
+  .theme {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .theme:hover { background: var(--bg-hover); }
+  .theme[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--soft);
+  }
+  .preview {
+    display: grid;
+    grid-template-columns: 2fr 2fr 1fr;
+    align-self: stretch;
+    height: 24px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+</style>

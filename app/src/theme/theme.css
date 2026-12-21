@@ -1,0 +1,1139 @@
+:root {
+  --backdrop: rgb(0 0 0 / 50%);
+  --side: var(--bg-elev);
+  --surface: var(--bg-hover);
+  --soft: color-mix(in srgb, var(--accent) 14%, var(--side));
+  --live: var(--ok);
+  --on-live: var(--bg);
+  --chat-padding: clamp(12px, 3.2cqw, 34px);
+  --room-head: 68px;
+  --bg: #0f1115;
+  --bg-elev: #161a21;
+  --bg-bar: #1a1f29;
+  --bg-hover: #1d222b;
+  --bg-input: #0c0e12;
+  --border: #262c37;
+  --text: #e6e9ef;
+  --text-dim: #8b93a3;
+  --accent: #4c8dff;
+  --accent-text: #0b0e13;
+  --danger: #ef5350;
+  --ok: #43c06b;
+  --speaking: #43c06b;
+  --radius: 10px;
+  --sidebar-w: clamp(210px, 26vw, 270px);
+  --panel-w: clamp(210px, 32vw, 330px);
+  --font: 'Segoe UI', system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+@media (max-height: 660px) {
+  :root { --room-head: 56px; }
+}
+
+:root[data-theme='ice'] {
+  --bg: #ecf8fb;
+  --bg-bar: #e1f0f4;
+  --bg-elev: #ffffff;
+  --bg-input: #f4fbfc;
+  --bg-hover: #d9edf2;
+  --border: #bfdde4;
+  --text: #122d36;
+  --text-dim: #486872;
+  --accent: #007185;
+  --accent-text: #ffffff;
+  --danger: #b52849;
+  --ok: #057459;
+  --speaking: #00866b;
+  color-scheme: light;
+}
+
+:root[data-theme='light'] {
+  --bg: #f3f5f9;
+  --bg-elev: #ffffff;
+  --accent-text: #ffffff;
+  --bg-bar: #e4eaf3;
+  --bg-hover: #eaeef5;
+  --bg-input: #f7f8fb;
+  --border: #d9dee8;
+  --text: #1b1f27;
+  --text-dim: #637086;
+  --accent: #2f6fe4;
+  --danger: #d9423f;
+  --ok: #24a152;
+  --speaking: #24a152;
+  color-scheme: light;
+}
+
+:root[data-theme='paper'] {
+  --bg: #f6f0e4;
+  --bg-elev: #fffbf2;
+  --bg-bar: #e9dec5;
+  --bg-hover: #eee3cf;
+  --bg-input: #fbf6ea;
+  --border: #ddd0b8;
+  --text: #292019;
+  --text-dim: #7a6a55;
+  --accent: #b9541e;
+  --accent-text: #ffffff;
+  --danger: #b42318;
+  --ok: #257a3e;
+  --speaking: #d97a36;
+  color-scheme: light;
+}
+
+:root[data-theme='mint'] {
+  --bg: #eef7f2;
+  --bg-elev: #ffffff;
+  --bg-bar: #d8eadd;
+  --bg-hover: #ddefe4;
+  --bg-input: #f7fbf9;
+  --border: #c8e0d2;
+  --text: #17352a;
+  --text-dim: #547363;
+  --accent: #0e7c66;
+  --accent-text: #ffffff;
+  --danger: #c73e3a;
+  --ok: #178a4c;
+  --speaking: #12a594;
+  color-scheme: light;
+}
+
+:root[data-theme='sky'] {
+  --bg: #eef5fb;
+  --bg-elev: #ffffff;
+  --bg-bar: #d3e6f5;
+  --bg-hover: #dcecf8;
+  --bg-input: #f7fbff;
+  --border: #c3d9ec;
+  --text: #16283a;
+  --text-dim: #5d748c;
+  --accent: #0277b4;
+  --accent-text: #ffffff;
+  --danger: #d0342c;
+  --ok: #1a9e57;
+  --speaking: #0ea5e9;
+  color-scheme: light;
+}
+
+:root[data-theme='blush'] {
+  --bg: #fdf1f4;
+  --bg-elev: #fffafb;
+  --bg-bar: #f9dbe6;
+  --bg-hover: #fbe3ea;
+  --bg-input: #fff7f9;
+  --border: #f0cbda;
+  --text: #3a1f2b;
+  --text-dim: #8a6676;
+  --accent: #db2777;
+  --accent-text: #ffffff;
+  --danger: #d92d20;
+  --ok: #1e9e62;
+  --speaking: #ec4899;
+  color-scheme: light;
+}
+
+:root[data-theme='lemon'] {
+  --bg: #f5f5f3;
+  --bg-elev: #ffffff;
+  --bg-bar: #eaeae7;
+  --bg-hover: #efefed;
+  --bg-input: #fcfcfb;
+  --border: #d8d8d3;
+  --text: #181818;
+  --text-dim: #63615a;
+  --accent: #765800;
+  --accent-text: #ffffff;
+  --danger: #bd332a;
+  --ok: #54751c;
+  --speaking: #a17a00;
+  color-scheme: light;
+}
+
+:root[data-theme='lemon'] .btn.primary {
+  background: #ffc800;
+  border-color: #d6a700;
+  color: #111111;
+}
+
+:root[data-theme='lavender'] {
+  --bg: #f2f0fb;
+  --bg-elev: #fbfaff;
+  --bg-bar: #ded5f6;
+  --bg-hover: #e6e1f8;
+  --bg-input: #f8f7fd;
+  --border: #d5cdf0;
+  --text: #241d3d;
+  --text-dim: #6f6890;
+  --accent: #7c3aed;
+  --accent-text: #ffffff;
+  --danger: #cf2e4f;
+  --ok: #1d9e75;
+  --speaking: #9061f9;
+  color-scheme: light;
+}
+
+:root[data-theme='carbon'] {
+  --bg: #0b0b0b;
+  --bg-elev: #131313;
+  --bg-bar: #1a1a1a;
+  --bg-hover: #202020;
+  --bg-input: #0a0a0a;
+  --border: #2e2e2e;
+  --text: #f2f2f2;
+  --text-dim: #a09b86;
+  --accent: #ffc800;
+  --accent-text: #111111;
+  --danger: #ff5148;
+  --ok: #9ccc3b;
+  --speaking: #ffc800;
+}
+
+:root[data-theme='carbon'] body,
+:root[data-theme='lemon'] body {
+  background-image: radial-gradient(var(--dot-shadow) 15%, transparent 16%),
+    radial-gradient(var(--dot-shadow) 15%, transparent 16%),
+    radial-gradient(var(--dot-light) 15%, transparent 20%),
+    radial-gradient(var(--dot-light) 15%, transparent 20%);
+  background-position: 0 0, 8px 8px, 0 1px, 8px 9px;
+  background-size: 16px 16px;
+}
+
+:root[data-theme='carbon'] body {
+  --dot-shadow: #000;
+  --dot-light: rgb(255 255 255 / 5%);
+  background-color: #101010;
+}
+
+:root[data-theme='lemon'] body {
+  --dot-shadow: rgb(24 24 24 / 8%);
+  --dot-light: rgb(255 255 255 / 88%);
+  background-color: var(--bg);
+}
+
+/* «Бумага»: разлиновка тетрадного листа и лёгкая зернистость волокон. */
+:root[data-theme='paper'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(133, 102, 52, 0.1) 1px, transparent 1.3px),
+    linear-gradient(rgba(133, 102, 52, 0.055) 1px, transparent 1px);
+  background-size: 9px 9px, 100% 28px;
+}
+
+/* «Мята»: диагональное переплетение листьев и редкие точки. */
+:root[data-theme='mint'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(14, 124, 102, 0.08) 1.6px, transparent 2.2px),
+    repeating-linear-gradient(45deg, transparent 0 10px, rgba(14, 124, 102, 0.035) 10px 11px);
+  background-size: 18px 18px, auto;
+}
+
+/* «Небо»: мягкие облака и редкое мерцание. */
+:root[data-theme='sky'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 380px 170px at 16% 18%, rgba(255, 255, 255, 0.75), transparent 70%),
+    radial-gradient(ellipse 460px 210px at 78% 32%, rgba(255, 255, 255, 0.55), transparent 70%),
+    radial-gradient(ellipse 320px 150px at 55% 84%, rgba(255, 255, 255, 0.5), transparent 70%),
+    radial-gradient(rgba(2, 132, 199, 0.1) 1px, transparent 1.4px);
+  background-size: auto, auto, auto, 90px 90px;
+}
+
+/* «Пудра»: горошек в шахматном порядке. */
+:root[data-theme='blush'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle, rgba(219, 39, 119, 0.09) 2.2px, transparent 2.8px),
+    radial-gradient(circle, rgba(219, 39, 119, 0.06) 1.4px, transparent 2px);
+  background-size: 26px 26px, 26px 26px;
+  background-position: 0 0, 13px 13px;
+}
+
+/* «Лаванда»: точечные веточки в колонках со сдвигом. */
+:root[data-theme='lavender'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle, rgba(124, 58, 237, 0.1) 2px, transparent 2.6px),
+    radial-gradient(circle, rgba(124, 58, 237, 0.07) 1.5px, transparent 2px);
+  background-size: 22px 34px, 22px 34px;
+  background-position: 0 0, 11px 17px;
+}
+
+/* «Розовая»: лепестки — мягкие розовые эллипсы и пыльца. */
+:root[data-theme='rose'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 90px 56px at 18% 24%, rgba(255, 79, 154, 0.12), transparent 70%),
+    radial-gradient(ellipse 120px 70px at 82% 62%, rgba(255, 122, 184, 0.09), transparent 70%),
+    radial-gradient(ellipse 70px 44px at 62% 12%, rgba(219, 39, 119, 0.1), transparent 70%),
+    radial-gradient(rgba(255, 79, 154, 0.07) 1.3px, transparent 1.8px);
+  background-size: auto, auto, auto, 24px 24px;
+}
+
+/* «Тёмно-зелёная»: полог леса — пятна света сквозь листву. */
+:root[data-theme='forest'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 190px 115px at 14% 20%, rgba(61, 220, 132, 0.1), transparent 70%),
+    radial-gradient(ellipse 240px 130px at 86% 38%, rgba(61, 220, 132, 0.07), transparent 70%),
+    radial-gradient(ellipse 170px 100px at 58% 86%, rgba(125, 255, 159, 0.06), transparent 70%),
+    radial-gradient(rgba(125, 255, 159, 0.06) 1.2px, transparent 1.7px);
+  background-size: auto, auto, auto, 26px 26px;
+}
+
+/* «Океан»: ряды волн-гребешков. */
+:root[data-theme='ocean'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 50% 0, transparent 58%, rgba(30, 200, 216, 0.1) 62%, transparent 69%),
+    radial-gradient(circle at 50% 0, transparent 58%, rgba(56, 189, 248, 0.08) 62%, transparent 69%);
+  background-size: 42px 22px, 42px 22px;
+  background-position: 0 0, 21px 11px;
+}
+
+/* «Ультрафиолет»: туманность и звёздная пыль. */
+:root[data-theme='violet'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 320px 190px at 22% 28%, rgba(140, 108, 255, 0.16), transparent 70%),
+    radial-gradient(ellipse 280px 170px at 80% 66%, rgba(255, 92, 168, 0.1), transparent 70%),
+    radial-gradient(ellipse 200px 130px at 62% 10%, rgba(108, 92, 255, 0.12), transparent 70%),
+    radial-gradient(rgba(255, 255, 255, 0.22) 1px, transparent 1.5px);
+  background-size: auto, auto, auto, 52px 52px;
+}
+
+/* «Закат»: солнце у горизонта и полосы сумерек. */
+:root[data-theme='sunset'] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle 170px at 50% 108%, rgba(255, 122, 61, 0.35), rgba(255, 122, 61, 0.1) 55%, transparent 72%),
+    repeating-linear-gradient(to bottom, transparent 0 26px, rgba(255, 122, 61, 0.03) 26px 27px);
+}
+
+/* «Неон»: светящаяся сетка и звёзды. */
+:root[data-theme='neon'] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 46, 230, 0.06) 1px, transparent 1px),
+    radial-gradient(rgba(0, 240, 255, 0.2) 1px, transparent 1.6px);
+  background-size: 34px 34px, 34px 34px, 58px 58px;
+  background-position: 0 0, 0 0, 17px 17px;
+}
+
+:root[data-theme='rose'] {
+  --bg: #1a0f14;
+  --bg-elev: #24141c;
+  --bg-bar: #2a1c24;
+  --bg-hover: #301b26;
+  --bg-input: #14090e;
+  --border: #43242f;
+  --text: #f7e9ef;
+  --text-dim: #b690a0;
+  --accent: #ff4f9a;
+  --accent-text: #1c0710;
+  --danger: #ff5c5c;
+  --ok: #5ad39a;
+  --speaking: #ff7ab8;
+}
+
+:root[data-theme='forest'] {
+  --bg: #0c1410;
+  --bg-elev: #121d17;
+  --bg-bar: #15231b;
+  --bg-hover: #1a2a21;
+  --bg-input: #09100c;
+  --border: #243a2d;
+  --text: #e4f0e8;
+  --text-dim: #84a592;
+  --accent: #3ddc84;
+  --accent-text: #04130a;
+  --danger: #ef5350;
+  --ok: #3ddc84;
+  --speaking: #7dff9f;
+}
+
+:root[data-theme='ocean'] {
+  --bg: #0a1620;
+  --bg-elev: #0f1f2d;
+  --bg-bar: #132838;
+  --bg-hover: #163044;
+  --bg-input: #08121a;
+  --border: #1f3a4f;
+  --text: #e3f1f8;
+  --text-dim: #7fa3b8;
+  --accent: #1ec8d8;
+  --accent-text: #00161a;
+  --danger: #f2625e;
+  --ok: #3fd39b;
+  --speaking: #4df0ff;
+}
+
+:root[data-theme='violet'] {
+  --bg: #120f1d;
+  --bg-elev: #1a1629;
+  --bg-bar: #201a32;
+  --bg-hover: #251f3a;
+  --bg-input: #0d0a16;
+  --border: #352c52;
+  --text: #ece8fa;
+  --text-dim: #9a90bd;
+  --accent: #8b6cff;
+  --accent-text: #120a26;
+  --danger: #ff5c7a;
+  --ok: #4fd69c;
+  --speaking: #b39dff;
+}
+
+:root[data-theme='sunset'] {
+  --bg: #1a0f0c;
+  --bg-elev: #251712;
+  --bg-bar: #2c1b15;
+  --bg-hover: #33211a;
+  --bg-input: #140b08;
+  --border: #4a2e23;
+  --text: #f8ece4;
+  --text-dim: #bf9a88;
+  --accent: #ff7a3d;
+  --accent-text: #1a0900;
+  --danger: #ff4d6d;
+  --ok: #7bd88f;
+  --speaking: #ffb347;
+}
+
+:root[data-theme='neon'] {
+  --bg: #07070d;
+  --bg-elev: #0d0d18;
+  --bg-bar: #111120;
+  --bg-hover: #151527;
+  --bg-input: #05050a;
+  --border: #26264a;
+  --text: #e8f0ff;
+  --text-dim: #7b86b8;
+  --accent: #00f0ff;
+  --accent-text: #00080a;
+  --danger: #ff2e88;
+  --ok: #39ff9c;
+  --speaking: #ff2ee6;
+}
+
+:root[data-theme='neon'] .btn.primary,
+:root[data-theme='neon'] .icon-btn.active {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  overflow: hidden;
+  user-select: none;
+}
+
+input,
+select,
+textarea {
+  user-select: text;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* Reference scrollbar for the whole app (single source of truth —
+   components must not redefine it): a floating pill thumb on a
+   transparent track. The transparent thumb border with
+   background-clip: padding-box insets the visible pill inside its
+   track, so it never touches the edges/corners of its container. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 16px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn.small {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  border-color: var(--accent);
+}
+
+.icon-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.icon-btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.input {
+  width: 100%;
+  padding: 9px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--accent);
+}
+
+/* Custom checkboxes driven by theme variables, so every theme gets its
+   own accent fill / check colour instead of the native WebView blue. */
+input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-input);
+  cursor: pointer;
+  position: relative;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s;
+}
+
+input[type='checkbox']:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 9px;
+  border: solid var(--accent-text);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:where(button, input, select, textarea, a[href], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.panel {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.dim {
+  color: var(--text-dim);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.chat {
+  isolation: isolate;
+  /* Above the level-0 positioned layer: ControlBar's .screen-wrap is
+   * position:relative, so the screen-share button paints in that layer
+   * and used to stay visible above the sticker lightbox (fixed, inside
+   * this stacking context) instead of being dimmed by it. Modals keep
+   * winning over the chat via their own positive z-indices. */
+  z-index: 1;
+  /* Лента чуть приглушённее служебных баров и сайдбаров (--bg-elev),
+     чтобы область сообщений не сливалась с панелью по цвету. */
+  background: color-mix(in srgb, var(--bg) 55%, var(--bg-elev));
+  transition: background-color 0.3s ease;
+}
+
+.chat::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 45%, var(--text-dim));
+  opacity: var(--chat-pattern-opacity, 0.07);
+  -webkit-mask-image: var(--chat-pattern);
+  mask-image: var(--chat-pattern);
+  -webkit-mask-size: 240px 240px;
+  mask-size: 240px 240px;
+  transition: opacity 0.4s ease;
+}
+
+@keyframes lv-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lv-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@keyframes lv-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes lv-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@keyframes lv-tile-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes lv-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
+@keyframes lv-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+}
+
+body,
+.panel {
+  transition:
+    background-color 0.3s ease,
+    border-color 0.3s ease,
+    color 0.3s ease;
+}
+
+.btn,
+.icon-btn,
+.input {
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease,
+    filter 0.16s ease,
+    transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn.primary:hover:not(:disabled),
+.icon-btn.active:hover {
+  filter: brightness(1.1);
+}
+
+.icon-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.input:focus {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.backdrop {
+  animation: lv-fade-in 0.18s ease-out;
+}
+
+.backdrop > .modal {
+  animation: lv-pop-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lightbox {
+  animation: lv-fade-in 0.2s ease-out;
+}
+
+.lightbox-img {
+  animation: lv-tile-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.menu,
+.tile-menu {
+  transform-origin: top left;
+  animation: lv-menu-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sheet.panel {
+  animation: lv-sheet-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.messages > .msg,
+.messages > .system,
+.messages > .day-sep {
+  animation: lv-rise-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.messages > .jump,
+.jump {
+  animation: lv-pop-in 0.2s ease-out;
+}
+
+.member-card {
+  animation: lv-slide-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.tile {
+  animation: lv-tile-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.card {
+  animation: lv-rise-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+:root {
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* Длительность плавной смены темы; класс .theme-switching снимается
+     в main.ts с запасом поверх этого значения. */
+  --theme-switch-dur: 0.5s;
+}
+
+/* Регистрация переменных темы как <color>: только после этого их можно
+   анимировать в transition. Initial — значения темы по умолчанию (:root
+   выше), каскад data-theme их перекрывает. */
+@property --side {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #161a21;
+}
+@property --surface {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1d222b;
+}
+@property --soft {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #292842;
+}
+@property --live {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #43c06b;
+}
+@property --on-live {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0f1115;
+}
+@property --bg {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0f1115;
+}
+@property --bg-elev {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #161a21;
+}
+@property --bg-bar {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1a1f29;
+}
+@property --bg-hover {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1d222b;
+}
+@property --bg-input {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0c0e12;
+}
+@property --border {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #262c37;
+}
+@property --text {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #e6e9ef;
+}
+@property --text-dim {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #8b93a3;
+}
+@property --accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #4c8dff;
+}
+@property --accent-text {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0b0e13;
+}
+@property --danger {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ef5350;
+}
+@property --ok {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #43c06b;
+}
+@property --speaking {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #43c06b;
+}
+@property --chat-pattern-opacity {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0.075;
+}
+
+/* Плавная смена темы: интерполируются сами переменные на :root, и все
+   элементы, использующие var(--*), синхронно следуют за ними — включая
+   color-mix() и градиенты на переменных. В отличие от перехода
+   background-color/box-shadow на каждом элементе, здесь нет перерисовки
+   теней на каждый кадр и нет рассинхрона между элементами. */
+:root.theme-switching {
+  transition:
+    --side var(--theme-switch-dur) var(--ease-in-out),
+    --surface var(--theme-switch-dur) var(--ease-in-out),
+    --soft var(--theme-switch-dur) var(--ease-in-out),
+    --live var(--theme-switch-dur) var(--ease-in-out),
+    --on-live var(--theme-switch-dur) var(--ease-in-out),
+    --bg var(--theme-switch-dur) var(--ease-in-out),
+    --bg-elev var(--theme-switch-dur) var(--ease-in-out),
+    --bg-bar var(--theme-switch-dur) var(--ease-in-out),
+    --bg-hover var(--theme-switch-dur) var(--ease-in-out),
+    --bg-input var(--theme-switch-dur) var(--ease-in-out),
+    --border var(--theme-switch-dur) var(--ease-in-out),
+    --text var(--theme-switch-dur) var(--ease-in-out),
+    --text-dim var(--theme-switch-dur) var(--ease-in-out),
+    --accent var(--theme-switch-dur) var(--ease-in-out),
+    --accent-text var(--theme-switch-dur) var(--ease-in-out),
+    --danger var(--theme-switch-dur) var(--ease-in-out),
+    --ok var(--theme-switch-dur) var(--ease-in-out),
+    --speaking var(--theme-switch-dur) var(--ease-in-out),
+    --chat-pattern-opacity var(--theme-switch-dur) var(--ease-in-out);
+}
+
+/* Пока переменные темы анимируются на :root, собственные переходные
+   эффекты потомков отключены: иначе элементы со своими color-переходами
+   (0.12–0.3s) отставали бы от переменных на разное время и смена темы
+   выглядела рваной. CSS-анимации (animation) это не затрагивает. */
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition: none !important;
+}
+
+@keyframes lv-screen-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes lv-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+@keyframes lv-win-in {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+}
+
+@keyframes lv-badge-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+
+@keyframes lv-icon-swap {
+  from {
+    opacity: 0;
+    transform: rotate(-30deg) scale(0.55);
+  }
+}
+
+@keyframes lv-menu-item-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+
+@keyframes lv-dot-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.55);
+    opacity: 0.55;
+  }
+}
+
+@keyframes lv-speak-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px var(--bg-elev),
+      0 0 0 4px var(--speaking),
+      0 0 0 4px color-mix(in srgb, var(--speaking) 55%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px var(--bg-elev),
+      0 0 0 4px var(--speaking),
+      0 0 0 8px color-mix(in srgb, var(--speaking) 0%, transparent);
+  }
+}
+
+@keyframes lv-live-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@keyframes lv-live-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 11px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+@keyframes lv-shake {
+  20% {
+    transform: translateX(-5px);
+  }
+  45% {
+    transform: translateX(4px);
+  }
+  70% {
+    transform: translateX(-3px);
+  }
+  90% {
+    transform: translateX(1px);
+  }
+}
+
+@keyframes lv-send-ready {
+  0% {
+    transform: scale(0.82);
+  }
+  60% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes lv-check-in {
+  from {
+    opacity: 0;
+    transform: rotate(45deg) scale(0.3);
+  }
+}
+
+input[type='checkbox']:checked::after {
+  animation: lv-check-in 0.24s var(--ease-spring);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  /* background-color only: the shorthand would reset background-clip and
+     let the pill fill its whole track again. */
+  background-color: var(--accent);
+}
+
+/* Framed windows below are column-flex containers (for .win-scroll),
+   but an author `display: flex` beats the UA stylesheet's
+   `dialog:not([open]) { display: none }` regardless of specificity —
+   without this guard, always-mounted dialogs (conversations, room icon
+   picker) would render in the page flow while closed. Restore it. */
+dialog:not([open]) {
+  display: none !important;
+}
+
+/* Reference scrolling for framed windows (pattern from InviteDialog):
+   the frame itself gets overflow:hidden and keeps the padding/radius,
+   while an inner .win-scroll does the actual scrolling — so the global
+   pill thumb sits inset from the frame and can never poke out past its
+   rounded corners. Frame must be a column flex container capped by
+   max-height so this child can shrink and scroll, with right padding
+   greater than the 10px scrollbar width (all current frames: 14px+).
+   No `scrollbar-gutter: stable`: it reserves the gutter even when
+   nothing overflows, so right-aligned/centred content sat shifted
+   left (right inset grew by the gutter on top of padding-right).
+   Instead the negative margin extends the scroller 10px into the
+   frame's right padding, cancelling padding-right while no scrollbar
+   is shown (content aligns with the frame padding, centred text is
+   centred); when a scrollbar does appear it occupies that extended
+   strip over the frame padding and padding-right keeps content off
+   the thumb — at the price of the usual one-time 10px narrowing when
+   overflow starts, same as the chat feed / channel list.
+   The 6px side / 4px block insets on top of that are breathing room
+   for effects that paint outside a child's box: the hover lift
+   (translateY(-1px)) on icon buttons and the focus glow (spread 3px)
+   on inputs were clipped flush against the scroller's edges (close
+   buttons in Mixer/Переписки, fields on the connect screen) — the
+   same reason Settings' .content pads by 6px. Right padding is the
+   10px scrollbar strip plus the 6px breathing room, so a focus ring
+   never lands under the thumb either; with the -10px margin the two
+   side insets stay symmetric (6px each) while no scrollbar shows. */
+.win-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 4px 16px 4px 6px;
+  margin-right: -10px;
+}
+
+.btn:hover:not(:disabled) {
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.16);
+}
+
+.btn.primary:hover:not(:disabled) {
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.icon-btn.live {
+  animation: lv-live-glow 2.4s ease-in-out infinite;
+}
+
+.error {
+  animation: lv-shake 0.4s var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
