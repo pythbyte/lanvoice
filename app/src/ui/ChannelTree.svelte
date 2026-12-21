@@ -174,8 +174,7 @@
               {#if p.state.camera}<Icon name="camera" size={15} />{/if}
               {#if p.localMuted}<Icon name="volume-off" size={15} />{/if}
               {#if p.state.deafened}<Icon name="headphones-off" size={15} />
-              {:else if p.serverMuted || p.state.muted}<span class:forced={p.serverMuted} title={p.serverMuted ? $tr('Микрофон отключён администратором') : $tr('Микрофон отключён')}><Icon name="mic-off" size={15} /></span>
-              {:else if p.speaking}<div class="voice" title={$tr('Говорит')}><i></i><i></i><i></i></div>{/if}
+              {:else if p.serverMuted || p.state.muted}<span class:forced={p.serverMuted} title={p.serverMuted ? $tr('Микрофон отключён администратором') : $tr('Микрофон отключён')}><Icon name="mic-off" size={15} /></span>{/if}
             </button>
           {:else}
             <p>{$tr('Вы пока одни в канале')}</p>
@@ -189,7 +188,7 @@
 
 <style>
   .tree { display:flex; flex-direction:column; background:var(--side); min-height:0; height:100%; }
-  .server, .address, .heading, .row, .channel, form, small, .person, .name, .voice, .chats {
+  .server, .address, .heading, .row, .channel, form, small, .person, .name, .chats {
     display:flex; align-items:center; gap:8px; min-width:0;
   }
   .server { height:var(--room-head); border-bottom:1px solid var(--border); padding:0 17px; gap:12px; flex:none; }
@@ -223,12 +222,9 @@
   .name { color:var(--text); font-size:13.5px; font-weight:600; gap:5px; margin-bottom:3px; }
   em { font:600 10px var(--font); color:var(--accent); padding:2px 5px; background:var(--soft); border-radius:5px; }
   i { background:currentColor; width:6px; height:6px; border-radius:6px; flex:none; }
-  .ok, .voice { color:var(--live); }
+  .ok { color:var(--live); }
   .bad, .forced { color:var(--danger); }
   .warn { color:#d59936; }
-  .voice { gap:2px; }
-  .voice i { width:3px; height:8px; }
-  .voice i:nth-child(2) { height:16px; }
   p { margin:10px; font-size:12px; color:var(--text-dim); }
   b { font-size:11px; background:var(--accent); color:var(--accent-text); border-radius:10px; padding:2px 6px; }
   .chats { margin:10px; padding:12px; background:var(--surface); font-weight:600; gap:10px; }
