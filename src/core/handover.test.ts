@@ -13,7 +13,7 @@ vi.mock('./settings', async () => {
   const { writable } = await import('./store');
   return {
     DEFAULT_SIGNALING_URL: 'ws://localhost',
-    settings: writable({ allowHostHandover: false, localNetworkOnly: false })
+    settings: writable({ localNetworkOnly: false })
   };
 });
 vi.mock('./state', async () => ({ peers: (await import('./store')).writable({}) }));
@@ -42,7 +42,7 @@ beforeEach(() => {
   vi.stubGlobal('window', globalThis);
   vi.stubGlobal('WebSocket', Socket);
   sockets.length = 0;
-  settings.update((s) => ({ ...s, allowHostHandover: false }));
+  settings.update((s) => ({ ...s, localNetworkOnly: false }));
   announceGuestReady();
 });
 
@@ -52,14 +52,21 @@ afterEach(() => {
 });
 
 async function standby() {
-  settings.update((s) => ({ ...s, allowHostHandover: true }));
   receive({ t: 'prepare' });
   await new Promise((resolve) => setTimeout(resolve, 0));
   receive({ t: 'plan', code, me: true, public: true });
 }
 
-it('never creates a standby room without consent', () => {
+it('creates a standby room by default', async () => {
   receive({ t: 'prepare' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(sockets).toHaveLength(1);
+});
+
+it('never creates a standby room in local-network-only mode', async () => {
+  settings.update((s) => ({ ...s, localNetworkOnly: true }));
+  receive({ t: 'prepare' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(sockets).toHaveLength(0);
 });
 
@@ -83,9 +90,9 @@ it('cancels a public plan when the host closes access', async () => {
   expect(takeSuccession()).toBeNull();
 });
 
-it('respects consent revoked after preparation', async () => {
+it('respects local-network-only enabled after preparation', async () => {
   await standby();
-  settings.update((s) => ({ ...s, allowHostHandover: false }));
+  settings.update((s) => ({ ...s, localNetworkOnly: true }));
   receive({ t: 'bye', code, me: true });
   expect(takeSuccession()).toBeNull();
 });

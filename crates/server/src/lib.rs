@@ -110,7 +110,7 @@ pub const REACTION_EMOJIS: [&str; 6] = [
     "\u{1f44d}",       // 👍
     "\u{1f602}",       // 😂
     "\u{1f62e}",       // 😮
-    "\u{1f44f}",       // 👏
+    "\u{1f44e}",       // 👎
 ];
 /// Cap on remembered reacted-to message ids (FIFO eviction) — reaction
 /// state is only needed while a message is on screen anywhere.

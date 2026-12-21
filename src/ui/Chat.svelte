@@ -90,7 +90,7 @@
   let reactFor = $state<string | null>(null);
   // Fixed server-allow-listed reactions (mirror REACTION_EMOJIS in
   // crates/server) — the picker never offers anything else.
-  const REACTIONS = ['\u2764\uFE0F', '\u{1F525}', '\u{1F44D}', '\u{1F602}', '\u{1F62E}', '\u{1F44F}'];
+  const REACTIONS = ['\u2764\uFE0F', '\u{1F525}', '\u{1F44D}', '\u{1F602}', '\u{1F62E}', '\u{1F44E}'];
   // First unseen message (divider) while scrolled away from the bottom.
   let newFromKey = $state<string | null>(null);
   const target = $derived($dmTarget ? ($peers[$dmTarget] ?? null) : null);
@@ -1093,7 +1093,9 @@
                       class:on={r.by.includes($settings.clientId)}
                       title={r.by.includes($settings.clientId) ? 'Убрать мою реакцию' : 'Добавить реакцию'}
                       onclick={() => sendReaction(entry.item.id, r.emoji)}
-                      >{r.emoji}<span>{r.by.length}</span></button
+                      ><span class="react-emoji">{r.emoji}</span><span class="react-count"
+                        >{r.by.length}</span
+                      ></button
                     >
                   {/each}
                 </div>
@@ -1525,33 +1527,38 @@
   }
   .react-picker {
     position: absolute;
-    top: -52px;
+    top: -54px;
     right: 2px;
     z-index: 7;
     display: flex;
-    gap: 2px;
+    gap: 3px;
     background: var(--bg-elev);
     border: 1px solid var(--border);
-    border-radius: 11px;
-    padding: 4px;
+    border-radius: 999px;
+    padding: 5px;
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
     animation: lv-menu-in 0.14s var(--ease-out) backwards;
   }
   .react-picker button {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: 50%;
     background: transparent;
     font-size: 18px;
     line-height: 1;
     cursor: pointer;
-    transition: transform 0.12s var(--ease-out);
+    transition:
+      transform 0.12s var(--ease-out),
+      background-color 0.12s var(--ease-out);
   }
   .react-picker button:hover {
-    background: var(--bg-hover);
-    transform: scale(1.18);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    transform: scale(1.15);
+  }
+  .react-picker button:active {
+    transform: scale(0.9);
   }
   .reacts {
     display: flex;
@@ -1563,21 +1570,45 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 9px;
-    border: 1px solid var(--border);
+    padding: 3px 10px 3px 8px;
+    border: 0;
     border-radius: 999px;
-    background: var(--bg-input);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
     color: var(--text);
-    font-size: 12px;
+    font-size: 14px;
     line-height: 1.4;
     cursor: pointer;
+    transition:
+      transform 0.12s var(--ease-out),
+      background-color 0.12s var(--ease-out);
+    animation: lv-badge-pop 0.2s var(--ease-out) backwards;
   }
   .react-chip:hover {
-    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 24%, var(--bg-input));
+  }
+  .react-chip:active {
+    transform: scale(0.92);
   }
   .react-chip.on {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .react-chip.on:hover {
+    background: var(--accent);
+    filter: brightness(1.08);
+  }
+  .react-emoji {
+    font-size: 14px;
+    line-height: 1;
+  }
+  .react-count {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+  }
+  .react-chip.on .react-count {
+    color: inherit;
+    font-weight: 700;
   }
   .author {
     cursor: pointer;

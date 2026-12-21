@@ -82,7 +82,6 @@ export interface Settings {
   /** Local-network-only mode: no STUN/TURN servers, no signaling server,
    * no online room codes. Nothing leaves the LAN/VPN the user is on. */
   localNetworkOnly: boolean;
-  allowHostHandover: boolean;
   /** Participants overlay: a separate always-on-top transparent window
    * (avatars + status of the current channel) shown over other apps,
    * including borderless-fullscreen games. Avatar/status only — a live
@@ -152,7 +151,7 @@ const defaults: Settings = {
   echoCancellation: false,
   noiseSuppression: true,
   autoGain: false,
-  theme: 'renew',
+  theme: 'dark',
   screenPreset: 'high',
   screenHeight: 1080,
   screenFps: 30,
@@ -173,7 +172,6 @@ const defaults: Settings = {
   turnUsername: '',
   turnPassword: '',
   localNetworkOnly: false,
-  allowHostHandover: false,
   overlayEnabled: false,
   overlayPosition: 'top-left',
   overlayClickThrough: true,
@@ -232,7 +230,13 @@ function load(): Settings {
       echoCancellation: bool('echoCancellation'),
       noiseSuppression: bool('noiseSuppression'),
       autoGain: bool('autoGain'),
-      theme: isThemeId(raw.theme) ? raw.theme : defaults.theme,
+      // Removed themes migrate by scheme (renew -> dark, renew-light -> light)
+      // instead of dropping everyone onto the default.
+      theme: isThemeId(raw.theme)
+        ? raw.theme
+        : raw.theme === 'renew-light'
+          ? 'light'
+          : defaults.theme,
       screenPreset: (['low', 'medium', 'high', 'ultra', 'custom'] as const).includes(
         raw.screenPreset as QualityPreset
       )
@@ -259,7 +263,6 @@ function load(): Settings {
       turnUsername: str('turnUsername'),
       turnPassword: str('turnPassword'),
       localNetworkOnly: bool('localNetworkOnly'),
-      allowHostHandover: bool('allowHostHandover'),
       overlayEnabled: bool('overlayEnabled'),
       overlayPosition: (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).includes(
         raw.overlayPosition as OverlayPosition

@@ -20,6 +20,6 @@ describe('theme pairs', () => {
   it('keeps the requested pairs', () => {
     expect(oppositeTheme('sunset')).toBe('paper');
     expect(oppositeTheme('dark')).toBe('light');
-    expect(oppositeTheme('renew')).toBe('renew-light');
+    expect(oppositeTheme('violet')).toBe('lavender');
   });
 });

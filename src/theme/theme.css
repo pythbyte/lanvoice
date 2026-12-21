@@ -27,55 +27,6 @@
   color-scheme: dark;
 }
 
-:root[data-theme='renew'] {
-  --bg: #14171f;
-  --side: #10131a;
-  --bg-bar: var(--side);
-  --bg-elev: #1c202b;
-  --bg-input: #212632;
-  --surface: #1c202b;
-  --bg-hover: #292f3f;
-  --border: #2b303e;
-  --text: #eff1f9;
-  --text-dim: #a1a9be;
-  --accent: #afa4ff;
-  --accent-text: #191532;
-  --live: #65e6bd;
-  --on-live: #10131a;
-  --ok: var(--live);
-  --speaking: var(--live);
-  --danger: #ff8796;
-  --soft: #292842;
-  color-scheme: dark;
-}
-:root[data-theme='renew-light'] {
-  --bg: #f9faff;
-  --side: #f1f3fa;
-  --bg-bar: var(--side);
-  --bg-elev: #fff;
-  --bg-input: #fff;
-  --surface: #fff;
-  --bg-hover: #e6e9f5;
-  --border: #d8ddeb;
-  --text: #1c2135;
-  --text-dim: #556078;
-  --accent: #5a49cb;
-  --accent-text: #fff;
-  --live: #006c57;
-  --on-live: #fff;
-  --ok: var(--live);
-  --speaking: var(--live);
-  --danger: #b0274d;
-  --soft: #e8e6ff;
-  color-scheme: light;
-}
-:root[data-theme^='renew'] {
-  --font: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
-  --radius: 12px;
-}
-:root[data-theme^='renew'] .chat {
-  background: var(--bg);
-}
 @media (max-height: 660px) {
   :root { --room-head: 56px; }
 }

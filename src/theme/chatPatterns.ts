@@ -42,8 +42,6 @@ const icons: Record<string, string> = {
 const carbonMotifs = ['gear', 'bolt', 'hex', 'circuit', 'triangle', 'plus', 'wave'];
 
 const motifs: Record<ThemeId, string[]> = {
-  renew: [],
-  'renew-light': [],
   dark: ['bubble', 'mic', 'headphones', 'wave', 'star', 'note', 'sparkle', 'heart'],
   light: ['circle', 'plus', 'triangle', 'squiggle', 'hex', 'star', 'bubble', 'sparkle'],
   paper: ['pencil', 'plane', 'envelope', 'leaf', 'note', 'star', 'squiggle', 'bubble'],

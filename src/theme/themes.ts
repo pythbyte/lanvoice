@@ -1,6 +1,4 @@
 export const themes = [
-  { id: 'renew', label: 'Renew', scheme: 'dark', preview: ['#14171f', '#212632', '#afa4ff'] },
-  { id: 'renew-light', label: 'Renew Light', scheme: 'light', preview: ['#f9faff', '#ffffff', '#5a49cb'] },
   { id: 'dark', label: 'Классика', scheme: 'dark', preview: ['#0f1115', '#1d222b', '#4c8dff'] },
   { id: 'light', label: 'Светлая', scheme: 'light', preview: ['#f3f5f9', '#ffffff', '#2f6fe4'] },
   { id: 'paper', label: 'Бумага', scheme: 'light', preview: ['#f6f0e4', '#fffbf2', '#b9541e'] },
@@ -22,7 +20,6 @@ export const themes = [
 export type ThemeId = (typeof themes)[number]['id'];
 
 const counterparts = {
-  renew: 'renew-light', 'renew-light': 'renew',
   dark: 'light', light: 'dark',
   sunset: 'paper', paper: 'sunset',
   forest: 'mint', mint: 'forest',

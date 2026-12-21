@@ -1869,7 +1869,7 @@ async function migrateHost(plan: Succession, token: number): Promise<void> {
   if (!suspended || token !== reconnectToken) return;
 
   if (plan.me) {
-    if (!settings.get().allowHostHandover || settings.get().localNetworkOnly) {
+    if (settings.get().localNetworkOnly) {
       await teardown('Передача роли хоста отменена', activeGeneration);
       return;
     }

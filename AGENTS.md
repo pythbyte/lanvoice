@@ -75,7 +75,7 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 ## P2P host handover
 
 - Only a graceful departure (matching plan + bye over the current DataChannel) commits migration. Never promote on ICE loss or a timeout alone. Closing the invitation cancels the plan, including public listing, while keeping existing connections.
-- Guests can follow a handover. Becoming the new host requires Settings → Network → allowHostHandover (default off). Recheck consent before starting the embedded LAN server. Standby signaling is private until promotion.
+- Guests can follow a handover. Becoming the new host is not optional: every guest is willing by default (`willingToHost()` in `signaling.ts`); the only opt-out is Settings → Network → «Только локальная сеть» (`localNetworkOnly`), which is rechecked before starting the embedded LAN server. Standby signaling is private until promotion.
 - The new server seeds validated channels before Welcome, preserving UUIDs and discarding previous session owners. History retains its P2P key. New room code, no automatic restoration of video, music or file offers. LAN guests do not migrate.
 - Chat image cache limits (500 files, 512 MiB, 30 days) are soft. Startup indexes each history in IndexedDB before pruning unreferenced files. Sticker blobs, references, image pins and eviction changes commit together per room. An absent pin entry means migration is pending.
 
@@ -118,7 +118,7 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 - Select a channel or participant in `ChannelTree.svelte`. «Переписки» in the sidebar (chat header only while the sidebar is hidden) lists online peers across channels. Ctrl+K searches local history and people. The control bar opens the music queue. The header invite button opens `InviteDialog` for hosts and copies the join link or address for guests.
 - Drafts and replies are scoped to the active conversation. LAN drafts use `lanvoice.chatDrafts.v2` with the room history key. P2P drafts and all quotes stay in component memory. A fresh welcome marks restored messages as already read via `historyLoading`.
 - `ConnectScreen.svelte` accepts a code, join link or address. `recentRooms` keeps up to five successful guest connections in memory. Never store passwords in this list.
-- New profiles default to `renew`. The title bar switches reversible dark/light pairs in `src/theme/themes.ts`. Keep new color tokens registered and transitioned in theme.css.
+- New profiles default to `dark` («Классика»). The title bar switches reversible dark/light pairs in `src/theme/themes.ts`. Keep new color tokens registered and transitioned in theme.css.
 
 ## Stickers
 

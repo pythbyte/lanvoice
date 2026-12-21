@@ -1045,8 +1045,9 @@ let succession: Succession | null = null;
 let committedCode = '';
 let guestReady = false;
 function willingToHost(): boolean {
-  const s = settings.get();
-  return s.allowHostHandover && !s.localNetworkOnly;
+  // Taking over as host is not optional: every guest (outside
+  // local-network-only mode) is willing by default.
+  return !settings.get().localNetworkOnly;
 }
 
 let lastWilling = willingToHost();
