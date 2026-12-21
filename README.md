@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128.png" width="80" alt="">
+  <img src="assets/128x128.png" width="80" alt="">
 </p>
 
 <h1 align="center">LanVoice</h1>
