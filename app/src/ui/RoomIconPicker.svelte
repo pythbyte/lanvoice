@@ -4,7 +4,7 @@
   import { defaultRoomIcon, defaultRoomIconIndex, defaultRoomIcons, thumbnail } from '../core/roomIcon';
   import { tr } from '../core/i18n';
   import RoomMark from './RoomMark.svelte';
-  import { ms } from './motion';
+  import { cancelDialog, closeDialog, ms } from './motion';
 
   let { icon, onchange, disabled = false, compact = false }: {
     icon: string;
@@ -78,7 +78,7 @@
     busy = true;
     try {
       await onchange(draft);
-      dialog.close();
+      await closeDialog(dialog);
     } catch (e) {
       error = String(e instanceof Error ? e.message : e);
     } finally {
@@ -94,7 +94,10 @@
   {#if !compact}<span class="edit-label">{icon ? $tr('Изменить иконку') : $tr('Добавить иконку')}</span>{/if}
 </button>
 
-<dialog bind:this={dialog} aria-label={$tr('Иконка комнаты')} oncancel={(e) => { if (busy) e.preventDefault(); }}>
+<dialog bind:this={dialog} aria-label={$tr('Иконка комнаты')} oncancel={(event) => {
+  if (busy) event.preventDefault();
+  else cancelDialog(event);
+}}>
   <div class="win-scroll">
   <h2>{$tr('Иконка комнаты')}</h2>
   {#if isCustom}
@@ -125,7 +128,7 @@
   </div>
   {#if error}<p class="error" role="alert">{$tr(error)}</p>{/if}
   <div class="row actions">
-    <button class="btn" disabled={busy} onclick={() => dialog.close()}>{$tr('Отмена')}</button>
+    <button class="btn" disabled={busy} onclick={() => closeDialog(dialog)}>{$tr('Отмена')}</button>
     <button class="btn primary" disabled={busy || draft === icon} onclick={apply}>{$tr('Сохранить')}</button>
   </div>
   </div>

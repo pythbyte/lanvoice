@@ -1,7 +1,7 @@
 <script lang="ts">
   import { cubicOut } from 'svelte/easing';
   import { fade, slide } from 'svelte/transition';
-  import { ms } from './motion';
+  import { cancelDialog, closeDialog, ms } from './motion';
   import { onMount, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import type { UnlistenFn } from '@tauri-apps/api/event';
@@ -131,7 +131,9 @@
   $effect(() => {
     if (showChats && !cinema) {
       if (!conversations.open) conversations.showModal();
-    } else if (conversations.open) conversations.close();
+    } else if (conversations.open) {
+      void closeDialog(conversations);
+    }
   });
 
   $effect(() => {
@@ -955,11 +957,11 @@
     {/if}
   {/if}
 
-  <dialog class="conversations" bind:this={conversations} aria-label={$tr('Переписки')} onclose={() => (showChats = false)}>
+  <dialog class="conversations" bind:this={conversations} aria-label={$tr('Переписки')} oncancel={cancelDialog} onclose={() => (showChats = false)}>
     <div class="win-scroll">
     <header>
       <strong>{$tr('Переписки')}</strong>
-      <DialogCloseButton onclick={() => conversations.close()} />
+      <DialogCloseButton onclick={() => closeDialog(conversations)} />
     </header>
     <button class="user-hit" onclick={() => { showChats = false; backToChannel(); }}>
       <Icon name="hash" size={20} /><span class="user-name">{currentChannelName}</span>

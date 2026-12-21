@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { cubicIn } from 'svelte/easing';
+  import { fade, scale } from 'svelte/transition';
   import type { StickerInfo } from '../core/bindings';
   import { publishStickerPack, unpublishStickerPack } from '../core/controller';
   import { session as sessionStore } from '../core/state';
@@ -25,6 +27,7 @@
   } from '../core/stickers';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { ms } from './motion';
   import { tr } from '../core/i18n';
 
   let { onClose }: { onClose: () => void } = $props();
@@ -200,8 +203,10 @@
 
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} />
 
-<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+<div class="backdrop" role="presentation" out:fade|global={{ duration: ms(160) }}
+  onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
   <div class="editor modal panel" role="dialog" aria-modal="true" aria-label={$tr('Редактор стикеров')}
+    out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}
     onpaste={onPaste}>
     <div class="editor-head">
       <span class="editor-title">{$tr('Стикерпаки')}</span>

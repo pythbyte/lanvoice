@@ -8,6 +8,7 @@
   import { session } from '../core/state';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { cancelDialog, closeDialog } from './motion';
   import P2pDebug from './P2pDebug.svelte';
   import { tr } from '../core/i18n';
 
@@ -128,13 +129,20 @@
     if (e.target !== dialog) return;
     const box = dialog.getBoundingClientRect();
     if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) {
-      dialog.close();
+      void closeDialog(dialog);
     }
   }
 </script>
 
 <dialog bind:this={dialog} {onclose} aria-labelledby="invite-label" onclick={outside}
-  oncancel={(e) => { if (showDebug) { e.preventDefault(); showDebug = false; } }}>
+  oncancel={(event) => {
+    if (showDebug) {
+      event.preventDefault();
+      showDebug = false;
+    } else {
+      cancelDialog(event);
+    }
+  }}>
   <!-- Scrolling lives on this inner wrapper, not the dialog itself: the
        dialog clips with overflow:hidden + its radius, and the scrollbar
        sits inside the dialog padding instead of hugging (and poking past)
@@ -146,7 +154,7 @@
       <h2 id="invite-label">{$tr('Пригласить друга')}</h2>
       <div class="room-name">{$session.serverName || 'LanVoice'}</div>
     </div>
-    <DialogCloseButton onclick={() => dialog.close()} />
+    <DialogCloseButton onclick={() => closeDialog(dialog)} />
   </header>
 
   {#if !$settings.localNetworkOnly}

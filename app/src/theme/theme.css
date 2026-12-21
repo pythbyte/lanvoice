@@ -748,6 +748,31 @@ dialog[open],
   animation: lv-pop-in 0.24s var(--ease-out);
 }
 
+@keyframes lv-dialog-out {
+  from {
+    opacity: var(--dialog-exit-opacity);
+    transform: var(--dialog-exit-transform);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes lv-dialog-backdrop-out {
+  from { opacity: var(--dialog-backdrop-exit-opacity); }
+  to { opacity: 0; }
+}
+
+dialog[open][data-closing] {
+  pointer-events: none;
+  animation: lv-dialog-out 0.16s ease-in both;
+}
+
+dialog[open][data-closing]::backdrop {
+  animation: lv-dialog-backdrop-out 0.16s linear both;
+}
+
 .lightbox {
   animation: lv-fade-in 0.2s ease-out;
 }

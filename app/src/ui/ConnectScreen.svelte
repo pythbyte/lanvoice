@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { cubicOut } from 'svelte/easing';
-  import { fly, slide } from 'svelte/transition';
+  import { cubicIn, cubicOut } from 'svelte/easing';
+  import { fly, scale, slide } from 'svelte/transition';
   import { ms } from './motion';
   import { onMount, tick, untrack } from 'svelte';
   import { connect, connectP2p, updateSettings } from '../core/controller';
@@ -309,7 +309,7 @@
 </script>
 
 <div class="screen">
-  <div class="connect-card panel">
+  <div class="connect-card panel" out:scale|global={{ start: 0.96, duration: ms(160), easing: cubicIn }}>
     <div class="win-scroll stack">
     <h1>{mode === 'join' ? $tr('Куда подключиться?') : $tr('Создать комнату')}</h1>
 

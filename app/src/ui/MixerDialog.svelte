@@ -5,6 +5,7 @@
   import Avatar from './Avatar.svelte';
   import Icon from './Icon.svelte';
   import DialogCloseButton from './DialogCloseButton.svelte';
+  import { cancelDialog, closeDialog } from './motion';
   import { tr } from '../core/i18n';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -23,12 +24,12 @@
   }
 </script>
 
-<dialog bind:this={dialog} {onclose} aria-labelledby="mixer-title">
+<dialog bind:this={dialog} {onclose} oncancel={cancelDialog} aria-labelledby="mixer-title">
   <div class="win-scroll">
   <header>
     <Icon name="mixer" size={22}/>
     <h2 id="mixer-title">{$tr('Микшер')}</h2>
-    <DialogCloseButton onclick={() => dialog.close()} />
+    <DialogCloseButton onclick={() => closeDialog(dialog)} />
   </header>
   <p>{$tr('Громкость в ваших наушниках. Изменения сохраняются для каждого участника.')}</p>
   {#if members.length}
