@@ -22,17 +22,25 @@
     {/if}
   </span>
 {:else}
-  <svg viewBox="0 0 40 40" aria-hidden="true" style:filter={`hue-rotate(${hue}deg)`}>
-  <rect width="40" height="40" fill="#7369bf" />
-  <circle cx="26" cy="13" r="7" fill="#ffdab9" />
-  <path fill="#383968" d="m0 21 12-9 16 16L40 18v22H0Z" />
-  <path fill="#1d2448" d="m0 35 10-10 6 5 15-10 9 6v14H0Z" />
-  <path d="M8 8h3m-1.5-1.5v3M17 4v2" stroke="#fff" />
-</svg>
+  <!-- No custom icon: the app icon itself (same geometry as
+       src-tauri/icons/icon.png), coloured live from the theme — the
+       --bg-bar tile with --accent bars is the pairing the title-bar
+       logo uses, and every theme's accent is chosen to read on its own
+       bar colour (worst case ≈3.6:1), so the default always matches
+       the viewer's current theme. The fill transition smooths theme
+       switches. -->
+  <svg viewBox="0 0 512 512" aria-hidden="true" style:filter={`hue-rotate(${hue}deg)`}>
+    <rect class="tile" width="512" height="512" />
+    <rect class="bar" x="152" y="200" width="49" height="113" rx="24.5" />
+    <rect class="bar" x="232" y="144" width="49" height="225" rx="24.5" />
+    <rect class="bar" x="312" y="176" width="49" height="161" rx="24.5" />
+  </svg>
 {/if}
 
 <style>
   svg, .mark, .flag { width:36px; height:36px; flex:none; border-radius:11px; object-fit:cover; }
+  .tile { fill:var(--bg-bar); transition:fill .3s ease; }
+  .bar { fill:var(--accent); transition:fill .3s ease; }
   .flag { display:grid; place-items:center; background:var(--bg-hover); }
   .flag img { width:24px; border-radius:3px; }
 </style>

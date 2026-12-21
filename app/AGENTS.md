@@ -108,7 +108,7 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 ## Room icons
 
 - The host can upload or clear a square WebP thumbnail in ConnectScreen or ChannelTree. RoomIconPicker uses core/roomIcon.ts and caps the complete data URL at 4096 bytes. The embedded server receives the initial icon through host_start and accepts RoomIcon updates only from its admin. Welcome and /health include room_icon. Keep the UDP discovery packet small.
-- Public rooms include the same thumbnail in the signaling host/update metadata and GET /rooms. A server without this field still works with a flag or the default artwork. Handover keeps the existing room image.
+- Public rooms include the same thumbnail in the signaling host/update metadata and GET /rooms. A server without this field still works with a flag or the app icon as the default (RoomMark fallback; clearing an icon returns to it). The standard default is not stored: RoomMark renders it live from theme vars (`--bg-bar` tile, `--accent` bars — the title-bar logo pairing, ≥3.6:1 in every theme), so it follows each viewer's theme. The picker also stores generated colored variants of that app icon (`defaultRoomIcons` in roomIcon.ts) — same WebP data-URL path, no protocol change. Handover keeps the existing room image.
 
 ## Chat
 

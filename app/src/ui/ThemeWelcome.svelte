@@ -53,7 +53,12 @@
     transform: translateX(-50%);
     bottom: 76px;
     z-index: 40;
-    width: min(640px, calc(100% - 24px));
+    /* 680 (not 640): at 640 the content box fits three 182px-minimum
+       theme columns at ~197px each, leaving the longest labels
+       («Тёмно-зелёная» ≈83px at 12px) barely 82px — they wrapped.
+       +40px gives each label ~89px with margin; below that window
+       width the picker drops to two columns on its own. */
+    width: min(680px, calc(100% - 24px));
     max-height: calc(100% - 100px);
     /* Frame clips; .win-scroll inside does the scrolling (see theme.css). */
     overflow: hidden;

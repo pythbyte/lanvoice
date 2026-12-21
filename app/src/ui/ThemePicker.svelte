@@ -14,6 +14,7 @@
         <button
           type="button"
           class="theme"
+          title={theme.label}
           aria-pressed={selected === theme.id}
           aria-label={theme.label + (theme.scheme === "dark" ? " — тёмная тема" : " — светлая тема")}
           onclick={() => onselect(theme.id)}
@@ -23,7 +24,7 @@
               <span style:background={color}></span>
             {/each}
           </span>
-          <span>{theme.label}</span>
+          <span class="label">{theme.label}</span>
         </button>
       {/each}
     </div>
@@ -49,6 +50,10 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    /* min-width: 0 lets the button shrink below the label's intrinsic
+       width inside the pair's minmax(0, 1fr) tracks, so .label can
+       ellipsize instead of forcing the track wider. */
+    min-width: 0;
     padding: 4px;
     border: 1px solid transparent;
     border-radius: 6px;
@@ -56,8 +61,18 @@
     color: var(--text);
     font-size: 12px;
     text-align: left;
-    overflow-wrap: anywhere;
     cursor: pointer;
+  }
+  /* One line, always: the longest labels («Тёмно-зелёная», «Ультрафиолет»)
+     sit within a few px of the button width at the sheet's 3-column
+     size, and wrapping one label stretched its whole grid row (taller
+     pairs, empty space under the neighbours). Ellipsis + title on the
+     button keep narrow widths / custom fonts graceful instead. */
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .theme:hover { background: var(--bg-hover); }
   .theme[aria-pressed="true"] {

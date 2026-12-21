@@ -19,6 +19,7 @@
   import { playSound } from '../core/sounds';
   import { capturing, devices, local, meter, monitor, session } from '../core/state';
   import ThemePicker from './ThemePicker.svelte';
+  import SlidingTabs from './SlidingTabs.svelte';
   import AvatarPicker from './AvatarPicker.svelte';
   import HotkeySettings from './HotkeySettings.svelte';
   import Icon from './Icon.svelte';
@@ -155,11 +156,7 @@
     </div>
 
     {#if !profileOnly}
-      <div class="tabs">
-        {#each tabs as t (t.id)}
-          <button class:active={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>
-        {/each}
-      </div>
+      <SlidingTabs {tabs} active={tab} onselect={(id) => (tab = id)} />
     {/if}
 
     <div class="content">
@@ -592,27 +589,6 @@
   }
   h2 {
     margin: 0;
-  }
-  .tabs {
-    display: flex;
-    gap: 4px;
-    padding: 4px;
-    background: var(--bg-input);
-    border-radius: var(--radius);
-    overflow-x: auto;
-  }
-  .tabs button {
-    flex: 1;
-    padding: 7px 10px;
-    border: 0;
-    background: transparent;
-    border-radius: 8px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .tabs button.active {
-    background: var(--accent);
-    color: var(--accent-text);
   }
   .content {
     flex: 1;

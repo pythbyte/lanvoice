@@ -21,9 +21,14 @@
   import { pendingInvite, recentRooms, session } from '../core/state';
   import Icon from './Icon.svelte';
   import RoomMark from './RoomMark.svelte';
+  import SlidingTabs from './SlidingTabs.svelte';
   import P2pDebug from './P2pDebug.svelte';
 
-  let mode = $state<'join' | 'host'>('join');
+  const modes = [
+    { id: 'join', label: 'Войти' },
+    { id: 'host', label: 'Создать' }
+  ] as const;
+  let mode = $state<(typeof modes)[number]['id']>('join');
   // Deliberately not persisted: the join field always starts empty
   // (the in-memory recent-rooms list below is the way back to a
   // previous address, not a prefilled input).
@@ -322,10 +327,7 @@
       </div>
     {/if}
 
-    <div class="tabs" style:--tab-i={mode === 'join' ? 0 : 1}>
-      <button class:active={mode === 'join'} disabled={busy || codeBusy} onclick={() => switchMode('join')}>Войти</button>
-      <button class:active={mode === 'host'} disabled={busy || codeBusy} onclick={() => switchMode('host')}>Создать</button>
-    </div>
+    <SlidingTabs tabs={modes} active={mode} disabled={busy || codeBusy} onselect={switchMode} compact />
 
     {#key mode}
     <div class="pane">
@@ -622,57 +624,6 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-  }
-  .tabs {
-    /* Equal columns so the sliding pill can be positioned purely in
-       CSS: width is one column, (100% - padding 8px - gap 6px) / 2,
-       and each step shifts it by a column plus the 6px gap. Same
-       treatment as .seg::before in StageControls. */
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 6px;
-    background: var(--side);
-    padding: 4px;
-    border-radius: var(--radius);
-    position: relative;
-  }
-  .tabs::before {
-    content: '';
-    position: absolute;
-    top: 4px;
-    bottom: 4px;
-    left: 4px;
-    width: calc((100% - 14px) / 2);
-    border-radius: 8px;
-    background: var(--accent);
-    transform: translateX(calc(var(--tab-i, 0) * (100% + 6px)));
-    transition: transform 0.36s var(--ease-spring);
-  }
-  .tabs button {
-    padding: 7px 8px;
-    border: 0;
-    background: transparent;
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 12px;
-    line-height: 1.15;
-    min-height: 34px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    white-space: nowrap;
-    position: relative;
-    color: var(--text-dim);
-    transition: color 0.22s ease;
-  }
-  .tabs button:not(.active):hover {
-    color: var(--text);
-  }
-  /* The active state is the sliding pill (.tabs::before), not the
-     button's own background — keep the accent text colour only. */
-  .tabs button.active {
-    background: transparent;
-    color: var(--accent-text);
   }
   .section-head {
     display: flex;
