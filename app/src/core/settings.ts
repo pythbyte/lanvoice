@@ -109,7 +109,7 @@ export interface Settings {
   musicVolume: number;
 }
 
-export const DEFAULT_SIGNALING_URL = 'wss://lanvoice.run.place/signal';
+export const DEFAULT_SIGNALING_URL = 'wss://lanvoice-signaling.fly.dev/signal';
 
 export interface ScreenQuality {
   height: number;
