@@ -19,7 +19,7 @@
   } from '../core/signaling';
   import RoomIconPicker from './RoomIconPicker.svelte';
   import { roomCodeFromEntry } from '../core/roomUi';
-  import { pendingInvite, recentRooms, session } from '../core/state';
+  import { pendingInvite, session } from '../core/state';
   import Icon from './Icon.svelte';
   import RoomMark from './RoomMark.svelte';
   import SlidingTabs from './SlidingTabs.svelte';
@@ -31,9 +31,7 @@
     { id: 'host', label: 'Создать' }
   ] as const;
   let mode = $state<(typeof modes)[number]['id']>('join');
-  // Deliberately not persisted: the join field always starts empty
-  // (the in-memory recent-rooms list below is the way back to a
-  // previous address, not a prefilled input).
+  // Deliberately not persisted: the join field always starts empty.
   let addr = $state('');
   let port = $state($settings.hostPort);
   let password = $state('');
@@ -71,14 +69,9 @@
     !onlineRooms.some((s) => s.code === roomCode));
   const selectedLan = $derived(discovered.find((s) => s.addr === targetAddr));
   const selectedOnline = $derived(onlineRooms.find((s) => s.code === roomCode));
-  const recent = $derived($recentRooms.filter((r) =>
-    !(r.online && $settings.localNetworkOnly) &&
-    !discovered.some((s) => s.addr === r.address) && !onlineRooms.some((s) => s.code === r.address)
-  ));
-  const selectedRecent = $derived(recent.find((r) => r.address === (roomCode || targetAddr)));
   const selectedProtected = $derived(mode === 'join' &&
-    (selectedLan?.password_protected ?? selectedOnline?.password_protected ?? selectedRecent?.protected ?? false));
-  const selectedName = $derived(selectedLan?.name || selectedOnline?.name || selectedRecent?.name);
+    (selectedLan?.password_protected ?? selectedOnline?.password_protected ?? false));
+  const selectedName = $derived(selectedLan?.name || selectedOnline?.name);
   const invalidCode = $derived(/\/join\//i.test(targetAddr) && !roomCode);
   const needsPassword = $derived(selectedProtected || passwordPrompt);
   // The password field is shown only when a password is actually
@@ -87,10 +80,7 @@
   // With many rooms found, a name search appears above the list; it
   // filters both the LAN and the online entries (address/code also match,
   // so a room can be found by what is shown under its name too).
-  const showServerSearch = $derived(discovered.length + onlineRooms.length + recent.length > 10);
-  const filteredRecent = $derived(recent.filter((r) =>
-    (r.name + ' ' + r.address).toLowerCase().includes(serverQuery.trim().toLowerCase())
-  ));
+  const showServerSearch = $derived(discovered.length + onlineRooms.length > 10);
   const filteredDiscovered = $derived.by(() => {
     const q = serverQuery.trim().toLowerCase();
     return q
@@ -369,7 +359,7 @@
         <div class="dim small-text">{$tr('При входе по коду участники увидят ваш IP-адрес.')}</div>
       {/if}
       <div class="section-head">
-        <span class="dim">{recent.length ? $tr('Недавние и доступные') : $tr('Доступные комнаты')}</span>
+        <span class="dim">{$tr('Доступные комнаты')}</span>
         <div class="head-actions">
           {#if showServerSearch}
             <input
@@ -410,16 +400,8 @@
         <div class="dim small-text">{$tr('Поиск серверов…')}</div>
       {/if}
 
-      {#if discovered.length > 0 || onlineRooms.length > 0 || recent.length > 0}
+      {#if discovered.length > 0 || onlineRooms.length > 0}
         <div class="server-list">
-          {#each filteredRecent as r (r.address)}
-            <button class="server-row" class:selected={r.address === (roomCode || targetAddr)}
-              disabled={busy || codeBusy} onclick={() => choose(r.address)}>
-              <RoomMark icon={r.icon} hue={r.online ? 0 : -85} />
-              <span class="server-main"><b>{r.name}</b><span class="dim small-text">{$tr('Недавно · {address}', { address: r.address })}</span></span>
-              {#if r.protected}<Icon name="lock" size={15} />{/if}
-            </button>
-          {/each}
           {#each filteredDiscovered as server, i (server.addr)}
             <button
               in:fly={{ y: 10, duration: ms(260), delay: ms(Math.min(i, 8) * 45), easing: cubicOut }}
@@ -473,7 +455,7 @@
             </button>
           {/each}
         </div>
-        {#if serverQuery.trim() && filteredDiscovered.length + filteredOnlineRooms.length + filteredRecent.length === 0}
+        {#if serverQuery.trim() && filteredDiscovered.length + filteredOnlineRooms.length === 0}
           <div class="dim small-text">{$tr('Ничего не найдено по запросу «{query}».', { query: serverQuery.trim() })}</div>
         {/if}
       {:else if scanDone}

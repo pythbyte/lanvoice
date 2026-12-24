@@ -368,8 +368,6 @@ export const en: Record<string, string> = {
   'Небо': 'Sky',
   'Небольшое окно с аватарками и статусами участников текущего канала поверх игр и приложений.': 'A small window with the avatars and statuses of the current channel\'s members over games and apps.',
   'Неверный адрес сервера сигналинга': 'Invalid signaling server address',
-  'Недавние и доступные': 'Recent and available',
-  'Недавно · {address}': 'Recent · {address}',
   'Некорректная позиция докачки': 'Invalid resume position',
   'Некорректное предложение файла от {fromName}': 'Invalid file offer from {fromName}',
   'Некорректный идентификатор загрузки': 'Invalid download identifier',

@@ -215,9 +215,6 @@ export const initialLocalStats: LocalStats = {
   adaptLevel: 0
 };
 
-// Successful guest connections for this app run only. Never store passwords.
-export type RecentRoom = { name: string; address: string; online: boolean; protected: boolean; icon: string };
-export const recentRooms = writable<RecentRoom[]>([]);
 export const historyLoading = writable(false);
 export const session = writable<Session>({ ...initialSession });
 export const peers = writable<Record<string, PeerView>>({});

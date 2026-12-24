@@ -18,7 +18,6 @@
   let error = $state('');
   let note = $state('');
   let showDebug = $state(false);
-  let publishPublic = $state(false);
   // Id of the copy button that just succeeded ('code' | 'link' | an
   // address value): the button itself flashes a check instead of a
   // note at the bottom of the dialog.
@@ -38,8 +37,10 @@
     error = '';
     note = '';
     try {
+      // The room starts private; publishing is offered only once the
+      // code exists (checkbox below), via setHostPublic.
       await startHosting(`ws://${$session.addr}/ws`, {
-        public: publishPublic,
+        public: false,
         name: $session.serverName || $settings.serverName,
         passwordProtected: $session.passwordProtected
       });
@@ -58,7 +59,7 @@
 
   let dialog: HTMLDialogElement;
   const code = $derived($hostInvite?.code ?? '');
-  const published = $derived(code ? !!$hostInvite?.public : publishPublic);
+  const published = $derived(!!$hostInvite?.public);
   const address = $derived($session.shareAddr || $session.addr);
 
   function withPort(ip: string, port: string): string {
@@ -204,21 +205,20 @@
       {#if $hostInvite?.status}<p class="status-text">{$hostInvite.status}</p>{/if}
     </section>
 
-    <label class="visibility">
-      <input type="checkbox" checked={published} disabled={creating}
-        onchange={(e) => {
-          publishPublic = e.currentTarget.checked;
-          if (code) setHostPublic(publishPublic);
-        }} />
-      {$tr('Показывать в общем списке серверов')}
-    </label>
-    <p class="privacy">
-      {#if published}
-        {$tr('Название, иконку и код увидят все.')} {$session.passwordProtected ? $tr('Для входа нужен пароль.') : $tr('Войти сможет любой пользователь.')}
-      {:else}
-        {$tr('Комната скрыта из общего списка. Поделиться кодом можно лично.')}
-      {/if}
-    </p>
+    {#if code}
+      <label class="visibility">
+        <input type="checkbox" checked={published} disabled={creating}
+          onchange={(e) => setHostPublic(e.currentTarget.checked)} />
+        {$tr('Показывать в общем списке серверов')}
+      </label>
+      <p class="privacy">
+        {#if published}
+          {$tr('Название, иконку и код увидят все.')} {$session.passwordProtected ? $tr('Для входа нужен пароль.') : $tr('Войти сможет любой пользователь.')}
+        {:else}
+          {$tr('Комната скрыта из общего списка. Поделиться кодом можно лично.')}
+        {/if}
+      </p>
+    {/if}
     {#if code && $hostInvite}
       <details class="guests">
         <summary>{$tr('Подключения по коду · {guestsCount}', { guestsCount: $hostInvite.guests.length })}</summary>

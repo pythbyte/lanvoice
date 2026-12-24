@@ -128,7 +128,7 @@ Note: `ipc.ts` can also dispatch over a P2P DataChannel transport (`setP2pTransp
 - Own messages are recognized by the stable `clientId`, not only by session id (history survives reconnects).
 - Select a channel or participant in `ChannelTree.svelte`. «Переписки» in the sidebar (chat header only while the sidebar is hidden) lists online peers across channels. Ctrl+K searches local history and people. The control bar opens the music queue. The header invite button opens `InviteDialog` for hosts and copies the join link or address for guests.
 - Drafts and replies are scoped to the active conversation. LAN drafts use `lanvoice.chatDrafts.v2` with the room history key. P2P drafts and all quotes stay in component memory. A fresh welcome marks restored messages as already read via `historyLoading`.
-- `ConnectScreen.svelte` accepts a code, join link or address. `recentRooms` keeps up to five successful guest connections in memory. Never store passwords in this list.
+- `ConnectScreen.svelte` accepts a code, join link or address.
 - New profiles default to `dark` («Классика»). The title bar switches reversible dark/light pairs in `src/theme/themes.ts`. Keep new color tokens registered and transitioned in theme.css.
 
 ## Stickers

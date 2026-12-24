@@ -89,7 +89,6 @@ import {
   devices,
   dmTarget,
   historyLoading,
-  recentRooms,
   initialLocal,
   initialLocalStats,
   initialSession,
@@ -1001,14 +1000,6 @@ async function onWelcome(p: Payload<'welcome'>): Promise<void> {
     if (generation !== activeGeneration) return;
     chat.set(history ?? []);
     historyLoading.set(false);
-    const s = session.get();
-    const address = s.inviteCode || s.addr;
-    if (!s.hosting && address && address !== 'p2p' && !address.includes('@')) {
-      recentRooms.update((rooms) => [
-        { name: s.serverName || address, address, online: !!s.inviteCode, protected: s.passwordProtected, icon: s.roomIcon },
-        ...rooms.filter((r) => r.address !== address)
-      ].slice(0, 5));
-    }
     unread.set(0);
   } else if (dmTarget.get() && !p.peers.some((info) => info.id === dmTarget.get())) {
     dmTarget.set(null);
@@ -1527,9 +1518,6 @@ async function handle(env: Envelope): Promise<void> {
         if (lastConnectParams?.host) lastConnectParams.roomIcon = roomIcon;
         publishRoomIcon(roomIcon);
         await updateSettings({ roomIcon });
-      } else {
-        const address = current.inviteCode || current.addr;
-        recentRooms.update((rooms) => rooms.map((r) => r.address === address ? { ...r, icon: roomIcon } : r));
       }
       return;
     }
